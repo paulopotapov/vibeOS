@@ -2,12 +2,28 @@
 
 mod clock;
 mod interrupts;
+mod log;
 mod memory;
 mod scheduler;
 mod terminal;
 
 use core::arch::asm;
+use core::fmt;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use log::Error;
+
+/// Quantos acontecimentos o kernel mostra sozinho antes de parar.
+const CRASH_LINES: usize = 10;
+
+static CRASHING: AtomicBool = AtomicBool::new(false);
+
+/// Porque falhou um comando. A razão fica vazia quando o nome já diz tudo.
+struct Failure {
+    error: Error,
+    reason: &'static str,
+}
 
 #[no_mangle]
 pub extern "C" fn kernel_main(_dtb: usize) -> ! {
@@ -17,24 +33,26 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     let result: usize;
     unsafe { asm!("svc #0", out("x0") result, options(nostack)) };
     if result != 42 {
-        fail("SVC FALHOU\n");
+        boot_failed("SVC");
     }
     terminal::write_str("SVC OK\n");
 
-    let word = memory::allocate(6, 8).unwrap_or_else(|| fail("MEMORIA FALHOU\n"));
+    let word = memory::allocate(6, 8).unwrap_or_else(|| boot_failed("memoria"));
     word.copy_from_slice(b"vibeOS");
-    let line = memory::allocate(128, 16).unwrap_or_else(|| fail("MEMORIA FALHOU\n"));
+    let line = memory::allocate(128, 16).unwrap_or_else(|| boot_failed("memoria"));
     if word != b"vibeOS" || memory::allocate(memory::CAPACITY, 1).is_some() {
-        fail("MEMORIA FALHOU\n");
+        boot_failed("memoria");
     }
     terminal::write_str("MEMORIA OK\n");
-    let clock = clock::Clock::start().unwrap_or_else(|| fail("RELOGIO FALHOU\n"));
-    if !interrupts::init(clock.frequency()) {
-        fail("TEMPORIZADOR FALHOU\n");
+    if !clock::start() {
+        boot_failed("relogio");
+    }
+    if !interrupts::init(clock::frequency()) {
+        boot_failed("temporizador");
     }
     terminal::write_str("TIMER OK\n");
     if !scheduler::init() {
-        fail("ESCALONADOR FALHOU\n");
+        boot_failed("escalonador");
     }
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
@@ -43,64 +61,80 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     loop {
         terminal::write_str("vibeOS> ");
         let len = terminal::read_line(line);
-        let command = match core::str::from_utf8(&line[..len]) {
-            Ok(value) => value.trim(),
-            Err(_) => {
-                terminal::write_str("Texto UTF-8 invalido\n");
-                continue;
-            }
-        };
-        match command {
-            "" => {}
-            "help" => terminal::write_str("Comandos: help, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\n"),
-            "mem" => {
-                terminal::write_str("memoria: ");
-                terminal::write_usize(memory::used());
-                terminal::write_str("/65536 bytes usados\n");
-            }
-            "uptime" => {
-                let (seconds, milliseconds) = clock.elapsed();
-                terminal::write_str("uptime: ");
-                terminal::write_usize(seconds as usize);
-                terminal::write_str(".");
-                if milliseconds < 100 { terminal::write_str("0"); }
-                if milliseconds < 10 { terminal::write_str("0"); }
-                terminal::write_usize(milliseconds as usize);
-                terminal::write_str(" s\n");
-            }
-            "ticks" => {
-                terminal::write_str("ticks: ");
-                terminal::write_usize(interrupts::ticks() as usize);
-                terminal::write_str("; outras IRQ: ");
-                terminal::write_usize(interrupts::unexpected() as usize);
-                terminal::write_str("\n");
-            }
-            "tasks" => {
-                let (a, b, switches) = scheduler::stats();
-                terminal::write_str("tasks: A=");
-                terminal::write_usize(a as usize);
-                terminal::write_str(" B=");
-                terminal::write_usize(b as usize);
-                terminal::write_str(" switches=");
-                terminal::write_usize(switches as usize);
-                terminal::write_str("\n");
-            }
-            other if other.starts_with("sleep ") => {
-                match other[6..].parse::<u64>() {
-                    Ok(ms) if ms <= 10_000 => {
-                        interrupts::sleep_ms(ms);
-                        terminal::write_str("Acordei\n");
-                    }
-                    _ => terminal::write_str("Usa sleep <ms> com 0 a 10000\n"),
-                }
-            }
-            other if other.starts_with("echo ") => {
-                terminal::write_str(&other[5..]);
-                terminal::write_str("\n");
-            }
-            _ => terminal::write_str("Comando desconhecido\n"),
+        match core::str::from_utf8(&line[..len]) {
+            Ok(text) => match text.trim() {
+                "" => {}
+                // Ver o registo não conta como acontecimento: assim, consultá-lo
+                // muitas vezes não apaga o que interessa.
+                "log" => log::show(log::CAPACITY),
+                command => run(command, || execute(command)),
+            },
+            Err(_) => run("(linha ilegivel)", || {
+                Err(Failure { error: Error::InvalidText, reason: "a linha nao e UTF-8" })
+            }),
         }
     }
+}
+
+/// Corre um comando e regista-o: primeiro que começou, depois como acabou.
+fn run(what: &str, action: impl FnOnce() -> Result<(), Failure>) {
+    let event = log::begin(format_args!("{what}"));
+    match action() {
+        Ok(()) => log::finish(event, Ok(())),
+        Err(Failure { error, reason }) => {
+            log::finish(event, Err((error, format_args!("{reason}"))));
+            if reason.is_empty() {
+                terminal::write_fmt(format_args!("ERRO {}: \"{what}\"\n", error.name()));
+            } else {
+                terminal::write_fmt(format_args!("ERRO {}: {reason}\n", error.name()));
+            }
+        }
+    }
+}
+
+fn execute(command: &str) -> Result<(), Failure> {
+    match command {
+        "help" => terminal::write_str("Comandos: help, log, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\n"),
+        "mem" => terminal::write_fmt(format_args!(
+            "memoria: {}/{} bytes usados\n",
+            memory::used(),
+            memory::CAPACITY,
+        )),
+        "uptime" => {
+            let elapsed = clock::milliseconds();
+            terminal::write_fmt(format_args!("uptime: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000));
+        }
+        "ticks" => terminal::write_fmt(format_args!(
+            "ticks: {}; outras IRQ: {}\n",
+            interrupts::ticks(),
+            interrupts::unexpected(),
+        )),
+        "tasks" => {
+            let (a, b, switches) = scheduler::stats();
+            terminal::write_fmt(format_args!("tasks: A={a} B={b} switches={switches}\n"));
+        }
+        #[cfg(crash_test)]
+        "crash excecao" => unsafe { asm!("brk #7") },
+        #[cfg(crash_test)]
+        "crash panic" => panic!("de proposito"),
+        #[cfg(crash_test)]
+        "crash tarefa" => {
+            scheduler::CRASH_WORKER.store(true, Ordering::Relaxed);
+            interrupts::sleep_ms(1_000);
+        }
+        other => match other.split_once(' ').unwrap_or((other, "")) {
+            ("sleep", value) => match value.parse::<u64>() {
+                Ok(milliseconds) if milliseconds <= 10_000 => {
+                    interrupts::sleep_ms(milliseconds);
+                    terminal::write_str("Acordei\n");
+                }
+                _ => return Err(Failure { error: Error::InvalidValue, reason: "usa sleep <ms> com 0 a 10000" }),
+            },
+            ("echo", text) => terminal::write_fmt(format_args!("{text}\n")),
+            _ => return Err(Failure { error: Error::UnknownCommand, reason: "" }),
+        },
+    }
+    Ok(())
 }
 
 #[no_mangle]
@@ -108,22 +142,38 @@ pub extern "C" fn exception_dispatch(esr: u64, elr: u64, _frame: *mut u64) -> u6
     if (esr >> 26) == 0x15 && (esr & 0xffff) == 0 {
         42
     } else {
-        terminal::write_str("EXCECAO INESPERADA ESR=");
-        terminal::write_hex(esr);
-        terminal::write_str(" ELR=");
-        terminal::write_hex(elr);
-        fail("\n")
+        crash(Error::CpuException, format_args!("ESR={esr:#018x} ELR={elr:#018x}"))
     }
 }
 
-fn fail(message: &str) -> ! {
-    terminal::write_str(message);
+fn boot_failed(part: &str) -> ! {
+    crash(Error::BootFailed, format_args!("{part}"))
+}
+
+/// Regista o erro, mostra os últimos acontecimentos e para o kernel. Depois
+/// disto já não há terminal onde escrever `log`.
+fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
+    // Um segundo erro enquanto se mostra o primeiro não pode recomeçar tudo.
+    if !CRASHING.swap(true, Ordering::Relaxed) {
+        terminal::write_fmt(format_args!("\nO KERNEL PAROU: {}: {reason}\n", error.name()));
+        let event = log::begin(format_args!("{}", scheduler::current_name()));
+        log::finish(event, Err((error, reason)));
+        terminal::write_str("Ultimos acontecimentos:\n");
+        log::show(CRASH_LINES);
+        terminal::write_str("Fim do log.\n");
+    }
     loop {
         unsafe { asm!("wfe", options(nomem, nostack, preserves_flags)) };
     }
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
-    fail("KERNEL PANIC\n")
+fn panic(info: &PanicInfo<'_>) -> ! {
+    match info.location() {
+        Some(place) => crash(
+            Error::KernelPanic,
+            format_args!("{}:{}: {}", place.file(), place.line(), info.message()),
+        ),
+        None => crash(Error::KernelPanic, format_args!("{}", info.message())),
+    }
 }
