@@ -3,7 +3,7 @@ RUSTC := rustc
 RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
-RUST_SOURCES := src/main.rs src/clock.rs src/interrupts.rs src/log.rs src/memory.rs src/scheduler.rs src/terminal.rs
+RUST_SOURCES := src/main.rs src/clock.rs src/crash_test.rs src/interrupts.rs src/log.rs src/memory.rs src/scheduler.rs src/terminal.rs
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=s -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 

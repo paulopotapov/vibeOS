@@ -30,6 +30,10 @@ SECTIONS {
         *(.bss .bss.* COMMON)
         . = ALIGN(16);
         __bss_end = .;
+        /* Pilha só para crashes. Fica por baixo da principal: se esta
+           transbordar, estraga primeiro esta zona e não os dados do kernel. */
+        . += 16K;
+        __crash_stack_top = .;
         __stack_bottom = .;
         . += 64K;
         __stack_top = .;

@@ -6,11 +6,11 @@ import sys
 import threading
 
 
-def talk(qemu: str, image: str, lines: list[bytes], until: bytes) -> str:
+def talk(qemu: str, image: str, lines: list[bytes], until: bytes, machine: str = "virt,gic-version=2") -> str:
     """Envia as linhas ao terminal e devolve tudo o que saiu até `until`."""
     process = subprocess.Popen(
         [
-            qemu, "-machine", "virt,gic-version=2", "-cpu", "cortex-a53", "-m", "128M",
+            qemu, "-machine", machine, "-cpu", "cortex-a53", "-m", "128M",
             "-smp", "4", "-display", "none", "-serial", "stdio",
             "-monitor", "none", "-kernel", image,
         ],
@@ -69,20 +69,34 @@ def main(qemu: str, image: str, crash_image: str) -> None:
     output = talk(qemu, image, [b"echo %d" % n for n in range(70)] + [b"log", b"echo fim"], end)
     equal("so ficam os ultimos 64", entries(output), [(f"echo {n}", "OK") for n in range(6, 70)])
 
-    # Três formas de parar o kernel. O registo tem de aparecer sem o pedir.
-    for command, who, reason in [
-        ("crash excecao", "kernel", r"ERRO excecao_cpu: ESR=0x00000000f2000007 ELR=0x00000000401\w{5}"),
-        ("crash panic", "kernel", r"ERRO kernel_panic: src/main\.rs:\d+: de proposito"),
+    # Todas as formas de parar o kernel. O registo tem de aparecer sem o pedir.
+    cpu = "ERRO excecao_cpu: "
+    elr = r"ELR=0x00000000401\w{5}"
+    crashes = [
+        ("crash excecao", "kernel", cpu + "sincrona em EL1 ESR=0x00000000f2000007 " + elr),
+        ("crash svc", "kernel", cpu + "SVC desconhecido ESR=0x0000000056000009 " + elr),
+        ("crash pilha", "kernel", cpu + r"sincrona em EL1 ESR=0x000000009\w{7} " + elr + " FAR=0xffff000000000000"),
+        ("crash sp0", "kernel", cpu + "sincrona em EL1 com SP0 ESR=0x00000000f2000008 " + elr),
+        ("crash el0", "kernel", cpu + "sincrona em EL0 ESR=0x0000000056000000 " + elr),
+        ("crash fiq", r"kernel|tarefa [AB]", cpu + "FIQ em EL1 " + elr),
+        ("crash serror", "kernel", cpu + r"SError em EL1 ESR=0x\w{16} ELR=0x\w{16}"),
+        ("crash panic", "kernel", r"ERRO kernel_panic: src/crash_test\.rs:\d+: de proposito"),
         ("crash tarefa", "tarefa A", r"ERRO kernel_panic: src/scheduler\.rs:\d+: tarefa de proposito"),
+    ]
+    normal = "virt,gic-version=2"
+    for machine, (command, who, reason) in [
+        (machine, crash) for machine in (normal, normal + ",virtualization=on") for crash in crashes
     ]:
         lines = [b"echo %d" % n for n in range(12)] + [b"calc", command.encode()]
-        output = talk(qemu, crash_image, lines, b"Fim do log.\r\n")
+        output = talk(qemu, crash_image, lines, b"Fim do log.\r\n", machine)
         rows = entries(output[output.index("O KERNEL PAROU"):])
         equal(f"{command}: ultimos 10, com o comando a meio", rows[:-1], [
             *((f"echo {n}", "OK") for n in range(5, 12)),
             ("calc", "ERRO comando_desconhecido"), (command, "NAO ACABOU"),
         ])
-        equal(f"{command}: motivo", (rows[-1][0], bool(re.fullmatch(reason, rows[-1][1]))), (who, True))
+        if not (re.fullmatch(who, rows[-1][0]) and re.fullmatch(reason, rows[-1][1])):
+            raise SystemExit(f"Falha em {command}: motivo inesperado {rows[-1]!r}")
+        print(f"OK: {command}: {rows[-1][1]}")
 
     # A imagem normal não traz os comandos que rebentam o kernel.
     output = talk(qemu, image, [b"crash panic", b"echo fim"], end)

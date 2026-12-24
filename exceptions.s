@@ -1,35 +1,51 @@
 .section .text.vectors, "ax"
 .balign 0x800
-.global exception_vectors
 
-// VBAR_EL1 tem 16 entradas de 128 bytes. EL1h trata exceções síncronas e IRQs;
-// as outras entradas param sem voltar a executar código desconhecido.
+// VBAR_EL1 tem 16 entradas de 128 bytes: quatro origens, cada uma com exceção
+// síncrona, IRQ, FIQ e SError. Só duas são esperadas hoje; as outras passam o
+// seu número a crash_entry, que mostra o que aconteceu antes de parar.
 .macro vector target
     b \target
     .balign 0x80
 .endm
 
+.macro vector_crash number
+    mov x0, #\number
+    b crash_entry
+    .balign 0x80
+.endm
+
+.global exception_vectors
 exception_vectors:
-    vector unexpected_exception    // +0x000: EL1, SP0, síncrona
-    vector unexpected_exception    // +0x080: EL1, SP0, IRQ
-    vector unexpected_exception    // +0x100: EL1, SP0, FIQ
-    vector unexpected_exception    // +0x180: EL1, SP0, SError
+    vector_crash 0                  // +0x000: EL1, SP0, síncrona
+    vector_crash 1                  // +0x080: EL1, SP0, IRQ
+    vector_crash 2                  // +0x100: EL1, SP0, FIQ
+    vector_crash 3                  // +0x180: EL1, SP0, SError
     vector sync_current_spx         // +0x200: EL1, SPx, síncrona
     vector irq_current_spx          // +0x280: EL1, SPx, IRQ
-    vector unexpected_exception    // +0x300: EL1, SPx, FIQ
-    vector unexpected_exception    // +0x380: EL1, SPx, SError
-    vector unexpected_exception    // +0x400: EL0 AArch64, síncrona
-    vector unexpected_exception    // +0x480: EL0 AArch64, IRQ
-    vector unexpected_exception    // +0x500: EL0 AArch64, FIQ
-    vector unexpected_exception    // +0x580: EL0 AArch64, SError
-    vector unexpected_exception    // +0x600: EL0 AArch32, síncrona
-    vector unexpected_exception    // +0x680: EL0 AArch32, IRQ
-    vector unexpected_exception    // +0x700: EL0 AArch32, FIQ
-    vector unexpected_exception    // +0x780: EL0 AArch32, SError
+    vector_crash 6                  // +0x300: EL1, SPx, FIQ
+    vector_crash 7                  // +0x380: EL1, SPx, SError
+    vector_crash 8                  // +0x400: EL0 AArch64, síncrona
+    vector_crash 9                  // +0x480: EL0 AArch64, IRQ
+    vector_crash 10                 // +0x500: EL0 AArch64, FIQ
+    vector_crash 11                 // +0x580: EL0 AArch64, SError
+    vector_crash 12                 // +0x600: EL0 AArch32, síncrona
+    vector_crash 13                 // +0x680: EL0 AArch32, IRQ
+    vector_crash 14                 // +0x700: EL0 AArch32, FIQ
+    vector_crash 15                 // +0x780: EL0 AArch32, SError
 
 .section .text, "ax"
 .balign 4
 sync_current_spx:
+    // Só um SVC volta ao código interrompido. Tudo o resto é um crash, e a
+    // pilha pode ser a causa: decidir sem lhe tocar.
+    msr tpidr_el1, x0              // Guardar x0 sem usar memória.
+    mrs x0, esr_el1
+    ubfx x0, x0, #26, #6           // ESR_EL1.EC
+    cmp x0, #0x15                  // SVC de AArch64.
+    b.ne .Lsync_crash
+    mrs x0, tpidr_el1
+
     // 31 registos gerais: 248 bytes, arredondados a 256 para manter SP alinhado.
     sub sp, sp, #256
     stp x0, x1, [sp, #0]
@@ -74,8 +90,20 @@ sync_current_spx:
     add sp, sp, #256
     eret
 
-unexpected_exception:
+.Lsync_crash:
+    mov x0, #4
+
+// x0 traz o número do vetor. Daqui não se volta, por isso não se guardam
+// registos, e usa-se uma pilha própria porque a outra pode estar estragada.
+crash_entry:
     msr daifset, #0xf
+    adrp x1, __crash_stack_top
+    add x1, x1, :lo12:__crash_stack_top
+    mov sp, x1
+    mrs x1, esr_el1                // Motivo da exceção.
+    mrs x2, elr_el1                // Onde aconteceu.
+    mrs x3, far_el1                // Endereço de memória que falhou, se houver.
+    bl crash_dispatch              // Handler em Rust (ou na demo Assembly).
 .Lhalt:
     wfe
     b .Lhalt

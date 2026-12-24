@@ -111,6 +111,15 @@ exception_dispatch:
 .Lunknown_svc:
     b .Lunknown_svc
 
+.global crash_dispatch
+.type crash_dispatch, %function
+crash_dispatch:
+    adr x2, .Lcrash
+    bl .Lprint_string
+.Lcrash_halt:
+    wfe
+    b .Lcrash_halt
+
 .Lprint_string:
     ldr x1, =0x09000000            // PL011 na configuração QEMU usada nesta demonstração.
 .Lnext:
@@ -134,6 +143,8 @@ irq_dispatch:
     .asciz "vibeOS\r\n"
 .Lsuccess:
     .asciz "SVC OK\r\n"
+.Lcrash:
+    .asciz "CRASH\r\n"
 .Lfailure:
     .asciz "SVC FALHOU\r\n"
 .La1:
