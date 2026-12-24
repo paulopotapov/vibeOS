@@ -16,9 +16,10 @@ impl IrqGuard {
 
 impl Drop for IrqGuard {
     fn drop(&mut self) {
-        if self.0 & (1 << 7) == 0 {
-            unsafe { asm!("msr daifclr, #2", options(nostack, preserves_flags)) };
-        }
+        // Repor tudo e não só as IRQs: se houve uma troca de tarefa pelo meio, a
+        // outra pode ter saído de uma interrupção, onde também a FIQ e o SError
+        // estão bloqueados.
+        unsafe { asm!("msr daif, {daif}", daif = in(reg) self.0, options(nostack, preserves_flags)) };
     }
 }
 

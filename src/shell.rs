@@ -30,11 +30,12 @@ fn invalid(reason: &'static str) -> Failure {
     Failure { error: Error::InvalidValue, reason }
 }
 
-/// Lê e executa comandos para sempre. `line` guarda a linha que se escreve.
-pub fn run(line: &mut [u8]) -> ! {
+/// Lê e executa comandos para sempre.
+pub fn run() -> ! {
+    let mut line = [0; 128];
     loop {
         terminal::write_str("vibeOS> ");
-        let len = terminal::read_line(line);
+        let len = terminal::read_line(&mut line);
         match core::str::from_utf8(&line[..len]) {
             Ok(text) => match text.trim() {
                 "" => {}
@@ -91,11 +92,7 @@ fn execute(command: &str) -> Result<(), Failure> {
         // Os restantes não aceitam nada a seguir ao nome.
         _ if !argument.is_empty() => return Err(Failure { error: Error::UnknownCommand, reason: "" }),
         "help" => terminal::write_str(HELP),
-        "mem" => terminal::write_fmt(format_args!(
-            "memoria: {}/{} bytes usados\n",
-            memory::used(),
-            memory::CAPACITY,
-        )),
+        "mem" => show_memory(),
         "uptime" => {
             let elapsed = clock::milliseconds();
             terminal::write_fmt(format_args!("uptime: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000));
@@ -117,6 +114,17 @@ fn execute(command: &str) -> Result<(), Failure> {
 }
 
 const NO_ROOM: Failure = Failure { error: Error::NoRoom, reason: "nao cabem mais tarefas" };
+
+fn show_memory() {
+    let usage = memory::usage();
+    terminal::write_fmt(format_args!(
+        "memoria: {} KiB usados de {} KiB, em {} pedacos; maximo ate agora: {} KiB\n",
+        usage.used / 1024,
+        usage.capacity / 1024,
+        usage.blocks,
+        usage.peak / 1024,
+    ));
+}
 
 fn show_tasks() {
     terminal::write_str(" id  nome                  estado      CPU\n");

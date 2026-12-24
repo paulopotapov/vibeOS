@@ -17,8 +17,24 @@ pub fn provoke(kind: &str) {
         "pilha" => unsafe {
             asm!("mov sp, {bad}", "str xzr, [sp]", bad = in(reg) 0xffff_0000_0000_0000u64, options(noreturn))
         },
+        // Chamar-se a si própria até a pilha acabar, na tarefa do terminal e
+        // noutra: as pilhas estão em sítios diferentes.
+        "recursao" => {
+            overflow(1);
+        }
+        "recursao tarefa" => {
+            scheduler::spawn("tarefa A", overflow_task, 0);
+            scheduler::sleep_ms(1_000);
+        }
+        "nulo" => unsafe { asm!("ldr x9, [{zero}]", zero = in(reg) 0u64, out("x9") _) },
+        "codigo" => unsafe { asm!("adr x9, .", "str xzr, [x9]", out("x9") _) },
+        "dados" => {
+            let instruction = 0xd65f_03c0u32; // ret
+            unsafe { asm!("blr {address}", address = in(reg) &raw const instruction, clobber_abi("C")) };
+        }
         "sp0" => unsafe { asm!("msr spsel, #0", "brk #8", options(noreturn)) },
-        // Desce mesmo a EL0, onde ainda não há aplicações, e chama o kernel.
+        // Desce mesmo a EL0, onde ainda não há aplicações. O código do kernel não
+        // se pode executar de lá: a primeira instrução já falha.
         "el0" => unsafe {
             asm!(
                 "msr daifset, #0xf",
@@ -55,4 +71,14 @@ pub fn provoke(kind: &str) {
 
 extern "C" fn fail(_: usize) {
     panic!("tarefa de proposito");
+}
+
+extern "C" fn overflow_task(_: usize) {
+    overflow(1);
+}
+
+#[allow(unconditional_recursion)]
+fn overflow(depth: u64) -> u64 {
+    let here = core::hint::black_box([depth; 32]);
+    core::hint::black_box(overflow(depth + 1)) + here[0]
 }

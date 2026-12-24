@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 
 def talk(qemu: str, image: str, lines: list[bytes], until: bytes, machine: str = "virt,gic-version=2") -> str:
@@ -77,26 +78,39 @@ def main(qemu: str, image: str, crash_image: str) -> None:
         ("crash svc", "kernel", cpu + "SVC desconhecido ESR=0x0000000056000009 " + elr),
         ("crash pilha", "kernel", cpu + r"sincrona em EL1 ESR=0x000000009\w{7} " + elr + " FAR=0xffff000000000000"),
         ("crash sp0", "kernel", cpu + "sincrona em EL1 com SP0 ESR=0x00000000f2000008 " + elr),
-        ("crash el0", "kernel", cpu + "sincrona em EL0 ESR=0x0000000056000000 " + elr),
+        ("crash el0", "kernel", cpu + r"sincrona em EL0 ESR=0x000000008200000f " + elr + r" FAR=0x00000000401\w{5}"),
         ("crash fiq", "kernel|ocioso", cpu + "FIQ em EL1 " + elr),
         ("crash serror", "kernel", cpu + r"SError em EL1 ESR=0x\w{16} ELR=0x\w{16}"),
+        ("crash recursao", "kernel", rf"ERRO pilha_cheia: {elr} FAR=0x\w{{16}}"),
+        ("crash recursao tarefa", "tarefa A", rf"ERRO pilha_cheia: {elr} FAR=0x0000002000\w{{6}}"),
+        ("crash nulo", "kernel", cpu + r"sincrona em EL1 ESR=0x000000009\w{7} " + elr + " FAR=0x0{16}"),
+        ("crash codigo", "kernel", cpu + r"sincrona em EL1 ESR=0x000000009\w{7} " + elr + r" FAR=0x00000000401\w{5}"),
+        ("crash dados", "kernel", cpu + r"sincrona em EL1 ESR=0x000000008\w{7} " + r"ELR=0x\w{16} FAR=0x\w{16}"),
         ("crash panic", "kernel", r"ERRO kernel_panic: src/crash_test\.rs:\d+: de proposito"),
         ("crash tarefa", "tarefa A", r"ERRO kernel_panic: src/crash_test\.rs:\d+: tarefa de proposito"),
     ]
     normal = "virt,gic-version=2"
-    for machine, (command, who, reason) in [
-        (machine, crash) for machine in (normal, normal + ",virtualization=on") for crash in crashes
-    ]:
+
+    def provoke(case: tuple[str, tuple[str, str, str]]) -> str:
+        machine, (command, who, reason) = case
         lines = [b"echo %d" % n for n in range(12)] + [b"calc", command.encode()]
         output = talk(qemu, crash_image, lines, b"Fim do log.\r\n", machine)
         rows = entries(output[output.index("O KERNEL PAROU"):])
-        equal(f"{command}: ultimos 10, com o comando a meio", rows[:-1], [
+        last = [
             *((f"echo {n}", "OK") for n in range(5, 12)),
             ("calc", "ERRO comando_desconhecido"), (command, "NAO ACABOU"),
-        ])
+        ]
+        if rows[:-1] != last:
+            raise SystemExit(f"Falha em {command}: antes do crash esperava {last!r}, veio {rows[:-1]!r}")
         if not (re.fullmatch(who, rows[-1][0]) and re.fullmatch(reason, rows[-1][1])):
             raise SystemExit(f"Falha em {command}: motivo inesperado {rows[-1]!r}")
-        print(f"OK: {command}: {rows[-1][1]}")
+        return f"OK: {command}: {rows[-1][1]}"
+
+    # Várias VMs ao mesmo tempo, para não demorar.
+    cases = [(machine, crash) for machine in (normal, normal + ",virtualization=on") for crash in crashes]
+    with ThreadPoolExecutor(3) as pool:
+        for result in pool.map(provoke, cases):
+            print(result)
 
     # A imagem normal não traz os comandos que rebentam o kernel.
     output = talk(qemu, image, [b"crash panic", b"echo fim"], end)

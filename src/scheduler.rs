@@ -6,10 +6,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::{wait_for_interrupt, IrqGuard};
 use crate::text::Text;
-use crate::{clock, memory};
+use crate::{clock, paging};
 
-const MAX_TASKS: usize = 16;
-const STACK_SIZE: usize = 16 * 1024;
+const MAX_TASKS: usize = 64;
+const STACK_PAGES: usize = 16; // 64 KiB
 /// Quantos milissegundos de avanço ganha uma tarefa que acaba de acordar, para
 /// o terminal responder depressa mesmo com outras a ocupar o CPU.
 const WAKE_BONUS_MS: u64 = 20;
@@ -184,8 +184,8 @@ pub fn spawn(name: &str, entry: extern "C" fn(usize), argument: usize) -> Option
 fn start(slot: usize, name: &str, entry: extern "C" fn(usize), argument: usize) -> Option<Id> {
     let _guard = IrqGuard::new();
     if with(|scheduler| scheduler.tasks[slot].stack) == 0 {
-        let stack = memory::allocate(STACK_SIZE, 16)?;
-        with(|scheduler| scheduler.tasks[slot].stack = stack.as_mut_ptr() as usize + STACK_SIZE);
+        let stack = paging::create_stack(slot, STACK_PAGES)?;
+        with(|scheduler| scheduler.tasks[slot].stack = stack);
     }
     Some(with(|scheduler| {
         let id = scheduler.add(slot, name);

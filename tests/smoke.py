@@ -3,6 +3,7 @@
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from vm import MACHINES, VM, check
 
@@ -24,6 +25,8 @@ def smoke(qemu: str, image: str, machine: str) -> None:
         banner = vm.boot()
         check(f"arranque em {machine}", all(f"{part} OK\n" in banner for part in ("SVC", "MEMORIA", "TIMER", "SCHED")), banner)
         check("echo", vm.run("echo ola") == "ola\n")
+
+        check("usa a RAM toda", 120_000 < number(r"usados de (\d+) KiB", vm.run("mem")) < 131_072)
 
         before = number(r"ticks: (\d+); outras IRQ: 0\n", vm.run("ticks"))
         start = time.monotonic()
@@ -59,9 +62,9 @@ def smoke(qemu: str, image: str, machine: str) -> None:
                 vm.run(f"kill {id}")
             for id in re.findall(r"^ *(\d+)  presa", vm.run("tasks"), re.M):
                 vm.run(f"kill {id}")
-            check("encher e esvaziar a lista de tarefas", count >= 10 and "presa" not in tasks(vm), count)
+            check("encher e esvaziar a lista de tarefas", count >= 60 and "presa" not in tasks(vm), count)
 
 
 if __name__ == "__main__":
-    for machine in MACHINES:
-        smoke(sys.argv[1], sys.argv[2], machine)
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(lambda machine: smoke(sys.argv[1], sys.argv[2], machine), MACHINES))

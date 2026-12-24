@@ -1,12 +1,17 @@
 #![no_std]
 
+extern crate alloc;
+
 mod arch;
 mod clock;
 #[cfg(crash_test)]
 mod crash_test;
+mod dtb;
+mod heap;
 mod interrupts;
 mod log;
 mod memory;
+mod paging;
 mod scheduler;
 mod shell;
 mod terminal;
@@ -15,6 +20,7 @@ mod text;
 use core::arch::asm;
 use core::fmt;
 use core::panic::PanicInfo;
+use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use log::Error;
@@ -25,7 +31,7 @@ const CRASH_LINES: usize = 10;
 static CRASHING: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
-pub extern "C" fn kernel_main(_dtb: usize) -> ! {
+pub extern "C" fn kernel_main(dtb: usize) -> ! {
     terminal::init();
     terminal::write_str("vibeOS Rust\n");
 
@@ -36,10 +42,7 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     }
     terminal::write_str("SVC OK\n");
 
-    let word = memory::allocate(6, 8).unwrap_or_else(|| boot_failed("memoria"));
-    word.copy_from_slice(b"vibeOS");
-    let line = memory::allocate(128, 16).unwrap_or_else(|| boot_failed("memoria"));
-    if word != b"vibeOS" || memory::allocate(memory::CAPACITY, 1).is_some() {
+    if start_memory(dtb).is_none() {
         boot_failed("memoria");
     }
     terminal::write_str("MEMORIA OK\n");
@@ -58,7 +61,19 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     terminal::write_str("SCHED OK\n");
     terminal::write_str("Escreve help para ver os comandos.\n");
 
-    shell::run(line)
+    shell::run()
+}
+
+/// Pergunta à máquina quanta RAM tem, liga a memória virtual e entrega ao kernel
+/// tudo o que ele próprio não ocupa.
+fn start_memory(dtb: usize) -> Option<()> {
+    let bytes = |len| unsafe { core::slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(dtb), len) };
+    let tree = dtb::Tree::new(bytes(dtb::Tree::size(bytes(8))?))?;
+    let (start, size) = tree.memory()?;
+    let end = start + size.min(paging::MAX_MEMORY);
+    paging::init(start, end)?;
+    unsafe { memory::init(paging::image_end(), end) };
+    Some(())
 }
 
 #[no_mangle]
@@ -80,6 +95,10 @@ pub extern "C" fn crash_dispatch(vector: usize, esr: u64, elr: u64, far: u64) ->
     // FAR só diz algo quando falhou um acesso à memória ou o alinhamento do PC.
     let class = esr >> 26 & 0x3f;
     match (vector % 4, class) {
+        (0, 0x24 | 0x25) if paging::is_stack_guard(far as usize) => crash(
+            Error::StackOverflow,
+            format_args!("ELR={elr:#018x} FAR={far:#018x}"),
+        ),
         (0, 0x20..=0x22 | 0x24 | 0x25) => crash(
             Error::CpuException,
             format_args!("{kind} em {origin} ESR={esr:#018x} ELR={elr:#018x} FAR={far:#018x}"),

@@ -20,6 +20,7 @@ pub enum Error {
     NoRoom,
     BootFailed,
     CpuException,
+    StackOverflow,
     KernelPanic,
 }
 
@@ -32,6 +33,7 @@ impl Error {
             Error::NoRoom => "sem_espaco",
             Error::BootFailed => "arranque_falhou",
             Error::CpuException => "excecao_cpu",
+            Error::StackOverflow => "pilha_cheia",
             Error::KernelPanic => "kernel_panic",
         }
     }
