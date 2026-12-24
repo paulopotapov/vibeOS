@@ -18,13 +18,13 @@ def check(qemu: str, image: str, virtualization: bool) -> None:
         process.kill()
         output, error = process.communicate()
 
-    expected = b"vibeOS\r\nSVC OK\r\n"
+    expected = b"vibeOS\r\nSVC OK\r\nA1\r\nB1\r\nA2\r\nB2\r\nSWITCH OK\r\n"
     if output != expected:
         raise SystemExit(
             f"Falha em {machine}: esperado {expected!r}, recebido {output!r}; "
             f"QEMU: {error.decode(errors='replace')}"
         )
-    print(f"OK: {machine}, quatro CPUs, arranque e retorno de SVC")
+    print(f"OK: {machine}, quatro CPUs, SVC e duas tarefas cooperativas")
 
 
 if __name__ == "__main__":
