@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::{wait_for_interrupt, IrqGuard};
 use crate::text::Text;
-use crate::{clock, paging};
+use crate::{clock, paging, terminal};
 
 const MAX_TASKS: usize = 64;
 const STACK_PAGES: usize = 16; // 64 KiB
@@ -16,7 +16,7 @@ const WAKE_BONUS_MS: u64 = 20;
 
 /// Número de uma tarefa. Nunca se repete, mesmo que o lugar dela seja reutilizado.
 pub type Id = u32;
-pub type Name = Text<20>;
+pub type Name = Text<24>;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -34,8 +34,8 @@ enum State {
     Ready,
     /// Até o contador chegar a este valor.
     Sleeping(u64),
-    /// Até alguém chamar `unpark`.
-    Parked,
+    /// Até alguém chamar `unpark`, ou o contador chegar ao prazo.
+    Parked(Option<u64>),
     /// Até esta tarefa acabar.
     Joining(Id),
 }
@@ -48,6 +48,10 @@ struct Task {
     state: State,
     /// Um `unpark` que chegou antes do `park`: o `park` seguinte não espera.
     permit: bool,
+    /// Alguém pediu para acabar com ela, mas ainda estava a correr.
+    doomed: bool,
+    /// Terminal onde escreve e de onde lê.
+    terminal: terminal::Number,
     /// CPU gasto, em unidades do contador.
     runtime: u64,
     /// Igual a `runtime`, mas acertado quando a tarefa acorda. Corre sempre a
@@ -74,6 +78,8 @@ const NO_TASK: Task = Task {
     name: Name::EMPTY,
     state: State::Free,
     permit: false,
+    doomed: false,
+    terminal: terminal::SERIAL,
     runtime: 0,
     turn: 0,
     stack: 0,
@@ -110,12 +116,14 @@ impl Scheduler {
         let id = self.next_id;
         self.next_id += 1;
         let stack = self.tasks[slot].stack;
+        let terminal = self.tasks[self.current].terminal;
         self.tasks[slot] = Task {
             id,
             name: Name::new(format_args!("{name}")),
             state: State::Ready,
             turn: self.floor,
             stack,
+            terminal,
             ..NO_TASK
         };
         id
@@ -241,6 +249,9 @@ pub fn yield_now() {
 /// Chamado no fim de cada IRQ, ainda com as IRQs bloqueadas.
 pub fn preempt() {
     if STARTED.load(Ordering::Relaxed) {
+        if with(|scheduler| scheduler.tasks[scheduler.current].doomed) {
+            task_exit();
+        }
         switch(false);
     }
 }
@@ -250,38 +261,54 @@ pub fn wake_sleepers() {
     let now = clock::counter();
     with(|scheduler| {
         for slot in 0..MAX_TASKS {
-            if matches!(scheduler.tasks[slot].state, State::Sleeping(until) if now >= until) {
+            if matches!(scheduler.tasks[slot].state, State::Sleeping(until) | State::Parked(Some(until)) if now >= until) {
                 scheduler.wake(slot);
             }
         }
     });
 }
 
+/// O valor que o contador vai ter daqui a este tempo.
+pub fn deadline(milliseconds: u64) -> u64 {
+    clock::counter() + clock::from_milliseconds(milliseconds)
+}
+
 pub fn sleep_ms(milliseconds: u64) {
-    wait(State::Sleeping(clock::counter() + clock::from_milliseconds(milliseconds)));
+    wait(State::Sleeping(deadline(milliseconds)));
 }
 
 pub fn current_id() -> Id {
     with(|scheduler| scheduler.tasks[scheduler.current].id)
 }
 
-/// Espera até outra tarefa, ou uma IRQ, chamar `unpark` com o número desta.
-/// Quem chama deve voltar a verificar o que esperava: pode acordar sem razão.
-pub fn park() {
+/// O terminal da tarefa atual.
+pub fn terminal() -> terminal::Number {
+    with(|scheduler| scheduler.tasks[scheduler.current].terminal)
+}
+
+/// Espera até outra tarefa, ou uma IRQ, chamar `unpark` com o número desta, ou
+/// até ao prazo. Devolve falso se o prazo já passou. Quem chama deve voltar a
+/// verificar o que esperava: pode acordar sem razão.
+pub fn park_until(deadline: Option<u64>) -> bool {
     let _guard = IrqGuard::new();
     let ready = with(|scheduler| {
         let current = scheduler.current;
         core::mem::take(&mut scheduler.tasks[current].permit)
     });
-    if !ready {
-        wait(State::Parked);
+    if ready {
+        return true;
     }
+    if deadline.is_some_and(|deadline| clock::counter() >= deadline) {
+        return false;
+    }
+    wait(State::Parked(deadline));
+    true
 }
 
 pub fn unpark(id: Id) {
     with(|scheduler| {
         if let Some(slot) = scheduler.find(id) {
-            if scheduler.tasks[slot].state == State::Parked {
+            if matches!(scheduler.tasks[slot].state, State::Parked(_)) {
                 scheduler.wake(slot);
             } else {
                 scheduler.tasks[slot].permit = true;
@@ -299,12 +326,17 @@ pub fn join(id: Id) {
 }
 
 /// Acaba com uma tarefa onde quer que ela vá. Devolve falso se não existir ou
-/// se for uma das duas de que o kernel precisa.
+/// se for uma das duas de que o kernel precisa. Pode ser chamado numa IRQ. A
+/// memória que a tarefa tinha pedido não volta: ninguém sabe qual era.
 pub fn kill(id: Id) -> bool {
     let _guard = IrqGuard::new();
     match with(|scheduler| scheduler.find(id)) {
         None | Some(BOOT | IDLE) => false,
-        Some(slot) if with(|scheduler| scheduler.current) == slot => task_exit(),
+        // Está a correr agora: acaba no fim desta IRQ, ou na próxima.
+        Some(slot) if with(|scheduler| scheduler.current) == slot => {
+            with(|scheduler| scheduler.tasks[slot].doomed = true);
+            true
+        }
         Some(slot) => {
             with(|scheduler| scheduler.finish(slot));
             true
@@ -347,7 +379,7 @@ pub fn list() -> impl Iterator<Item = Info> {
                 _ if slot == scheduler.current => "a correr",
                 State::Ready => "pronta",
                 State::Sleeping(_) => "a dormir",
-                State::Parked | State::Joining(_) => "a espera",
+                State::Parked(_) | State::Joining(_) => "a espera",
             };
             Some(Info { id: task.id, name: task.name, state, milliseconds: clock::to_milliseconds(task.runtime) })
         })

@@ -52,10 +52,11 @@ class VM:
     def boot(self) -> str:
         return self.until(PROMPT)
 
-    def run(self, command: str, timeout: float = 20) -> str:
-        """Corre um comando e devolve só o que ele mostrou."""
+    def run(self, command: str, timeout: float = 20, echo: bool = True) -> str:
+        """Corre um comando e devolve só o que ele mostrou. Sem `echo`, a linha
+        tem teclas especiais e não se compara com o que aparece."""
         self.send(command + "\r")
-        self.until(command + "\n", timeout)
+        self.until(command + "\n" if echo else "\n", timeout)
         return self.until(PROMPT, timeout).removesuffix(PROMPT)
 
 

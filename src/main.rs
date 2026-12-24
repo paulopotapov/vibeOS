@@ -3,19 +3,24 @@
 extern crate alloc;
 
 mod arch;
+mod calc;
 mod clock;
 #[cfg(crash_test)]
 mod crash_test;
 mod dtb;
 mod heap;
 mod interrupts;
+mod keys;
+mod line;
 mod log;
+mod maths;
 mod memory;
 mod paging;
 mod scheduler;
 mod shell;
 mod terminal;
 mod text;
+mod uart;
 
 use core::arch::asm;
 use core::fmt;
@@ -32,7 +37,7 @@ static CRASHING: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
 pub extern "C" fn kernel_main(dtb: usize) -> ! {
-    terminal::init();
+    uart::init();
     terminal::write_str("vibeOS Rust\n");
 
     let result: usize;
@@ -56,7 +61,7 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     if !scheduler::init() {
         boot_failed("escalonador");
     }
-    terminal::listen();
+    uart::listen();
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
     terminal::write_str("Escreve help para ver os comandos.\n");
@@ -121,7 +126,7 @@ fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
     unsafe { asm!("msr daifset, #0xf", options(nomem, nostack, preserves_flags)) };
     // Um segundo erro enquanto se mostra o primeiro não pode recomeçar tudo.
     if !CRASHING.swap(true, Ordering::Relaxed) {
-        terminal::init(); // O crash pode ter vindo antes de o terminal existir.
+        uart::init(); // O crash pode ter vindo antes de o terminal existir.
         terminal::write_fmt(format_args!("\nO KERNEL PAROU: {}: {reason}\n", error.name()));
         let event = log::begin(format_args!("{}", scheduler::current_name().as_str()));
         log::finish(event, Err((error, reason)));

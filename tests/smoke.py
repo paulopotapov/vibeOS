@@ -5,7 +5,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from vm import MACHINES, VM, check
+from vm import MACHINES, PROMPT, VM, check
 
 
 def tasks(vm: VM) -> dict[str, tuple[int, str, int]]:
@@ -25,6 +25,22 @@ def smoke(qemu: str, image: str, machine: str) -> None:
         banner = vm.boot()
         check(f"arranque em {machine}", all(f"{part} OK\n" in banner for part in ("SVC", "MEMORIA", "TIMER", "SCHED")), banner)
         check("echo", vm.run("echo ola") == "ola\n")
+
+        check("a linha pode ser corrigida", vm.run("echo olá\x1b[D\x1b[Dxx\x7f\x05!", echo=False) == "oxlá!\n")
+        check("a seta para cima repete", vm.run("\x1b[A", echo=False) == "oxlá!\n")
+        check("calculadora", vm.run("calc (2+3)*4^2") == "80\n" and vm.run("calc 0.1+0.2") == "0.3\n")
+        check("calculadora explica o erro", "ERRO valor_invalido: divisao por zero" in vm.run("calc 1/0"))
+        vm.send("calc\rx = 2^10\rx/3\r")
+        check("calculadora com variaveis", "341.333333333333\n" in vm.until("calc> x/3\n341.333333333333\n"))
+        vm.run("", echo=False)
+
+        vm.send("sleep 9000\r")
+        vm.until("sleep 9000\n")
+        start = time.monotonic()
+        vm.send("\x03")
+        check("Ctrl+C para um comando", "ERRO interrompido" in vm.until(PROMPT) and time.monotonic() - start < 2)
+        vm.send("echo nada\x03")
+        check("Ctrl+C apaga a linha", "^C\n" in vm.until(PROMPT))
 
         check("usa a RAM toda", 120_000 < number(r"usados de (\d+) KiB", vm.run("mem")) < 131_072)
 
