@@ -1,5 +1,6 @@
 #![no_std]
 
+mod clock;
 mod memory;
 mod terminal;
 
@@ -25,6 +26,7 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
         fail("MEMORIA FALHOU\n");
     }
     terminal::write_str("MEMORIA OK\n");
+    let clock = clock::Clock::start().unwrap_or_else(|| fail("RELOGIO FALHOU\n"));
     terminal::write_str("Escreve help para ver os comandos.\n");
 
     loop {
@@ -39,11 +41,21 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
         };
         match command {
             "" => {}
-            "help" => terminal::write_str("Comandos: help, mem, echo <texto>\n"),
+            "help" => terminal::write_str("Comandos: help, mem, uptime, echo <texto>\n"),
             "mem" => {
                 terminal::write_str("memoria: ");
                 terminal::write_usize(memory::used());
                 terminal::write_str("/65536 bytes usados\n");
+            }
+            "uptime" => {
+                let (seconds, milliseconds) = clock.elapsed();
+                terminal::write_str("uptime: ");
+                terminal::write_usize(seconds as usize);
+                terminal::write_str(".");
+                if milliseconds < 100 { terminal::write_str("0"); }
+                if milliseconds < 10 { terminal::write_str("0"); }
+                terminal::write_usize(milliseconds as usize);
+                terminal::write_str(" s\n");
             }
             other if other.starts_with("echo ") => {
                 terminal::write_str(&other[5..]);

@@ -10,11 +10,12 @@ O kernel para **ARM64 na máquina virtual `virt` do QEMU** arranca em Assembly e
 - `exceptions.s` instala a tabela de exceções de EL1. A entrada síncrona guarda os registos gerais, chama `exception_dispatch` em Rust e regressa com `eret`.
 - `src/memory.rs` gere uma arena estática de 64 KiB. Reserva regiões alinhadas sem sobreposição e conta os bytes usados. Ainda não liberta memória nem gere toda a RAM da VM.
 - `src/terminal.rs` comunica com a porta série PL011 da VM, mostra texto, lê linhas e trata Backspace.
-- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `mem` e `echo <texto>`.
+- `src/clock.rs` lê o contador virtual ARM64 para medir o tempo decorrido desde o arranque. O contador avança mesmo quando o terminal espera por uma linha.
+- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `mem`, `uptime` e `echo <texto>`.
 - `context_switch.s` contém a troca cooperativa de contexto do kernel. `demo_kernel.s` continua disponível para testar duas tarefas A/B com `make smoke-asm`; o kernel Rust ainda não usa essa troca.
 - `linker.ld` coloca a imagem em RAM a partir de `0x40100000` e reserva uma pilha de 64 KiB.
 
-Isto **ainda não é um sistema operativo utilizável**. As interrupções continuam bloqueadas; não há escalonador ativo, preempção, memória virtual, teclado físico, interface gráfica ou aplicações. O terminal funciona pela porta série da VM. O endereço da UART está fixo para esta configuração do QEMU; o DTB já chega ao kernel, mas ainda não é interpretado para descobrir dispositivos.
+Isto **ainda não é um sistema operativo utilizável**. As interrupções continuam bloqueadas; não há escalonador ativo, preempção, memória virtual, teclado físico, interface gráfica ou aplicações. `uptime` mostra tempo decorrido, não a data e hora do calendário. O terminal funciona pela porta série da VM. O endereço da UART está fixo para esta configuração do QEMU; o DTB já chega ao kernel, mas ainda não é interpretado para descobrir dispositivos.
 
 Ver [O papel do Assembly](ASSEMBLY_SCOPE.md) para as peças que vale a pena manter nesta linguagem e o momento certo de acrescentar as próximas.
 
@@ -28,10 +29,10 @@ make
 make run
 ```
 
-Na VM, escreve `help`, `mem` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM.
+Na VM, escreve `help`, `mem`, `uptime` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM.
 
 ```sh
-make smoke       # arranque, memória e comandos do terminal Rust
+make smoke       # arranque, memória, terminal e relógio Rust
 make smoke-asm   # demonstração anterior: SVC e duas tarefas cooperativas
 ```
 

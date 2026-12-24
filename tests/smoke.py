@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+import time
+import re
 
 
 def check(qemu: str, image: str, virtualization: bool) -> None:
@@ -15,14 +17,20 @@ def check(qemu: str, image: str, virtualization: bool) -> None:
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     try:
-        output, error = process.communicate(input=b"help\rmem\recho ola\r", timeout=5)
+        assert process.stdin is not None
+        process.stdin.write(b"help\rmem\recho ola\ruptime\r")
+        process.stdin.flush()
+        time.sleep(1.2)
+        process.stdin.write(b"uptime\r")
+        process.stdin.flush()
+        output, error = process.communicate(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
         output, error = process.communicate()
 
     expected = [
         b"vibeOS Rust\r\nSVC OK\r\nMEMORIA OK\r\n",
-        b"vibeOS> help\r\nComandos: help, mem, echo <texto>\r\n",
+        b"vibeOS> help\r\nComandos: help, mem, uptime, echo <texto>\r\n",
         b"vibeOS> mem\r\nmemoria: 144/65536 bytes usados\r\n",
         b"vibeOS> echo ola\r\nola\r\n",
     ]
@@ -31,7 +39,10 @@ def check(qemu: str, image: str, virtualization: bool) -> None:
             f"Falha em {machine}: recebido {output!r}; "
             f"QEMU: {error.decode(errors='replace')}"
         )
-    print(f"OK: {machine}, quatro CPUs, memoria e terminal")
+    readings = [int(s) * 1_000 + int(ms) for s, ms in re.findall(rb"uptime: (\d+)\.(\d{3}) s", output)]
+    if len(readings) != 2 or readings[1] - readings[0] < 1_000:
+        raise SystemExit(f"O relogio nao avancou em {machine}: {readings!r}; {output!r}")
+    print(f"OK: {machine}, quatro CPUs, memoria, terminal e relogio")
 
 
 if __name__ == "__main__":
