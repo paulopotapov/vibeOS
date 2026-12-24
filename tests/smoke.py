@@ -1,4 +1,4 @@
-"""Confirma a passagem do arranque Assembly à demonstração na QEMU virt."""
+"""Exercita a memória e o terminal série do kernel Rust na QEMU."""
 
 import subprocess
 import sys
@@ -11,20 +11,27 @@ def check(qemu: str, image: str, virtualization: bool) -> None:
         "-smp", "4", "-display", "none", "-serial", "stdio",
         "-monitor", "none", "-kernel", image,
     ]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
     try:
-        output, error = process.communicate(timeout=5)
+        output, error = process.communicate(input=b"help\rmem\recho ola\r", timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
         output, error = process.communicate()
 
-    expected = b"vibeOS\r\nSVC OK\r\nA1\r\nB1\r\nA2\r\nB2\r\nSWITCH OK\r\n"
-    if output != expected:
+    expected = [
+        b"vibeOS Rust\r\nSVC OK\r\nMEMORIA OK\r\n",
+        b"vibeOS> help\r\nComandos: help, mem, echo <texto>\r\n",
+        b"vibeOS> mem\r\nmemoria: 144/65536 bytes usados\r\n",
+        b"vibeOS> echo ola\r\nola\r\n",
+    ]
+    if not all(part in output for part in expected):
         raise SystemExit(
-            f"Falha em {machine}: esperado {expected!r}, recebido {output!r}; "
+            f"Falha em {machine}: recebido {output!r}; "
             f"QEMU: {error.decode(errors='replace')}"
         )
-    print(f"OK: {machine}, quatro CPUs, SVC e duas tarefas cooperativas")
+    print(f"OK: {machine}, quatro CPUs, memoria e terminal")
 
 
 if __name__ == "__main__":

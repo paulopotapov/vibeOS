@@ -4,30 +4,37 @@ vibeOS é o projeto da potapov.AI para construir um sistema operativo de raiz, p
 
 ## Estado atual
 
-Este é o primeiro arranque para **ARM64 na máquina virtual `virt` do QEMU**. O primeiro `boot.s`, que continha apenas `b .`, permanece no histórico Git.
+O kernel para **ARM64 na máquina virtual `virt` do QEMU** arranca em Assembly e entra em Rust. O primeiro `boot.s`, que continha apenas `b .`, permanece no histórico Git.
 
 - `boot.s` deixa só o CPU 0 continuar, bloqueia interrupções, entra em EL1 se necessário, permite FP/SIMD, limpa `.bss`, prepara a pilha e chama `kernel_main` com o endereço do DTB em `x0`.
-- `exceptions.s` instala a tabela de exceções de EL1. A entrada síncrona guarda os registos gerais, chama `exception_dispatch` e regressa com `eret`.
-- `context_switch.s` guarda e restaura o contexto necessário para alternar **tarefas cooperativas do kernel**. A demonstração confirma também a preservação de `x19` e `d8`.
+- `exceptions.s` instala a tabela de exceções de EL1. A entrada síncrona guarda os registos gerais, chama `exception_dispatch` em Rust e regressa com `eret`.
+- `src/memory.rs` gere uma arena estática de 64 KiB. Reserva regiões alinhadas sem sobreposição e conta os bytes usados. Ainda não liberta memória nem gere toda a RAM da VM.
+- `src/terminal.rs` comunica com a porta série PL011 da VM, mostra texto, lê linhas e trata Backspace.
+- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `mem` e `echo <texto>`.
+- `context_switch.s` contém a troca cooperativa de contexto do kernel. `demo_kernel.s` continua disponível para testar duas tarefas A/B com `make smoke-asm`; o kernel Rust ainda não usa essa troca.
 - `linker.ld` coloca a imagem em RAM a partir de `0x40100000` e reserva uma pilha de 64 KiB.
-- `demo_kernel.s` é apenas a demonstração provisória: envia `vibeOS`, executa `svc #0` e alterna duas tarefas A/B. O futuro kernel em Rust substituirá este ficheiro e fornecerá `kernel_main` e `exception_dispatch`.
 
-Isto **ainda não é um sistema operativo utilizável**. As interrupções continuam bloqueadas; só a chamada síncrona `svc #0` é tratada. Existem duas tarefas de demonstração, mas ainda não há escalonador, preempção, gestor de memória, teclado ou aplicações. O endereço da UART da demonstração está fixo para esta configuração do QEMU; um kernel real terá de ler o device tree para descobrir os dispositivos. A entrada de exceções guarda registos gerais; a troca cooperativa guarda o estado exigido pela ABI nos pontos de chamada. Nenhuma delas é ainda uma troca completa de processos de utilizador.
+Isto **ainda não é um sistema operativo utilizável**. As interrupções continuam bloqueadas; não há escalonador ativo, preempção, memória virtual, teclado físico, interface gráfica ou aplicações. O terminal funciona pela porta série da VM. O endereço da UART está fixo para esta configuração do QEMU; o DTB já chega ao kernel, mas ainda não é interpretado para descobrir dispositivos.
 
 Ver [O papel do Assembly](ASSEMBLY_SCOPE.md) para as peças que vale a pena manter nesta linguagem e o momento certo de acrescentar as próximas.
 
 ## Construir e testar
 
-Requer `clang`, Rust (para `rust-lld`), `make` e `qemu-system-aarch64`.
+Requer `clang`, Rust com o alvo `aarch64-unknown-none`, `make` e `qemu-system-aarch64`.
 
 ```sh
+rustup target add aarch64-unknown-none
 make
 make run
-make smoke
 ```
 
-A imagem ELF fica em `build/vibeos.elf`. A VM escreve `vibeOS`, `SVC OK`, `A1`, `B1`, `A2`, `B2` e `SWITCH OK` no terminal e fica parada; usa `Ctrl+C` para sair. A configuração de teste tem quatro CPUs e 128 MiB de RAM.
+Na VM, escreve `help`, `mem` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM.
 
-`make smoke` confirma automaticamente a saída com a virtualização ARM desligada e ligada. Ambos os modos foram verificados no QEMU 11.2.0.
+```sh
+make smoke       # arranque, memória e comandos do terminal Rust
+make smoke-asm   # demonstração anterior: SVC e duas tarefas cooperativas
+```
+
+Os testes correm com a virtualização ARM desligada e ligada. A imagem principal fica em `build/vibeos.elf`; a demonstração antiga em `build/vibeos-asm.elf`.
 
 O TSK e o Tsuki Code vivem no repositório [potapov.AI](https://github.com/paulopotapov/potapov.AI).

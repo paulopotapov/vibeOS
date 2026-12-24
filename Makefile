@@ -1,9 +1,11 @@
 CC := clang
+RUSTC := rustc
+RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run smoke clean
+.PHONY: all run smoke asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -21,7 +23,13 @@ build/exceptions.o: exceptions.s | build
 build/context_switch.o: context_switch.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
-build/vibeos.elf: build/boot.o build/exceptions.o build/context_switch.o build/demo_kernel.o linker.ld
+build/libvibeos.a: src/main.rs src/memory.rs src/terminal.rs | build
+	$(RUSTC) --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=s -C panic=abort -C relocation-model=static -o $@ src/main.rs
+
+build/vibeos.elf: build/boot.o build/exceptions.o build/context_switch.o build/libvibeos.a linker.ld
+	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/context_switch.o build/libvibeos.a
+
+build/vibeos-asm.elf: build/boot.o build/exceptions.o build/context_switch.o build/demo_kernel.o linker.ld
 	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/context_switch.o build/demo_kernel.o
 
 run: build/vibeos.elf
@@ -29,6 +37,11 @@ run: build/vibeos.elf
 
 smoke: build/vibeos.elf
 	python3 tests/smoke.py $(QEMU) $<
+
+asm-demo: build/vibeos-asm.elf
+
+smoke-asm: build/vibeos-asm.elf
+	python3 tests/smoke_asm.py $(QEMU) $<
 
 clean:
 	$(RM) -r build
