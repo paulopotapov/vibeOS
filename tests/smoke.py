@@ -30,7 +30,7 @@ def check(qemu: str, image: str, virtualization: bool) -> None:
 
     expected = [
         b"vibeOS Rust\r\nSVC OK\r\nMEMORIA OK\r\nTIMER OK\r\nSCHED OK\r\n",
-        b"vibeOS> help\r\nComandos: help, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\r\n",
+        b"vibeOS> help\r\nComandos: help, log, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\r\n",
         b"vibeOS> mem\r\nmemoria: 16528/65536 bytes usados\r\n",
         b"vibeOS> echo ola\r\nola\r\n",
         b"vibeOS> sleep 50\r\nAcordei\r\n",

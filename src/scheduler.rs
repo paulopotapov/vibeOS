@@ -23,6 +23,10 @@ static SWITCHES: AtomicU64 = AtomicU64::new(0);
 static STEPS_A: AtomicU64 = AtomicU64::new(0);
 static STEPS_B: AtomicU64 = AtomicU64::new(0);
 
+/// Só na imagem de teste: faz a próxima tarefa falhar de propósito.
+#[cfg(crash_test)]
+pub static CRASH_WORKER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 unsafe extern "C" {
     fn init_kernel_context(
         context: *mut Context,
@@ -61,6 +65,10 @@ pub fn yield_now() {
 extern "C" fn worker(id: usize) -> ! {
     let mut last_tick = u64::MAX;
     loop {
+        #[cfg(crash_test)]
+        if CRASH_WORKER.load(Ordering::Relaxed) {
+            panic!("tarefa de proposito");
+        }
         let tick = interrupts::ticks();
         if tick != last_tick {
             let steps = if id == 1 { &STEPS_A } else { &STEPS_B };
@@ -68,6 +76,15 @@ extern "C" fn worker(id: usize) -> ! {
             last_tick = tick;
         }
         yield_now();
+    }
+}
+
+/// Quem está a executar, para o registo de erros.
+pub fn current_name() -> &'static str {
+    match CURRENT.load(Ordering::Relaxed) {
+        0 => "kernel",
+        1 => "tarefa A",
+        _ => "tarefa B",
     }
 }
 

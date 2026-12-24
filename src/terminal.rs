@@ -1,6 +1,7 @@
 //! Consola série PL011 da máquina QEMU virt usada nesta fase.
 //! O endereço do dispositivo será obtido do DTB quando existir um driver geral.
 
+use core::fmt;
 use core::hint::spin_loop;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -42,28 +43,18 @@ pub fn write_str(text: &str) {
     }
 }
 
-pub fn write_usize(mut value: usize) {
-    let mut digits = [0u8; 20];
-    let mut index = digits.len();
-    loop {
-        index -= 1;
-        digits[index] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    for byte in &digits[index..] {
-        write_byte(*byte);
+struct Console;
+
+impl fmt::Write for Console {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        write_str(text);
+        Ok(())
     }
 }
 
-pub fn write_hex(value: u64) {
-    write_str("0x");
-    for shift in (0..16).rev() {
-        let digit = ((value >> (shift * 4)) & 0xf) as u8;
-        write_byte(if digit < 10 { b'0' + digit } else { b'a' + digit - 10 });
-    }
+pub fn write_fmt(content: fmt::Arguments<'_>) {
+    // Escrever na consola nunca falha.
+    let _ = fmt::Write::write_fmt(&mut Console, content);
 }
 
 pub fn read_line(buffer: &mut [u8]) -> usize {

@@ -13,7 +13,8 @@ O kernel para **ARM64 na máquina virtual `virt` do QEMU** arranca em Assembly e
 - `src/memory.rs` gere uma arena estática de 64 KiB. Reserva regiões alinhadas sem sobreposição e conta os bytes usados. Ainda não liberta memória nem gere toda a RAM da VM.
 - `src/terminal.rs` comunica com a porta série PL011 da VM, mostra texto, lê linhas e trata Backspace.
 - `src/clock.rs` lê o contador virtual ARM64 para medir o tempo decorrido desde o arranque. O contador avança mesmo quando o terminal espera por uma linha.
-- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `mem`, `uptime`, `ticks`, `tasks`, `sleep <ms>` e `echo <texto>`. Exceções síncronas inesperadas mostram os registos de diagnóstico ESR e ELR.
+- `src/log.rs` guarda os últimos 64 acontecimentos em memória fixa: a hora, o que correu, se deu certo e, se falhou, o nome do erro e a razão. `log` mostra-os. Se o kernel parar por um erro, mostra sozinho os últimos 10; um comando que ficou a meio aparece como `NAO ACABOU`. O registo perde-se ao desligar a VM. As exceções que `exceptions.s` manda para `unexpected_exception` (FIQ, SError e as de EL0) ainda param sem mostrar nada.
+- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `log`, `mem`, `uptime`, `ticks`, `tasks`, `sleep <ms>` e `echo <texto>`. Exceções síncronas inesperadas mostram os registos de diagnóstico ESR e ELR e o fim do registo.
 - `context_switch.s` contém a troca cooperativa de contexto do kernel, usada agora pelo escalonador Rust. `demo_kernel.s` continua disponível como demonstração anterior com `make smoke-asm`.
 - `linker.ld` coloca a imagem em RAM a partir de `0x40100000` e reserva uma pilha de 64 KiB.
 
@@ -31,10 +32,11 @@ make
 make run
 ```
 
-Na VM, escreve `help`, `mem`, `uptime`, `ticks`, `tasks`, `sleep 500` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM; o controlador de interrupções é GICv2.
+Na VM, escreve `help`, `log`, `mem`, `uptime`, `ticks`, `tasks`, `sleep 500` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM; o controlador de interrupções é GICv2.
 
 ```sh
 make smoke       # arranque, memória, terminal, IRQ e tarefas Rust
+make smoke-log   # erros com nome, registo e o que aparece num crash
 make smoke-asm   # demonstração anterior: SVC e duas tarefas cooperativas
 ```
 
