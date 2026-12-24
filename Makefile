@@ -15,8 +15,11 @@ build/boot.o: boot.s | build
 build/demo_kernel.o: demo_kernel.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
-build/vibeos.elf: build/boot.o build/demo_kernel.o linker.ld
-	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/demo_kernel.o
+build/exceptions.o: exceptions.s | build
+	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
+
+build/vibeos.elf: build/boot.o build/exceptions.o build/demo_kernel.o linker.ld
+	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/demo_kernel.o
 
 run: build/vibeos.elf
 	$(QEMU) -machine virt -cpu cortex-a53 -m 128M -smp 4 -display none -serial stdio -monitor none -kernel $<

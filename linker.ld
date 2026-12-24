@@ -13,6 +13,7 @@ SECTIONS {
 
     .text : ALIGN(4096) {
         KEEP(*(.text.boot))
+        KEEP(*(.text.vectors))
         *(.text .text.*)
     } :text
 

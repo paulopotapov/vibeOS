@@ -50,6 +50,11 @@ _start:
     add x2, x2, :lo12:__stack_top
     mov sp, x2
 
+    adrp x2, exception_vectors
+    add x2, x2, :lo12:exception_vectors
+    msr vbar_el1, x2                // Base da tabela de exceções de EL1.
+    isb
+
     movz x0, #0x4000, lsl #16      // DTB da QEMU virt no início da RAM.
     bl kernel_main                 // Próxima etapa: trocar a demonstração por Rust.
 
