@@ -7,12 +7,12 @@ Quase tudo *pode* ser escrito em Assembly. Esta é a lista das peças em que Ass
 | Entrada inicial, modos do processador, pilha e limpeza de `.bss` | Feito em `boot.s` | Antes de existir Rust, alguém tem de preparar o ambiente em que ele corre. |
 | Tabela de exceções e gravação dos registos gerais | Feito em `exceptions.s` | O processador salta para endereços e formatos definidos pela arquitetura. `svc #0` já foi testado. |
 | Troca cooperativa de contexto do kernel | Feito em `context_switch.s` | Muda pilha e registos num ponto de chamada. Duas tarefas de teste alternam na VM. |
-| Entrada de IRQ e retorno | Depois de configurar temporizador e controlador de interrupções | O pequeno prólogo e epílogo serão Assembly; a decisão sobre o que fazer será Rust. As IRQs estão bloqueadas nesta fase. |
+| Entrada de IRQ e retorno | Feito em `irq.s` | Preserva registos gerais, SIMD e FP; o tratamento do temporizador fica em Rust. Só a IRQ do temporizador está habilitada. |
 | Estado completo para preempção | Depois de existir escalonador e temporizador | Além dos registos gerais, será preciso tratar PC, estado do processador e FP/SIMD. A troca cooperativa atual não basta. |
 | Entrada e saída de EL0, chamadas de sistema | Depois de haver processos e proteção de memória | O limite entre aplicações e kernel exige transições de privilégio e validação rigorosa. |
 | Arranque dos outros CPUs | Depois de existir estado por CPU | Cada CPU precisará de pilha e dados próprios antes de correr Rust. Hoje os CPUs secundários ficam parados. |
 | Ativar MMU, invalidar TLB, barreiras e manutenção de cache | Quando houver tabelas de páginas e dispositivos que precisem disto | São instruções privilegiadas pequenas. A política e a construção das tabelas ficam em Rust. |
-| Espera, despertar e chamadas de firmware (WFE/SEV, PSCI) | Quando houver tarefas ou controlo de energia | Assembly ou instruções inline pequenas; não é necessário um subsistema novo só para isto. |
+| Espera, despertar e chamadas de firmware (WFE/SEV, PSCI) | `WFI` usado em `sleep`; resto mais tarde | Instruções inline pequenas bastam para esperar por uma IRQ. |
 
 O escalonador, alocador de memória, drivers, teclado, terminal, ficheiros, rede, interface gráfica e integração do TSK devem ficar em Rust ou noutra linguagem de nível superior. Aritmética, cópias de memória e locks devem começar com código e primitivas normais da linguagem; só faria sentido substituí-los por Assembly depois de medir um problema real.
 

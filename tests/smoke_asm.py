@@ -5,7 +5,7 @@ import sys
 
 
 def check(qemu: str, image: str, virtualization: bool) -> None:
-    machine = "virt,virtualization=on" if virtualization else "virt"
+    machine = "virt,gic-version=2,virtualization=on" if virtualization else "virt,gic-version=2"
     command = [
         qemu, "-machine", machine, "-cpu", "cortex-a53", "-m", "128M",
         "-smp", "4", "-display", "none", "-serial", "stdio",

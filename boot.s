@@ -3,7 +3,7 @@
 .global _start
 .type _start, %function
 
-// Entrada AArch64 para a máquina QEMU virt. Ainda não há MMU nem interrupções.
+// Entrada AArch64 para a máquina QEMU virt. Ainda não há MMU.
 _start:
     msr daifset, #0xf                // Bloquear interrupções até existir uma tabela de vetores.
 
@@ -56,7 +56,7 @@ _start:
     isb
 
     movz x0, #0x4000, lsl #16      // DTB da QEMU virt no início da RAM.
-    bl kernel_main                 // Próxima etapa: trocar a demonstração por Rust.
+    bl kernel_main                 // Entra no kernel Rust (ou na demo Assembly).
 
 .Lpark:
     wfe

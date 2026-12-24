@@ -1,6 +1,7 @@
 #![no_std]
 
 mod clock;
+mod interrupts;
 mod memory;
 mod terminal;
 
@@ -27,6 +28,10 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     }
     terminal::write_str("MEMORIA OK\n");
     let clock = clock::Clock::start().unwrap_or_else(|| fail("RELOGIO FALHOU\n"));
+    if !interrupts::init(clock.frequency()) {
+        fail("TEMPORIZADOR FALHOU\n");
+    }
+    terminal::write_str("TIMER OK\n");
     terminal::write_str("Escreve help para ver os comandos.\n");
 
     loop {
@@ -41,7 +46,7 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
         };
         match command {
             "" => {}
-            "help" => terminal::write_str("Comandos: help, mem, uptime, echo <texto>\n"),
+            "help" => terminal::write_str("Comandos: help, mem, uptime, ticks, sleep <ms>, echo <texto>\n"),
             "mem" => {
                 terminal::write_str("memoria: ");
                 terminal::write_usize(memory::used());
@@ -57,6 +62,22 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
                 terminal::write_usize(milliseconds as usize);
                 terminal::write_str(" s\n");
             }
+            "ticks" => {
+                terminal::write_str("ticks: ");
+                terminal::write_usize(interrupts::ticks() as usize);
+                terminal::write_str("; outras IRQ: ");
+                terminal::write_usize(interrupts::unexpected() as usize);
+                terminal::write_str("\n");
+            }
+            other if other.starts_with("sleep ") => {
+                match other[6..].parse::<u64>() {
+                    Ok(ms) if ms <= 10_000 => {
+                        interrupts::sleep_ms(ms);
+                        terminal::write_str("Acordei\n");
+                    }
+                    _ => terminal::write_str("Usa sleep <ms> com 0 a 10000\n"),
+                }
+            }
             other if other.starts_with("echo ") => {
                 terminal::write_str(&other[5..]);
                 terminal::write_str("\n");
@@ -67,11 +88,15 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
 }
 
 #[no_mangle]
-pub extern "C" fn exception_dispatch(esr: u64, _elr: u64, _frame: *mut u64) -> u64 {
+pub extern "C" fn exception_dispatch(esr: u64, elr: u64, _frame: *mut u64) -> u64 {
     if (esr >> 26) == 0x15 && (esr & 0xffff) == 0 {
         42
     } else {
-        fail("EXCECAO INESPERADA\n")
+        terminal::write_str("EXCECAO INESPERADA ESR=");
+        terminal::write_hex(esr);
+        terminal::write_str(" ELR=");
+        terminal::write_hex(elr);
+        fail("\n")
     }
 }
 

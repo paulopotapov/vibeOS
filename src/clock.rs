@@ -30,4 +30,8 @@ impl Clock {
         let milliseconds = (ticks % self.frequency) * 1_000 / self.frequency;
         (seconds, milliseconds)
     }
+
+    pub fn frequency(&self) -> u64 {
+        self.frequency
+    }
 }

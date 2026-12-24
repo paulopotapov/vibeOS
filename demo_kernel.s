@@ -124,6 +124,11 @@ exception_dispatch:
 .Ldone:
     ret
 
+// A demonstração antiga deixa IRQs bloqueadas; o vetor precisa deste símbolo.
+.global irq_dispatch
+irq_dispatch:
+    ret
+
 .section .rodata, "a"
 .Lmessage:
     .asciz "vibeOS\r\n"

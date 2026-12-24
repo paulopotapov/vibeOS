@@ -55,6 +55,14 @@ pub fn write_usize(mut value: usize) {
     }
 }
 
+pub fn write_hex(value: u64) {
+    write_str("0x");
+    for shift in (0..16).rev() {
+        let digit = ((value >> (shift * 4)) & 0xf) as u8;
+        write_byte(if digit < 10 { b'0' + digit } else { b'a' + digit - 10 });
+    }
+}
+
 pub fn read_line(buffer: &mut [u8]) -> usize {
     let mut len = 0;
     loop {

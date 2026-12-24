@@ -6,16 +6,17 @@ vibeOS é o projeto da potapov.AI para construir um sistema operativo de raiz, p
 
 O kernel para **ARM64 na máquina virtual `virt` do QEMU** arranca em Assembly e entra em Rust. O primeiro `boot.s`, que continha apenas `b .`, permanece no histórico Git.
 
-- `boot.s` deixa só o CPU 0 continuar, bloqueia interrupções, entra em EL1 se necessário, permite FP/SIMD, limpa `.bss`, prepara a pilha e chama `kernel_main` com o endereço do DTB em `x0`.
+- `boot.s` deixa só o CPU 0 continuar, bloqueia interrupções durante o arranque, entra em EL1 se necessário, permite FP/SIMD, limpa `.bss`, prepara a pilha e chama `kernel_main` com o endereço do DTB em `x0`.
 - `exceptions.s` instala a tabela de exceções de EL1. A entrada síncrona guarda os registos gerais, chama `exception_dispatch` em Rust e regressa com `eret`.
+- `irq.s` preserva os registos gerais, SIMD e FP quando chega uma IRQ. `src/interrupts.rs` configura o GICv2 e o temporizador virtual para gerar 100 interrupções por segundo. `ticks` mostra quantas chegaram; `sleep <ms>` espera sem ocupar o CPU.
 - `src/memory.rs` gere uma arena estática de 64 KiB. Reserva regiões alinhadas sem sobreposição e conta os bytes usados. Ainda não liberta memória nem gere toda a RAM da VM.
 - `src/terminal.rs` comunica com a porta série PL011 da VM, mostra texto, lê linhas e trata Backspace.
 - `src/clock.rs` lê o contador virtual ARM64 para medir o tempo decorrido desde o arranque. O contador avança mesmo quando o terminal espera por uma linha.
-- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `mem`, `uptime` e `echo <texto>`.
+- `src/main.rs` testa uma chamada `svc #0`, a reserva de memória e apresenta um prompt com `help`, `mem`, `uptime`, `ticks`, `sleep <ms>` e `echo <texto>`. Exceções síncronas inesperadas mostram os registos de diagnóstico ESR e ELR.
 - `context_switch.s` contém a troca cooperativa de contexto do kernel. `demo_kernel.s` continua disponível para testar duas tarefas A/B com `make smoke-asm`; o kernel Rust ainda não usa essa troca.
 - `linker.ld` coloca a imagem em RAM a partir de `0x40100000` e reserva uma pilha de 64 KiB.
 
-Isto **ainda não é um sistema operativo utilizável**. As interrupções continuam bloqueadas; não há escalonador ativo, preempção, memória virtual, teclado físico, interface gráfica ou aplicações. `uptime` mostra tempo decorrido, não a data e hora do calendário. O terminal funciona pela porta série da VM. O endereço da UART está fixo para esta configuração do QEMU; o DTB já chega ao kernel, mas ainda não é interpretado para descobrir dispositivos.
+Isto **ainda não é um sistema operativo utilizável**. Só a IRQ do temporizador está habilitada; não há escalonador ativo, preempção, memória virtual, teclado físico, interface gráfica ou aplicações. `uptime` mostra tempo decorrido, não a data e hora do calendário. O terminal funciona pela porta série da VM. Os endereços da UART e do GIC estão fixos para esta configuração do QEMU; o DTB já chega ao kernel, mas ainda não é interpretado para descobrir dispositivos.
 
 Ver [O papel do Assembly](ASSEMBLY_SCOPE.md) para as peças que vale a pena manter nesta linguagem e o momento certo de acrescentar as próximas.
 
@@ -29,10 +30,10 @@ make
 make run
 ```
 
-Na VM, escreve `help`, `mem`, `uptime` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM.
+Na VM, escreve `help`, `mem`, `uptime`, `ticks`, `sleep 500` ou `echo ola` e carrega Enter. Usa `Ctrl+C` para sair. A configuração tem quatro CPUs e 128 MiB de RAM; o controlador de interrupções é GICv2.
 
 ```sh
-make smoke       # arranque, memória, terminal e relógio Rust
+make smoke       # arranque, memória, terminal e IRQ periódica
 make smoke-asm   # demonstração anterior: SVC e duas tarefas cooperativas
 ```
 

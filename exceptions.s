@@ -2,8 +2,8 @@
 .balign 0x800
 .global exception_vectors
 
-// VBAR_EL1 tem 16 entradas de 128 bytes. Só a exceção síncrona do EL1h
-// está implementada; as outras param sem voltar a executar código desconhecido.
+// VBAR_EL1 tem 16 entradas de 128 bytes. EL1h trata exceções síncronas e IRQs;
+// as outras entradas param sem voltar a executar código desconhecido.
 .macro vector target
     b \target
     .balign 0x80
@@ -15,7 +15,7 @@ exception_vectors:
     vector unexpected_exception    // +0x100: EL1, SP0, FIQ
     vector unexpected_exception    // +0x180: EL1, SP0, SError
     vector sync_current_spx         // +0x200: EL1, SPx, síncrona
-    vector unexpected_exception    // +0x280: EL1, SPx, IRQ
+    vector irq_current_spx          // +0x280: EL1, SPx, IRQ
     vector unexpected_exception    // +0x300: EL1, SPx, FIQ
     vector unexpected_exception    // +0x380: EL1, SPx, SError
     vector unexpected_exception    // +0x400: EL0 AArch64, síncrona
@@ -52,7 +52,7 @@ sync_current_spx:
     mrs x0, esr_el1                // Motivo da exceção.
     mrs x1, elr_el1                // Endereço ao qual ERET voltará.
     mov x2, sp                     // Apontador para os registos guardados.
-    bl exception_dispatch          // Demonstração agora; futura função em Rust.
+    bl exception_dispatch          // Handler em Rust (ou na demo Assembly).
     str x0, [sp, #0]               // Valor devolvido ao chamador em x0.
 
     ldp x0, x1, [sp, #0]
