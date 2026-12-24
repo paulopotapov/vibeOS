@@ -5,7 +5,7 @@ Quase tudo *pode* ser escrito em Assembly. Esta é a lista das peças em que Ass
 | Peça | Estado | Porquê Assembly / quando avançar |
 | --- | --- | --- |
 | Entrada inicial, modos do processador, pilha e limpeza de `.bss` | Feito em `boot.s` | Antes de existir Rust, alguém tem de preparar o ambiente em que ele corre. |
-| Tabela de exceções e gravação dos registos gerais | Feito em `exceptions.s` | O processador salta para endereços e formatos definidos pela arquitetura. `svc #0` já foi testado. |
+| Tabela de exceções e gravação dos registos gerais | Feito em `exceptions.s` | O processador salta para endereços e formatos definidos pela arquitetura. `svc #0` já foi testado. As entradas inesperadas passam para uma pilha de crash e mostram o registo. |
 | Troca cooperativa de contexto do kernel | Feito em `context_switch.s` | Muda pilha e registos num ponto de chamada. O escalonador Rust alterna duas tarefas e o terminal. |
 | Entrada de IRQ e retorno | Feito em `irq.s` | Preserva registos gerais, SIMD e FP; o tratamento do temporizador fica em Rust. Só a IRQ do temporizador está habilitada. |
 | Estado completo para preempção | Depois de existir escalonador e temporizador | Além dos registos gerais, será preciso tratar PC, estado do processador e FP/SIMD. A troca cooperativa atual não basta. |

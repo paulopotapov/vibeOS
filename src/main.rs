@@ -1,6 +1,8 @@
 #![no_std]
 
 mod clock;
+#[cfg(crash_test)]
+mod crash_test;
 mod interrupts;
 mod log;
 mod memory;
@@ -114,14 +116,7 @@ fn execute(command: &str) -> Result<(), Failure> {
             terminal::write_fmt(format_args!("tasks: A={a} B={b} switches={switches}\n"));
         }
         #[cfg(crash_test)]
-        "crash excecao" => unsafe { asm!("brk #7") },
-        #[cfg(crash_test)]
-        "crash panic" => panic!("de proposito"),
-        #[cfg(crash_test)]
-        "crash tarefa" => {
-            scheduler::CRASH_WORKER.store(true, Ordering::Relaxed);
-            interrupts::sleep_ms(1_000);
-        }
+        other if other.starts_with("crash ") => crash_test::provoke(&other[6..]),
         other => match other.split_once(' ').unwrap_or((other, "")) {
             ("sleep", value) => match value.parse::<u64>() {
                 Ok(milliseconds) if milliseconds <= 10_000 => {
@@ -139,10 +134,32 @@ fn execute(command: &str) -> Result<(), Failure> {
 
 #[no_mangle]
 pub extern "C" fn exception_dispatch(esr: u64, elr: u64, _frame: *mut u64) -> u64 {
-    if (esr >> 26) == 0x15 && (esr & 0xffff) == 0 {
-        42
-    } else {
-        crash(Error::CpuException, format_args!("ESR={esr:#018x} ELR={elr:#018x}"))
+    // O Assembly só manda para aqui os SVC; o único que existe é o zero.
+    if esr & 0xffff != 0 {
+        crash(Error::CpuException, format_args!("SVC desconhecido ESR={esr:#018x} ELR={elr:#018x}"));
+    }
+    42
+}
+
+/// Chamado por `exceptions.s`, na pilha de crash, para tudo o que o kernel não
+/// sabe resolver. `vector` é o número da entrada na tabela de exceções.
+#[no_mangle]
+pub extern "C" fn crash_dispatch(vector: usize, esr: u64, elr: u64, far: u64) -> ! {
+    let kind = ["sincrona", "IRQ", "FIQ", "SError"][vector % 4];
+    let origin = ["EL1 com SP0", "EL1", "EL0", "EL0 de 32 bits"][vector / 4 % 4];
+    // Numa IRQ ou FIQ, ESR e FAR ainda têm os valores de uma exceção anterior.
+    // FAR só diz algo quando falhou um acesso à memória ou o alinhamento do PC.
+    let class = esr >> 26 & 0x3f;
+    match (vector % 4, class) {
+        (0, 0x20..=0x22 | 0x24 | 0x25) => crash(
+            Error::CpuException,
+            format_args!("{kind} em {origin} ESR={esr:#018x} ELR={elr:#018x} FAR={far:#018x}"),
+        ),
+        (0 | 3, _) => crash(
+            Error::CpuException,
+            format_args!("{kind} em {origin} ESR={esr:#018x} ELR={elr:#018x}"),
+        ),
+        _ => crash(Error::CpuException, format_args!("{kind} em {origin} ELR={elr:#018x}")),
     }
 }
 
@@ -153,8 +170,10 @@ fn boot_failed(part: &str) -> ! {
 /// Regista o erro, mostra os últimos acontecimentos e para o kernel. Depois
 /// disto já não há terminal onde escrever `log`.
 fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
+    unsafe { asm!("msr daifset, #0xf", options(nomem, nostack, preserves_flags)) };
     // Um segundo erro enquanto se mostra o primeiro não pode recomeçar tudo.
     if !CRASHING.swap(true, Ordering::Relaxed) {
+        terminal::init(); // O crash pode ter vindo antes de o terminal existir.
         terminal::write_fmt(format_args!("\nO KERNEL PAROU: {}: {reason}\n", error.name()));
         let event = log::begin(format_args!("{}", scheduler::current_name()));
         log::finish(event, Err((error, reason)));

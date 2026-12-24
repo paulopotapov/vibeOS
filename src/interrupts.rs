@@ -47,6 +47,12 @@ pub fn init(counter_frequency: u64) -> bool {
     true
 }
 
+/// Só na imagem de teste: liga GICC_CTLR.FIQEn.
+#[cfg(crash_test)]
+pub fn deliver_as_fiq() {
+    write(CPU, 1 | 1 << 3);
+}
+
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }

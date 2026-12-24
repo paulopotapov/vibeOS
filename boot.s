@@ -54,6 +54,7 @@ _start:
     add x2, x2, :lo12:exception_vectors
     msr vbar_el1, x2                // Base da tabela de exceções de EL1.
     isb
+    msr daifclr, #5                 // Deixar chegar SError e FIQ: já há quem os mostre.
 
     movz x0, #0x4000, lsl #16      // DTB da QEMU virt no início da RAM.
     bl kernel_main                 // Entra no kernel Rust (ou na demo Assembly).
