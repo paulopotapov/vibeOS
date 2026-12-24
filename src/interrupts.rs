@@ -1,25 +1,32 @@
-//! GICv2 da máquina QEMU virt: apenas a interrupção do temporizador virtual.
+//! GICv2 da máquina QEMU virt: o temporizador virtual, que marca o ritmo do
+//! escalonador, e as IRQs que cada driver pedir com `listen`.
 
 use core::arch::asm;
-use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::arch::{self, IrqGuard};
 use crate::scheduler;
 
 const DIST: usize = 0x0800_0000;
 const CPU: usize = 0x0801_0000;
 const TIMER_IRQ: u32 = 27;
+/// Primeira IRQ que pode vir de um dispositivo; abaixo são locais ao CPU.
+const FIRST_SHARED: u32 = 32;
+const MAX_IRQ: usize = 128;
 
 static PERIOD: AtomicU32 = AtomicU32::new(0);
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static UNEXPECTED: AtomicU64 = AtomicU64::new(0);
 
+/// Quem trata cada IRQ. Só muda com as IRQs bloqueadas.
+static mut HANDLERS: [Option<fn()>; MAX_IRQ] = [None; MAX_IRQ];
+
 fn read(address: usize) -> u32 {
-    unsafe { read_volatile(address as *const u32) }
+    unsafe { arch::read32(address) }
 }
 
 fn write(address: usize, value: u32) {
-    unsafe { write_volatile(address as *mut u32, value) };
+    unsafe { arch::write32(address, value) };
 }
 
 fn arm_timer(period: u32) {
@@ -43,14 +50,27 @@ pub fn init(counter_frequency: u64) -> bool {
     write(CPU, 1);                        // GICC_CTLR
     write(DIST, 1);                       // GICD_CTLR
     arm_timer(period as u32);
-    unsafe { asm!("msr daifclr, #2", options(nomem, nostack, preserves_flags)) };
+    unsafe { asm!("msr daifclr, #2", options(nostack, preserves_flags)) };
     true
 }
 
-/// Só na imagem de teste: liga GICC_CTLR.FIQEn.
+/// Passa a chamar `handler` sempre que chegar esta IRQ. Corre com as IRQs
+/// bloqueadas, por isso deve só guardar o que chegou e acordar quem o quer.
+pub fn listen(irq: u32, handler: fn()) {
+    assert!((FIRST_SHARED..MAX_IRQ as u32).contains(&irq));
+    let _guard = IrqGuard::new();
+    unsafe { (*(&raw mut HANDLERS))[irq as usize] = Some(handler) };
+    // GICD_ITARGETSR tem um byte por IRQ: entregar esta ao CPU 0.
+    let target = DIST + 0x800 + irq as usize / 4 * 4;
+    let shift = irq % 4 * 8;
+    write(target, read(target) & !(0xff << shift) | 1 << shift);
+    write(DIST + 0x100 + irq as usize / 32 * 4, 1 << (irq % 32)); // GICD_ISENABLER
+}
+
+/// Só na imagem de teste: o CPU passa a receber o temporizador como FIQ.
 #[cfg(crash_test)]
 pub fn deliver_as_fiq() {
-    write(CPU, 1 | 1 << 3);
+    write(CPU, 1 | 1 << 3); // GICC_CTLR.FIQEn
 }
 
 pub fn ticks() -> u64 {
@@ -61,29 +81,25 @@ pub fn unexpected() -> u64 {
     UNEXPECTED.load(Ordering::Relaxed)
 }
 
-pub fn sleep_ms(milliseconds: u64) {
-    // Acrescentar um tick evita acordar antes do prazo quando o pedido chega
-    // imediatamente antes da próxima interrupção periódica.
-    let count = if milliseconds == 0 { 0 } else { milliseconds.div_ceil(10).saturating_add(1) };
-    let target = ticks().saturating_add(count);
-    while ticks() < target {
-        scheduler::yield_now();
-        unsafe { asm!("wfi", options(nomem, nostack, preserves_flags)) };
-    }
-}
-
+/// Chamado por `irq.s`, na pilha da tarefa interrompida. Pode só voltar muito
+/// depois: se o relógio der a vez a outra, esta fica aqui à espera da sua.
 #[no_mangle]
 pub extern "C" fn irq_dispatch() {
     let acknowledge = read(CPU + 0x0c); // GICC_IAR
-    match acknowledge & 0x3ff {
-        TIMER_IRQ => {
-            arm_timer(PERIOD.load(Ordering::Relaxed));
-            TICKS.fetch_add(1, Ordering::Relaxed);
-        }
-        1023 => return, // Interrupção espúria, sem EOI.
-        _ => {
-            UNEXPECTED.fetch_add(1, Ordering::Relaxed);
-        }
+    let irq = acknowledge & 0x3ff;
+    if irq == 1023 {
+        return; // Interrupção espúria, sem EOI.
     }
+    if irq == TIMER_IRQ {
+        arm_timer(PERIOD.load(Ordering::Relaxed));
+        TICKS.fetch_add(1, Ordering::Relaxed);
+        scheduler::wake_sleepers();
+    } else if let Some(handler) = unsafe { (*(&raw const HANDLERS)).get(irq as usize).copied().flatten() } {
+        handler();
+    } else {
+        UNEXPECTED.fetch_add(1, Ordering::Relaxed);
+    }
+    // Fechar a IRQ antes de trocar: a tarefa seguinte também precisa delas.
     write(CPU + 0x10, acknowledge); // GICC_EOIR
+    scheduler::preempt();
 }

@@ -1,7 +1,6 @@
 //! Só existe na imagem de teste: provoca cada tipo de crash de propósito.
 
 use core::arch::asm;
-use core::sync::atomic::Ordering;
 
 use crate::{interrupts, scheduler};
 
@@ -10,8 +9,8 @@ pub fn provoke(kind: &str) {
         "excecao" => unsafe { asm!("brk #7") },
         "panic" => panic!("de proposito"),
         "tarefa" => {
-            scheduler::CRASH_WORKER.store(true, Ordering::Relaxed);
-            interrupts::sleep_ms(1_000);
+            scheduler::spawn("tarefa A", fail, 0);
+            scheduler::sleep_ms(1_000);
         }
         "svc" => unsafe { asm!("svc #9", out("x0") _) },
         // Uma pilha num endereço que não existe: guardar registos nela falharia.
@@ -34,7 +33,7 @@ pub fn provoke(kind: &str) {
         // O temporizador passa a chegar como FIQ em vez de IRQ.
         "fiq" => {
             interrupts::deliver_as_fiq();
-            interrupts::sleep_ms(1_000);
+            scheduler::sleep_ms(1_000);
         }
         // A QEMU não deixa provocar um SError verdadeiro daqui. Confirma-se que
         // o processador o deixaria passar e salta-se para o vetor dele.
@@ -52,4 +51,8 @@ pub fn provoke(kind: &str) {
         },
         _ => {}
     }
+}
+
+extern "C" fn fail(_: usize) {
+    panic!("tarefa de proposito");
 }

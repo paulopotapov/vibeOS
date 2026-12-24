@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 static START: AtomicU64 = AtomicU64::new(0);
 static FREQUENCY: AtomicU64 = AtomicU64::new(0);
 
-fn counter() -> u64 {
+/// O contador do processador. Só serve para medir diferenças.
+pub fn counter() -> u64 {
     let value: u64;
     unsafe { asm!("mrs {value}, cntvct_el0", value = out(reg) value, options(nomem, nostack, preserves_flags)) };
     value
@@ -23,12 +24,19 @@ pub fn start() -> bool {
 
 /// Milissegundos desde `start`; zero enquanto o relógio não arrancar.
 pub fn milliseconds() -> u64 {
-    let frequency = frequency();
-    if frequency == 0 {
-        return 0;
+    to_milliseconds(counter().wrapping_sub(START.load(Ordering::Relaxed)))
+}
+
+pub fn to_milliseconds(ticks: u64) -> u64 {
+    match frequency() {
+        0 => 0,
+        frequency => ticks / frequency * 1_000 + (ticks % frequency) * 1_000 / frequency,
     }
-    let ticks = counter().wrapping_sub(START.load(Ordering::Relaxed));
-    ticks / frequency * 1_000 + (ticks % frequency) * 1_000 / frequency
+}
+
+/// Arredonda para cima: esperar este tempo nunca é esperar de menos.
+pub fn from_milliseconds(milliseconds: u64) -> u64 {
+    (milliseconds.saturating_mul(frequency())).div_ceil(1_000)
 }
 
 pub fn frequency() -> u64 {

@@ -1,57 +1,67 @@
-"""Exercita a memória e o terminal série do kernel Rust na QEMU."""
+"""Exercita o arranque, o terminal, o relógio e as tarefas do kernel na QEMU."""
 
-import subprocess
+import re
 import sys
 import time
-import re
+
+from vm import MACHINES, VM, check
 
 
-def check(qemu: str, image: str, virtualization: bool) -> None:
-    machine = "virt,gic-version=2,virtualization=on" if virtualization else "virt,gic-version=2"
-    command = [
-        qemu, "-machine", machine, "-cpu", "cortex-a53", "-m", "128M",
-        "-smp", "4", "-display", "none", "-serial", "stdio",
-        "-monitor", "none", "-kernel", image,
-    ]
-    process = subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    try:
-        assert process.stdin is not None
-        process.stdin.write(b"help\rmem\recho ola\ruptime\rticks\rtasks\rsleep 50\rticks\rtasks\r")
-        process.stdin.flush()
-        time.sleep(1.2)
-        process.stdin.write(b"uptime\rticks\rtasks\r")
-        process.stdin.flush()
-        output, error = process.communicate(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        output, error = process.communicate()
+def tasks(vm: VM) -> dict[str, tuple[int, str, int]]:
+    """O que `tasks` mostra: nome -> (id, estado, milissegundos de CPU)."""
+    rows = re.findall(r"^ *(\d+)  (.+?) {2,}(a correr|pronta|a dormir|a espera) +(\d+)\.(\d{3}) s$", vm.run("tasks"), re.M)
+    return {name: (int(id), state, int(s) * 1_000 + int(ms)) for id, name, state, s, ms in rows}
 
-    expected = [
-        b"vibeOS Rust\r\nSVC OK\r\nMEMORIA OK\r\nTIMER OK\r\nSCHED OK\r\n",
-        b"vibeOS> help\r\nComandos: help, log, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\r\n",
-        b"vibeOS> mem\r\nmemoria: 16528/65536 bytes usados\r\n",
-        b"vibeOS> echo ola\r\nola\r\n",
-        b"vibeOS> sleep 50\r\nAcordei\r\n",
-    ]
-    if not all(part in output for part in expected):
-        raise SystemExit(
-            f"Falha em {machine}: recebido {output!r}; "
-            f"QEMU: {error.decode(errors='replace')}"
-        )
-    readings = [int(s) * 1_000 + int(ms) for s, ms in re.findall(rb"uptime: (\d+)\.(\d{3}) s", output)]
-    if len(readings) != 2 or readings[1] - readings[0] < 800:
-        raise SystemExit(f"O relogio nao avancou em {machine}: {readings!r}; {output!r}")
-    ticks = [int(value) for value in re.findall(rb"ticks: (\d+); outras IRQ: 0", output)]
-    if len(ticks) != 3 or ticks[1] - ticks[0] < 5 or ticks[2] <= ticks[1]:
-        raise SystemExit(f"O temporizador nao interrompeu em {machine}: {ticks!r}; {output!r}")
-    tasks = [tuple(map(int, row)) for row in re.findall(rb"tasks: A=(\d+) B=(\d+) switches=(\d+)", output)]
-    if len(tasks) != 3 or any(tasks[1][i] <= tasks[0][i] or tasks[2][i] <= tasks[1][i] for i in range(3)):
-        raise SystemExit(f"As tarefas nao progrediram em {machine}: {tasks!r}; {output!r}")
-    print(f"OK: {machine}, quatro CPUs, memoria, terminal, IRQ e duas tarefas Rust")
+
+def number(pattern: str, text: str) -> int:
+    found = re.search(pattern, text)
+    check(f"numero em {pattern!r}", found, text)
+    return int(found[1])
+
+
+def smoke(qemu: str, image: str, machine: str) -> None:
+    with VM(qemu, image, machine) as vm:
+        banner = vm.boot()
+        check(f"arranque em {machine}", all(f"{part} OK\n" in banner for part in ("SVC", "MEMORIA", "TIMER", "SCHED")), banner)
+        check("echo", vm.run("echo ola") == "ola\n")
+
+        before = number(r"ticks: (\d+); outras IRQ: 0\n", vm.run("ticks"))
+        start = time.monotonic()
+        check("sleep", vm.run("sleep 500") == "Acordei\n")
+        elapsed = time.monotonic() - start
+        check("sleep nao acorda antes do tempo", elapsed >= 0.49, elapsed)
+        after = number(r"ticks: (\d+); outras IRQ: 0\n", vm.run("ticks"))
+        check("o relogio marca 100 ticks por segundo", 45 <= after - before <= 45 + elapsed * 110, (before, after, elapsed))
+
+        letters = vm.run("demo").strip()
+        turns = len(re.findall("AB|BA", letters))
+        check("duas tarefas que nao cedem a vez revezam-se", sorted(letters) == ["A"] * 16 + ["B"] * 16 and turns >= 6, letters)
+
+        vm.run("loop")
+        check("o terminal responde com uma tarefa presa", vm.run("echo vivo") == "vivo\n")
+        first = tasks(vm)
+        vm.run("sleep 500")
+        second = tasks(vm)
+        check("a tarefa presa gasta CPU", second["presa"][2] - first["presa"][2] >= 200, (first, second))
+        check("o kernel recusa matar-se", "ERRO valor_invalido" in vm.run("kill 0"))
+        vm.run(f"kill {second['presa'][0]}")
+        check("kill acaba com a presa", "presa" not in tasks(vm))
+        idle = tasks(vm)["ocioso"][2]
+        vm.run("sleep 500")
+        check("sem trabalho, o CPU dorme", tasks(vm)["ocioso"][2] - idle >= 200)
+
+        # Mais tarefas do que lugares, com as pilhas a serem reutilizadas.
+        for _ in range(3):
+            count = 0
+            while "ERRO sem_espaco" not in vm.run("loop"):
+                count += 1
+            for id, state, _ in [row for name, row in tasks(vm).items() if name == "presa"]:
+                vm.run(f"kill {id}")
+            for id in re.findall(r"^ *(\d+)  presa", vm.run("tasks"), re.M):
+                vm.run(f"kill {id}")
+            check("encher e esvaziar a lista de tarefas", count >= 10 and "presa" not in tasks(vm), count)
 
 
 if __name__ == "__main__":
-    check(sys.argv[1], sys.argv[2], virtualization=False)
-    check(sys.argv[1], sys.argv[2], virtualization=True)
+    for machine in MACHINES:
+        smoke(sys.argv[1], sys.argv[2], machine)

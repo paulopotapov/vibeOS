@@ -1,12 +1,22 @@
-//! Escalonador cooperativo: consola e duas tarefas Rust, em rotação.
-//! Só o CPU 0 executa tarefas; a IRQ do temporizador não troca contextos.
+//! Escalonador com preempção: o relógio interrompe a tarefa que está a correr e,
+//! se outra tiver gasto menos CPU, é essa que continua. Uma tarefa presa num
+//! ciclo infinito já não prende as outras. Só o CPU 0 executa tarefas.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{interrupts, memory};
+use crate::arch::{wait_for_interrupt, IrqGuard};
+use crate::text::Text;
+use crate::{clock, memory};
 
-const TASKS: usize = 3;
-const STACK_SIZE: usize = 8192;
+const MAX_TASKS: usize = 16;
+const STACK_SIZE: usize = 16 * 1024;
+/// Quantos milissegundos de avanço ganha uma tarefa que acaba de acordar, para
+/// o terminal responder depressa mesmo com outras a ocupar o CPU.
+const WAKE_BONUS_MS: u64 = 20;
+
+/// Número de uma tarefa. Nunca se repete, mesmo que o lugar dela seja reutilizado.
+pub type Id = u32;
+pub type Name = Text<20>;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -17,81 +27,333 @@ struct Context {
 const _: () = assert!(core::mem::size_of::<Context>() == 192);
 const _: () = assert!(core::mem::align_of::<Context>() == 16);
 
-static mut CONTEXTS: [Context; TASKS] = [Context { _words: [0; 24] }; TASKS];
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
-static SWITCHES: AtomicU64 = AtomicU64::new(0);
-static STEPS_A: AtomicU64 = AtomicU64::new(0);
-static STEPS_B: AtomicU64 = AtomicU64::new(0);
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// Lugar livre. A pilha, se já teve uma, fica para a tarefa seguinte.
+    Free,
+    Ready,
+    /// Até o contador chegar a este valor.
+    Sleeping(u64),
+    /// Até alguém chamar `unpark`.
+    Parked,
+    /// Até esta tarefa acabar.
+    Joining(Id),
+}
 
-/// Só na imagem de teste: faz a próxima tarefa falhar de propósito.
-#[cfg(crash_test)]
-pub static CRASH_WORKER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[derive(Clone, Copy)]
+struct Task {
+    context: Context,
+    id: Id,
+    name: Name,
+    state: State,
+    /// Um `unpark` que chegou antes do `park`: o `park` seguinte não espera.
+    permit: bool,
+    /// CPU gasto, em unidades do contador.
+    runtime: u64,
+    /// Igual a `runtime`, mas acertado quando a tarefa acorda. Corre sempre a
+    /// tarefa pronta com o valor mais baixo.
+    turn: u64,
+    /// Topo da pilha; zero se este lugar nunca teve uma.
+    stack: usize,
+}
+
+struct Scheduler {
+    tasks: [Task; MAX_TASKS],
+    current: usize,
+    next_id: Id,
+    /// Quando a tarefa atual começou este turno.
+    since: u64,
+    /// O `turn` mais alto já escolhido: por onde vai a fila.
+    floor: u64,
+    switches: u64,
+}
+
+const NO_TASK: Task = Task {
+    context: Context { _words: [0; 24] },
+    id: 0,
+    name: Name::EMPTY,
+    state: State::Free,
+    permit: false,
+    runtime: 0,
+    turn: 0,
+    stack: 0,
+};
+
+/// Lugares fixos: o arranque (que se torna o terminal) e a tarefa que só dorme.
+const BOOT: usize = 0;
+const IDLE: usize = 1;
+
+static mut SCHEDULER: Scheduler = Scheduler {
+    tasks: [NO_TASK; MAX_TASKS],
+    current: BOOT,
+    next_id: 0,
+    since: 0,
+    floor: 0,
+    switches: 0,
+};
+static STARTED: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
-    fn init_kernel_context(
-        context: *mut Context,
-        stack_top: usize,
-        entry: extern "C" fn(usize) -> !,
-        argument: usize,
-    );
+    fn init_kernel_context(context: *mut Context, stack_top: usize, entry: extern "C" fn(usize), argument: usize);
     fn switch_kernel_context(current: *mut Context, next: *mut Context);
 }
 
-fn context(index: usize) -> *mut Context {
-    // O CPU 0 é o único que modifica os contextos e só nos pontos de yield.
-    unsafe { (&raw mut CONTEXTS).cast::<Context>().add(index) }
+/// Acesso exclusivo ao escalonador. Com as IRQs bloqueadas e um só CPU, mais
+/// ninguém corre. `action` não pode trocar de tarefa nem voltar a chamar isto.
+fn with<T>(action: impl FnOnce(&mut Scheduler) -> T) -> T {
+    let _guard = IrqGuard::new();
+    action(unsafe { &mut *(&raw mut SCHEDULER) })
 }
 
-pub fn init() -> bool {
-    for id in 1..TASKS {
-        let stack = match memory::allocate(STACK_SIZE, 16) {
-            Some(stack) => stack,
-            None => return false,
+impl Scheduler {
+    fn add(&mut self, slot: usize, name: &str) -> Id {
+        let id = self.next_id;
+        self.next_id += 1;
+        let stack = self.tasks[slot].stack;
+        self.tasks[slot] = Task {
+            id,
+            name: Name::new(format_args!("{name}")),
+            state: State::Ready,
+            turn: self.floor,
+            stack,
+            ..NO_TASK
         };
-        let top = unsafe { stack.as_mut_ptr().add(stack.len()) } as usize;
-        unsafe { init_kernel_context(context(id), top, worker, id) };
+        id
     }
-    true
+
+    fn find(&mut self, id: Id) -> Option<usize> {
+        self.tasks.iter().position(|task| task.id == id && task.state != State::Free)
+    }
+
+    fn wake(&mut self, slot: usize) {
+        let bonus = clock::from_milliseconds(WAKE_BONUS_MS);
+        let task = &mut self.tasks[slot];
+        task.state = State::Ready;
+        task.turn = task.turn.max(self.floor.saturating_sub(bonus));
+    }
+
+    fn finish(&mut self, slot: usize) {
+        let id = self.tasks[slot].id;
+        self.tasks[slot].state = State::Free;
+        for other in 0..MAX_TASKS {
+            if self.tasks[other].state == State::Joining(id) {
+                self.wake(other);
+            }
+        }
+    }
+
+    /// Soma à tarefa atual o CPU que ela gastou desde a última vez.
+    fn account(&mut self) {
+        let now = clock::counter();
+        let spent = now.saturating_sub(self.since);
+        self.since = now;
+        let task = &mut self.tasks[self.current];
+        task.runtime += spent;
+        task.turn += spent;
+    }
+
+    /// A tarefa pronta que menos correu; se não houver nenhuma, a que dorme.
+    fn choose(&self, skip_current: bool) -> usize {
+        let ready = |slot: &usize| self.tasks[*slot].state == State::Ready && *slot != IDLE;
+        (0..MAX_TASKS)
+            .filter(|slot| ready(slot) && !(skip_current && *slot == self.current))
+            .min_by_key(|slot| self.tasks[*slot].turn)
+            .or(Some(self.current).filter(ready))
+            .unwrap_or(IDLE)
+    }
 }
 
-pub fn yield_now() {
-    let current = CURRENT.load(Ordering::Relaxed);
-    let next = (current + 1) % TASKS;
-    CURRENT.store(next, Ordering::Relaxed);
-    SWITCHES.fetch_add(1, Ordering::Relaxed);
-    unsafe { switch_kernel_context(context(current), context(next)) };
+/// Transforma o código que está a correr na primeira tarefa e cria a que dorme.
+pub fn init() -> bool {
+    with(|scheduler| {
+        scheduler.add(BOOT, "kernel");
+        scheduler.since = clock::counter();
+    });
+    let started = start(IDLE, "ocioso", idle, 0).is_some();
+    STARTED.store(started, Ordering::Relaxed);
+    started
 }
 
-extern "C" fn worker(id: usize) -> ! {
-    let mut last_tick = u64::MAX;
+/// Cria uma tarefa que corre `entry(argument)` e acaba quando a função voltar.
+pub fn spawn(name: &str, entry: extern "C" fn(usize), argument: usize) -> Option<Id> {
+    let _guard = IrqGuard::new();
+    let slot = with(|scheduler| scheduler.tasks.iter().position(|task| task.state == State::Free))?;
+    start(slot, name, entry, argument)
+}
+
+fn start(slot: usize, name: &str, entry: extern "C" fn(usize), argument: usize) -> Option<Id> {
+    let _guard = IrqGuard::new();
+    if with(|scheduler| scheduler.tasks[slot].stack) == 0 {
+        let stack = memory::allocate(STACK_SIZE, 16)?;
+        with(|scheduler| scheduler.tasks[slot].stack = stack.as_mut_ptr() as usize + STACK_SIZE);
+    }
+    Some(with(|scheduler| {
+        let id = scheduler.add(slot, name);
+        let task = &mut scheduler.tasks[slot];
+        unsafe { init_kernel_context(&mut task.context, task.stack, entry, argument) };
+        id
+    }))
+}
+
+extern "C" fn idle(_: usize) {
     loop {
-        #[cfg(crash_test)]
-        if CRASH_WORKER.load(Ordering::Relaxed) {
-            panic!("tarefa de proposito");
-        }
-        let tick = interrupts::ticks();
-        if tick != last_tick {
-            let steps = if id == 1 { &STEPS_A } else { &STEPS_B };
-            steps.fetch_add(1, Ordering::Relaxed);
-            last_tick = tick;
-        }
-        yield_now();
+        wait_for_interrupt();
     }
 }
 
-/// Quem está a executar, para o registo de erros.
-pub fn current_name() -> &'static str {
-    match CURRENT.load(Ordering::Relaxed) {
-        0 => "kernel",
-        1 => "tarefa A",
-        _ => "tarefa B",
+/// Passa o CPU à tarefa escolhida. Volta quando esta for escolhida outra vez.
+fn switch(skip_current: bool) {
+    let _guard = IrqGuard::new();
+    let contexts = with(|scheduler| {
+        scheduler.account();
+        let next = scheduler.choose(skip_current);
+        let current = scheduler.current;
+        if next == current {
+            return None;
+        }
+        if next != IDLE {
+            scheduler.floor = scheduler.floor.max(scheduler.tasks[next].turn);
+        }
+        scheduler.current = next;
+        scheduler.switches += 1;
+        Some((&raw mut scheduler.tasks[current].context, &raw mut scheduler.tasks[next].context))
+    });
+    if let Some((current, next)) = contexts {
+        unsafe { switch_kernel_context(current, next) };
     }
 }
 
-pub fn stats() -> (u64, u64, u64) {
-    (
-        STEPS_A.load(Ordering::Relaxed),
-        STEPS_B.load(Ordering::Relaxed),
-        SWITCHES.load(Ordering::Relaxed),
-    )
+/// Muda o estado da tarefa atual e passa a vez. Volta quando a acordarem.
+fn wait(state: State) {
+    let _guard = IrqGuard::new();
+    with(|scheduler| {
+        let current = scheduler.current;
+        scheduler.tasks[current].state = state;
+    });
+    switch(true);
+}
+
+/// Dá a vez a outra tarefa pronta, se houver.
+pub fn yield_now() {
+    switch(true);
+}
+
+/// Chamado no fim de cada IRQ, ainda com as IRQs bloqueadas.
+pub fn preempt() {
+    if STARTED.load(Ordering::Relaxed) {
+        switch(false);
+    }
+}
+
+/// Acorda quem já dormiu o que pediu. Chamado a cada tick do relógio.
+pub fn wake_sleepers() {
+    let now = clock::counter();
+    with(|scheduler| {
+        for slot in 0..MAX_TASKS {
+            if matches!(scheduler.tasks[slot].state, State::Sleeping(until) if now >= until) {
+                scheduler.wake(slot);
+            }
+        }
+    });
+}
+
+pub fn sleep_ms(milliseconds: u64) {
+    wait(State::Sleeping(clock::counter() + clock::from_milliseconds(milliseconds)));
+}
+
+pub fn current_id() -> Id {
+    with(|scheduler| scheduler.tasks[scheduler.current].id)
+}
+
+/// Espera até outra tarefa, ou uma IRQ, chamar `unpark` com o número desta.
+/// Quem chama deve voltar a verificar o que esperava: pode acordar sem razão.
+pub fn park() {
+    let _guard = IrqGuard::new();
+    let ready = with(|scheduler| {
+        let current = scheduler.current;
+        core::mem::take(&mut scheduler.tasks[current].permit)
+    });
+    if !ready {
+        wait(State::Parked);
+    }
+}
+
+pub fn unpark(id: Id) {
+    with(|scheduler| {
+        if let Some(slot) = scheduler.find(id) {
+            if scheduler.tasks[slot].state == State::Parked {
+                scheduler.wake(slot);
+            } else {
+                scheduler.tasks[slot].permit = true;
+            }
+        }
+    });
+}
+
+/// Espera que a tarefa acabe. Se já acabou, volta logo.
+pub fn join(id: Id) {
+    let _guard = IrqGuard::new();
+    if with(|scheduler| scheduler.find(id).is_some()) {
+        wait(State::Joining(id));
+    }
+}
+
+/// Acaba com uma tarefa onde quer que ela vá. Devolve falso se não existir ou
+/// se for uma das duas de que o kernel precisa.
+pub fn kill(id: Id) -> bool {
+    let _guard = IrqGuard::new();
+    match with(|scheduler| scheduler.find(id)) {
+        None | Some(BOOT | IDLE) => false,
+        Some(slot) if with(|scheduler| scheduler.current) == slot => task_exit(),
+        Some(slot) => {
+            with(|scheduler| scheduler.finish(slot));
+            true
+        }
+    }
+}
+
+/// A função da tarefa voltou (`context_switch.s`) ou a tarefa matou-se a si
+/// própria. A pilha só é reutilizada depois de o CPU já ter saído dela.
+#[no_mangle]
+pub extern "C" fn task_exit() -> ! {
+    let _guard = IrqGuard::new();
+    with(|scheduler| scheduler.finish(scheduler.current));
+    switch(true);
+    unreachable!("uma tarefa acabada voltou a correr");
+}
+
+/// Quem está a executar, para o registo de erros. Num crash o próprio
+/// escalonador pode estar a meio de uma mudança; ler o nome não o estraga.
+pub fn current_name() -> Name {
+    with(|scheduler| scheduler.tasks[scheduler.current].name)
+}
+
+#[derive(Clone, Copy)]
+pub struct Info {
+    pub id: Id,
+    pub name: Name,
+    pub state: &'static str,
+    pub milliseconds: u64,
+}
+
+/// As tarefas que existem agora, uma a uma, sem parar o kernel para as mostrar.
+pub fn list() -> impl Iterator<Item = Info> {
+    (0..MAX_TASKS).filter_map(|slot| {
+        with(|scheduler| {
+            scheduler.account();
+            let task = &scheduler.tasks[slot];
+            let state = match task.state {
+                State::Free => return None,
+                _ if slot == scheduler.current => "a correr",
+                State::Ready => "pronta",
+                State::Sleeping(_) => "a dormir",
+                State::Parked | State::Joining(_) => "a espera",
+            };
+            Some(Info { id: task.id, name: task.name, state, milliseconds: clock::to_milliseconds(task.runtime) })
+        })
+    })
+}
+
+pub fn switches() -> u64 {
+    with(|scheduler| scheduler.switches)
 }

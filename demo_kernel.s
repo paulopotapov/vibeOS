@@ -138,6 +138,11 @@ crash_dispatch:
 irq_dispatch:
     ret
 
+// As tarefas da demonstração nunca acabam, mas a troca precisa deste símbolo.
+.global task_exit
+task_exit:
+    b .Ltask_failed
+
 .section .rodata, "a"
 .Lmessage:
     .asciz "vibeOS\r\n"

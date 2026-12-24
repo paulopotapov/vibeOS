@@ -78,10 +78,10 @@ def main(qemu: str, image: str, crash_image: str) -> None:
         ("crash pilha", "kernel", cpu + r"sincrona em EL1 ESR=0x000000009\w{7} " + elr + " FAR=0xffff000000000000"),
         ("crash sp0", "kernel", cpu + "sincrona em EL1 com SP0 ESR=0x00000000f2000008 " + elr),
         ("crash el0", "kernel", cpu + "sincrona em EL0 ESR=0x0000000056000000 " + elr),
-        ("crash fiq", r"kernel|tarefa [AB]", cpu + "FIQ em EL1 " + elr),
+        ("crash fiq", "kernel|ocioso", cpu + "FIQ em EL1 " + elr),
         ("crash serror", "kernel", cpu + r"SError em EL1 ESR=0x\w{16} ELR=0x\w{16}"),
         ("crash panic", "kernel", r"ERRO kernel_panic: src/crash_test\.rs:\d+: de proposito"),
-        ("crash tarefa", "tarefa A", r"ERRO kernel_panic: src/scheduler\.rs:\d+: tarefa de proposito"),
+        ("crash tarefa", "tarefa A", r"ERRO kernel_panic: src/crash_test\.rs:\d+: tarefa de proposito"),
     ]
     normal = "virt,gic-version=2"
     for machine, (command, who, reason) in [

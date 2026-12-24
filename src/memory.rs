@@ -6,7 +6,7 @@ use core::ptr;
 use core::slice;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-pub const CAPACITY: usize = 64 * 1024;
+pub const CAPACITY: usize = 384 * 1024;
 const MAX_ALIGNMENT: usize = 4096;
 
 #[repr(align(4096))]

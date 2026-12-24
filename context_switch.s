@@ -5,11 +5,13 @@
 .global switch_kernel_context
 .type switch_kernel_context, %function
 
-// Contexto cooperativo de EL1 (192 bytes, alinhamento de 16 bytes):
+// Contexto de EL1 (192 bytes, alinhamento de 16 bytes):
 //  0..95: x19..x30; 96: SP; 104..167: 64 bits inferiores de v8..v15;
 //  168: FPCR; 176: FPSR.
 // Só muda de tarefa num ponto de chamada normal. x0..x18 e os vetores não
-// preservados pela ABI pertencem ao chamador; não serve para preempção/EL0.
+// preservados pela ABI pertencem ao chamador. Quando é o relógio a obrigar a
+// troca, o chamador é irq_dispatch, e irq.s já guardou o resto na pilha.
+// Quem chama tem de ter as IRQs bloqueadas.
 
 // init_kernel_context(contexto, topo_da_pilha, função, argumento)
 init_kernel_context:
@@ -66,8 +68,7 @@ switch_kernel_context:
     ret
 
 .Ltask_bootstrap:
+    msr daifclr, #7                 // A troca foi feita com IRQs bloqueadas.
     mov x0, x20                     // Argumento da tarefa.
     blr x19                         // Chama a função; a política fica fora do Assembly.
-.Ltask_returned:
-    wfe                             // Ainda não existe task_exit.
-    b .Ltask_returned
+    bl task_exit                    // A função acabou: a tarefa também. Não volta.

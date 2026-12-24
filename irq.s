@@ -4,8 +4,15 @@
 
 // Uma IRQ pode interromper qualquer instrução Rust. Preservar todos os
 // registos gerais, SIMD e o estado de FP antes de chamar o handler.
+//
+// irq_dispatch pode trocar de tarefa antes de voltar. Este bloco fica na pilha
+// da tarefa interrompida e só é reposto quando ela voltar a correr. Entretanto
+// outras IRQs reescrevem ELR_EL1 e SPSR_EL1, por isso também vão na pilha.
+//
+//  0..247: x0..x30; 256..767: q0..q31; 768: FPCR; 776: FPSR;
+//  784: ELR_EL1 (onde continuar); 792: SPSR_EL1 (estado do processador).
 irq_current_spx:
-    sub sp, sp, #784
+    sub sp, sp, #800
     stp x0, x1, [sp, #0]
     stp x2, x3, [sp, #16]
     stp x4, x5, [sp, #32]
@@ -42,10 +49,16 @@ irq_current_spx:
     mrs x1, fpsr
     add x2, sp, #768
     stp x0, x1, [x2]
+    mrs x0, elr_el1
+    mrs x1, spsr_el1
+    stp x0, x1, [x2, #16]
 
     bl irq_dispatch
 
     add x2, sp, #768
+    ldp x0, x1, [x2, #16]
+    msr elr_el1, x0
+    msr spsr_el1, x1
     ldp x0, x1, [x2]
     msr fpcr, x0
     msr fpsr, x1
@@ -81,5 +94,5 @@ irq_current_spx:
     ldp x26, x27, [sp, #208]
     ldp x28, x29, [sp, #224]
     ldr x30, [sp, #240]
-    add sp, sp, #784
+    add sp, sp, #800
     eret
