@@ -4,6 +4,8 @@
 use core::hint::spin_loop;
 use core::ptr::{read_volatile, write_volatile};
 
+use crate::scheduler;
+
 const UART_BASE: usize = 0x0900_0000;
 const UART_DR: *mut u32 = UART_BASE as *mut u32;
 const UART_FR: *const u32 = (UART_BASE + 0x18) as *const u32;
@@ -25,7 +27,8 @@ fn write_byte(byte: u8) {
 
 fn read_byte() -> u8 {
     while unsafe { read_volatile(UART_FR) } & RX_EMPTY != 0 {
-        spin_loop();
+        scheduler::yield_now();
+        unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
     }
     unsafe { read_volatile(UART_DR) as u8 }
 }

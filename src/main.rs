@@ -3,6 +3,7 @@
 mod clock;
 mod interrupts;
 mod memory;
+mod scheduler;
 mod terminal;
 
 use core::arch::asm;
@@ -32,6 +33,11 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
         fail("TEMPORIZADOR FALHOU\n");
     }
     terminal::write_str("TIMER OK\n");
+    if !scheduler::init() {
+        fail("ESCALONADOR FALHOU\n");
+    }
+    scheduler::yield_now();
+    terminal::write_str("SCHED OK\n");
     terminal::write_str("Escreve help para ver os comandos.\n");
 
     loop {
@@ -46,7 +52,7 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
         };
         match command {
             "" => {}
-            "help" => terminal::write_str("Comandos: help, mem, uptime, ticks, sleep <ms>, echo <texto>\n"),
+            "help" => terminal::write_str("Comandos: help, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\n"),
             "mem" => {
                 terminal::write_str("memoria: ");
                 terminal::write_usize(memory::used());
@@ -67,6 +73,16 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
                 terminal::write_usize(interrupts::ticks() as usize);
                 terminal::write_str("; outras IRQ: ");
                 terminal::write_usize(interrupts::unexpected() as usize);
+                terminal::write_str("\n");
+            }
+            "tasks" => {
+                let (a, b, switches) = scheduler::stats();
+                terminal::write_str("tasks: A=");
+                terminal::write_usize(a as usize);
+                terminal::write_str(" B=");
+                terminal::write_usize(b as usize);
+                terminal::write_str(" switches=");
+                terminal::write_usize(switches as usize);
                 terminal::write_str("\n");
             }
             other if other.starts_with("sleep ") => {

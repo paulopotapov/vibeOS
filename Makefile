@@ -26,7 +26,7 @@ build/irq.o: irq.s | build
 build/context_switch.o: context_switch.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
-build/libvibeos.a: src/main.rs src/clock.rs src/interrupts.rs src/memory.rs src/terminal.rs | build
+build/libvibeos.a: src/main.rs src/clock.rs src/interrupts.rs src/memory.rs src/scheduler.rs src/terminal.rs | build
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=s -C panic=abort -C relocation-model=static -o $@ src/main.rs
 
 build/vibeos.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/libvibeos.a linker.ld

@@ -4,6 +4,8 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::scheduler;
+
 const DIST: usize = 0x0800_0000;
 const CPU: usize = 0x0801_0000;
 const TIMER_IRQ: u32 = 27;
@@ -59,6 +61,7 @@ pub fn sleep_ms(milliseconds: u64) {
     let count = if milliseconds == 0 { 0 } else { milliseconds.div_ceil(10).saturating_add(1) };
     let target = ticks().saturating_add(count);
     while ticks() < target {
+        scheduler::yield_now();
         unsafe { asm!("wfi", options(nomem, nostack, preserves_flags)) };
     }
 }

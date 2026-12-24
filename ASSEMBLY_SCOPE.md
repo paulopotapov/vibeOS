@@ -6,7 +6,7 @@ Quase tudo *pode* ser escrito em Assembly. Esta é a lista das peças em que Ass
 | --- | --- | --- |
 | Entrada inicial, modos do processador, pilha e limpeza de `.bss` | Feito em `boot.s` | Antes de existir Rust, alguém tem de preparar o ambiente em que ele corre. |
 | Tabela de exceções e gravação dos registos gerais | Feito em `exceptions.s` | O processador salta para endereços e formatos definidos pela arquitetura. `svc #0` já foi testado. |
-| Troca cooperativa de contexto do kernel | Feito em `context_switch.s` | Muda pilha e registos num ponto de chamada. Duas tarefas de teste alternam na VM. |
+| Troca cooperativa de contexto do kernel | Feito em `context_switch.s` | Muda pilha e registos num ponto de chamada. O escalonador Rust alterna duas tarefas e o terminal. |
 | Entrada de IRQ e retorno | Feito em `irq.s` | Preserva registos gerais, SIMD e FP; o tratamento do temporizador fica em Rust. Só a IRQ do temporizador está habilitada. |
 | Estado completo para preempção | Depois de existir escalonador e temporizador | Além dos registos gerais, será preciso tratar PC, estado do processador e FP/SIMD. A troca cooperativa atual não basta. |
 | Entrada e saída de EL0, chamadas de sistema | Depois de haver processos e proteção de memória | O limite entre aplicações e kernel exige transições de privilégio e validação rigorosa. |
@@ -20,4 +20,4 @@ O escalonador, alocador de memória, drivers, teclado, terminal, ficheiros, rede
 
 `init_kernel_context(contexto, topo_da_pilha, função, argumento)` prepara uma tarefa. `switch_kernel_context(atual, próximo)` troca entre tarefas de EL1 que cooperam explicitamente. O contexto ocupa 192 bytes: `x19–x30` em 0–95, `SP` em 96, os 64 bits inferiores de `v8–v15` em 104–167, `FPCR` em 168 e `FPSR` em 176. A pilha tem de estar alinhada a 16 bytes. As funções seguem a convenção de chamadas AAPCS64; os registos voláteis são responsabilidade do chamador.
 
-Esta interface é adequada ao núcleo de um futuro escalonador cooperativo. Um escalonador com preempção e aplicações em EL0 exigirá outra estrutura de contexto. O código Assembly deverá mudar apenas no mecanismo; a escolha de qual tarefa executar continuará fora dele.
+Esta interface é usada pelo escalonador cooperativo em Rust. Um escalonador com preempção e aplicações em EL0 exigirá outra estrutura de contexto. O código Assembly deverá mudar apenas no mecanismo; a escolha de qual tarefa executar continuará fora dele.
