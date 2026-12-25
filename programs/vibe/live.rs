@@ -3,8 +3,8 @@
 
 use super::compiler::Compiler;
 use super::lexer::{self, Mistake, Placed, Token};
-use super::sources::{self, Sources};
-use super::{runtime, system};
+use super::sources::Sources;
+use super::{places, runtime, system};
 
 /// Quantas chavetas e parênteses ainda faltam fechar. Num texto com três aspas por
 /// fechar também falta algo.
@@ -48,7 +48,7 @@ pub fn run() {
                 (compiler, sources) = (next, files);
                 runtime::run_part(sources.names.clone(), compiled);
             }
-            Err(Mistake { line, text }) => println!("{}{text}", sources::whereabouts(&files.names, line)),
+            Err(Mistake { line, text }) => println!("{}{text}", places::whereabouts(&files.names, line)),
         }
     }
 }

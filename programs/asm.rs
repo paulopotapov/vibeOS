@@ -15,6 +15,10 @@ mod constants;
 mod encode;
 #[path = "asm/image.rs"]
 mod image;
+#[path = "asm/macros.rs"]
+mod macros;
+#[path = "vibe/places.rs"]
+mod places;
 #[path = "asm/syntax.rs"]
 mod syntax;
 
@@ -27,8 +31,22 @@ use system::abi;
 /// Onde ficam os programas guardados: o mesmo sítio dos que vêm com o sistema.
 const ALONE: u64 = 0x40_0010_0000;
 
-fn assemble(source: &str, base: u64) -> Result<Assembled, Mistake> {
-    assembler::assemble(source, constants::CONSTANTS, base)
+fn read(name: &str) -> Result<Vec<u8>, String> {
+    system::read_file(name).map_err(|error| {
+        let reason = match error {
+            abi::NOT_FOUND => "não existe",
+            abi::DENIED => "não deste autorização",
+            _ => "não é um ficheiro",
+        };
+        reason.into()
+    })
+}
+
+/// O programa montado, e os nomes dos ficheiros de que é feito.
+fn assemble(name: &str, source: &str, base: u64) -> (Vec<String>, Result<Assembled, Mistake>) {
+    let mut files = Vec::new();
+    let made = assembler::assemble(name, source, constants::CONSTANTS, base, &mut files, &mut read);
+    (files, made)
 }
 
 /// A primeira palavra, que entre aspas pode ter espaços, e o resto.
@@ -42,9 +60,12 @@ fn first(text: &str) -> (&str, &str) {
 fn main() {
     let arguments = system::arguments();
     if let Some(request) = arguments.strip_prefix(abi::CHECK) {
-        let source = request.split_once('\n').map_or("", |(_, source)| source);
-        if let Err(Mistake { line, text }) = assemble(source, abi::LOADED) {
-            system::report(&alloc::format!("{line}\n{text}"));
+        let (name, source) = request.split_once('\n').unwrap_or((request, ""));
+        let (files, made) = assemble(name, source, abi::LOADED);
+        if let Err(Mistake { line, text }) = made {
+            let (file, line) = places::place(&files, line);
+            // Um erro noutro ficheiro não tem linha neste.
+            system::report(&if file == name { alloc::format!("{line}\n{text}") } else { alloc::format!("0\n{file}, linha {line}: {text}") });
         }
         return;
     }
@@ -58,19 +79,13 @@ fn main() {
     if name.is_empty() {
         stop("escreve asm jogo.s para o correr, ou asm -o jogo jogo.s para fazer dele um programa");
     }
-    let source = system::read_file(name).unwrap_or_else(|error| {
-        let reason = match error {
-            abi::NOT_FOUND => "não existe",
-            abi::DENIED => "não deste autorização",
-            _ => "não é um ficheiro",
-        };
-        stop(&alloc::format!("não consegui ler {name}: {reason}"))
-    });
+    let source = read(name).unwrap_or_else(|reason| stop(&alloc::format!("não consegui ler {name}: {reason}")));
     let source = String::from_utf8(source).unwrap_or_else(|_| stop(&alloc::format!("não consegui ler {name}: não é texto")));
     let base = if target.is_some() { ALONE } else { abi::LOADED };
-    let program = assemble(&source, base).unwrap_or_else(|Mistake { line, text }| stop(&alloc::format!("{name}, linha {line}: {text}")));
+    let (files, made) = assemble(name, &source, base);
+    let program = made.unwrap_or_else(|Mistake { line, text }| stop(&alloc::format!("{}{text}", places::whereabouts(&files, line))));
     let file = image::build(&program);
-    let Some(target) = target else { run(name, rest, &program, &file) };
+    let Some(target) = target else { run(&files, rest, &program, &file) };
     match system::write_file(target, &file) {
         Ok(()) => println!("{target}: {} bytes. Corre-se com {}{target}", file.len(), if target.contains('/') { "" } else { "./" }),
         Err(abi::DENIED) => stop("não deste autorização para o guardar"),
@@ -78,7 +93,7 @@ fn main() {
     }
 }
 
-fn run(name: &str, arguments: &str, program: &Assembled, file: &[u8]) -> ! {
+fn run(files: &[String], arguments: &str, program: &Assembled, file: &[u8]) -> ! {
     let entry = system::call(abi::LOAD, [file.as_ptr() as u64, file.len() as u64, arguments.as_ptr() as u64, arguments.len() as u64, 0, 0]);
     if entry < 0 {
         stop("o programa não cabe na memória");
@@ -86,7 +101,8 @@ fn run(name: &str, arguments: &str, program: &Assembled, file: &[u8]) -> ! {
     // Para se saber em que linha está. Um .s não vai dizendo onde vai, por isso fica a zero.
     static LINE: u64 = 0;
     let places: Vec<u64> = program.places.iter().map(|(at, line)| u64::from(*at) | u64::from(*line) << 32).collect();
-    system::call(abi::WATCH, [name.as_ptr() as u64, name.len() as u64, places.as_ptr() as u64, places.len() as u64, program.base, &raw const LINE as u64]);
+    let names = files.join("\n");
+    system::call(abi::WATCH, [names.as_ptr() as u64, names.len() as u64, places.as_ptr() as u64, places.len() as u64, program.base, &raw const LINE as u64]);
     // Começa como qualquer programa: tudo a zeros.
     unsafe {
         asm!(

@@ -2,13 +2,17 @@
 //! para saber onde fica cada coisa, e só depois se escrevem as instruções.
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::abi::LINE_BITS;
 use super::encode::{condition, Encoder, Value};
-use super::syntax::{tokens, Class, Expr, Operand, Reader, Register, Token};
+use super::macros::{self, Line, Macro};
+use super::places::{beside, place};
+use super::syntax::{tokens, versioned, Class, Expr, Known, Operand, Reader, Register, Token};
 
-/// Onde está o erro, a contar do um, e o que é.
+/// Onde está o erro, a contar do um e com o ficheiro como em `places.rs`, e o que é.
 #[derive(Debug, PartialEq)]
 pub struct Mistake {
     pub line: u32,
@@ -21,6 +25,13 @@ const PAGE: u64 = 4096;
 /// O código e os dados que vão no ficheiro, e a memória a zeros.
 const MAX_SIZE: usize = 8 << 20;
 const MAX_EMPTY: u64 = 64 << 20;
+/// Macros dentro de macros, e quantas linhas se fazem ao todo: mais é um engano que não acaba.
+const MAX_DEPTH: usize = 40;
+const MAX_STEPS: usize = 2_000_000;
+const MAX_FILES: usize = 200;
+
+/// A linha de dentro de uma macro, e o nome dela, que deu origem a isto.
+type Origin = Option<(Rc<str>, u32)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Section {
@@ -46,7 +57,9 @@ enum Piece {
 }
 
 struct Statement {
+    /// Uma macro conta como a linha onde foi escrita.
     line: u32,
+    origin: Origin,
     section: Section,
     offset: u64,
     /// Quantas linhas com `1:` já houve, para saber quais estão para trás.
@@ -57,6 +70,7 @@ struct Statement {
 /// Uma constante grande, guardada ao pé do código que a usa.
 struct Constant {
     line: u32,
+    origin: Origin,
     size: usize,
     value: Expr,
     here: Place,
@@ -83,9 +97,42 @@ impl Assembled {
     }
 }
 
+/// Porque se parou: por causa desta linha, ou de outra que ela mandou fazer.
+enum Stop {
+    Here(String),
+    Inside(Mistake),
+}
+
+impl From<String> for Stop {
+    fn from(text: String) -> Self {
+        Self::Here(text)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(text: &str) -> Self {
+        Self::Here(text.into())
+    }
+}
+
+impl From<Mistake> for Stop {
+    fn from(mistake: Mistake) -> Self {
+        Self::Inside(mistake)
+    }
+}
+
 struct Assembler<'a> {
     /// Os nomes que já vêm feitos.
     constants: &'a [(&'a str, i64)],
+    /// Os ficheiros de que o programa é feito, e quem vai buscar os outros.
+    files: &'a mut Vec<String>,
+    read: &'a mut dyn FnMut(&str) -> Result<Vec<u8>>,
+    known: Known,
+    macros: BTreeMap<String, Rc<Macro>>,
+    /// Quantas macros já se usaram, e quantas linhas já se fizeram.
+    uses: u32,
+    steps: usize,
+    origin: Origin,
     names: BTreeMap<String, Place>,
     /// Os sítios com número, pela ordem em que aparecem.
     near: Vec<(u32, Place)>,
@@ -173,6 +220,7 @@ impl Assembler<'_> {
                 match *sign {
                     "+" => inside,
                     _ if inside.section.is_some() => return Err("com um endereço só se pode somar e subtrair".into()),
+                    "!" => plain((inside.number == 0).into()),
                     "-" => plain(inside.number.wrapping_neg()),
                     _ => plain(!inside.number),
                 }
@@ -184,6 +232,18 @@ impl Assembler<'_> {
                     ("+", section, None) | ("+", None, section) => Place { section, number: a.wrapping_add(b) },
                     ("-", section, None) => Place { section, number: a.wrapping_sub(b) },
                     ("-", Some(one), Some(other)) if one == other => plain(a.wrapping_sub(b)),
+                    // Uma comparação certa vale -1, como no clang, e as outras contas de sim ou não 1.
+                    ("==" | "!=" | "<>" | "<" | "<=" | ">" | ">=", one, other) if one == other => {
+                        let holds = match *operator {
+                            "==" => a == b,
+                            "<" => a < b,
+                            "<=" => a <= b,
+                            ">" => a > b,
+                            ">=" => a >= b,
+                            _ => a != b,
+                        };
+                        plain(-i64::from(holds))
+                    }
                     (_, None, None) => plain(match *operator {
                         "*" => a.wrapping_mul(b),
                         "/" | "%" if b == 0 => return Err("não se pode dividir por zero".into()),
@@ -194,6 +254,8 @@ impl Assembler<'_> {
                         ">>" => ((a as u64) >> b) as i64,
                         "&" => a & b,
                         "|" => a | b,
+                        "&&" => (a != 0 && b != 0).into(),
+                        "||" => (a != 0 || b != 0).into(),
                         _ => a ^ b,
                     }),
                     _ => return Err("com endereços só se pode somar um número, ou subtrair dois da mesma parte".into()),
@@ -213,14 +275,30 @@ impl Assembler<'_> {
             return Err(alloc::format!("{name} é um registo: escolhe outro nome"));
         }
         if self.names.insert(name.to_string(), place).is_some() {
-            return Err(alloc::format!("já há outro {name}"));
+            let hint = if self.origin.is_some() { ". Numa macro usa 1: ou acaba o nome com \\@" } else { "" };
+            return Err(alloc::format!("já há outro {name}{hint}"));
         }
+        Ok(())
+    }
+
+    /// Um nome de `.set`, que pode ir mudando de valor pelo programa abaixo.
+    fn change(&mut self, name: &str, place: Place) -> Result<()> {
+        let version = match self.known.versions.get(name) {
+            Some(version) => version + 1,
+            None => {
+                self.define(name, place)?;
+                0
+            }
+        };
+        self.known.versions.insert(name.into(), version);
+        self.names.insert(name.into(), place);
+        self.names.insert(versioned(name, version), place);
         Ok(())
     }
 
     fn push(&mut self, line: u32, piece: Piece, size: usize) -> Result<()> {
         self.bytes()?;
-        self.statements.push(Statement { line, section: self.section, offset: self.offset(), order: self.near.len(), piece });
+        self.statements.push(Statement { line, origin: self.origin.clone(), section: self.section, offset: self.offset(), order: self.near.len(), piece });
         self.grow(size as u64, 0)
     }
 
@@ -228,9 +306,10 @@ impl Assembler<'_> {
     fn settle(&mut self) -> Result<()> {
         let section = core::mem::replace(&mut self.section, Section::Text);
         for index in self.settled..self.pool.len() {
-            self.align(self.pool[index].size as u64)?;
+            let size = self.pool[index].size as u64;
+            self.grow(self.offset().next_multiple_of(size) - self.offset(), 0)?;
             self.pool[index].offset = self.text.len() as u64;
-            self.grow(self.pool[index].size as u64, 0)?;
+            self.grow(size, 0)?;
         }
         self.settled = self.pool.len();
         self.section = section;
@@ -254,15 +333,27 @@ impl Assembler<'_> {
                 _ => break,
             }
         }
-        let mut reader = Reader::new(words);
+        // A fila de nomes empresta-se a quem lê, e volta no fim.
+        let known = core::mem::take(&mut self.known);
+        let changes = self.one(line, words, &known);
+        self.known = known;
+        if let Some((name, value)) = changes? {
+            self.change(&name, value)?;
+        }
+        Ok(())
+    }
+
+    /// Uma linha já sem os nomes do princípio. Devolve os que ela muda.
+    fn one(&mut self, line: u32, words: &[Token], known: &Known) -> Result<Option<(String, Place)>> {
+        let mut reader = Reader::new(words, known);
         match words {
-            [] => return Ok(()),
+            [] => return Ok(None),
             [Token::Word(name), Token::Symbol("="), ..] => {
                 (reader.next(), reader.next());
                 let value = reader.expression()?;
                 reader.finish()?;
                 let value = self.work_out(&value, self.here(), self.near.len())?;
-                return self.define(name, value);
+                return Ok(Some((name.clone(), value)));
             }
             _ => {}
         }
@@ -281,7 +372,8 @@ impl Assembler<'_> {
             [Operand::Register(register), Operand::Literal(value)] if name == "ldr" && !register.is_stack => self.load(line, *register, value)?,
             _ => Piece::Instruction(name, operands),
         };
-        self.push(line, piece, 4)
+        self.push(line, piece, 4)?;
+        Ok(None)
     }
 
     /// Um número grande não cabe numa instrução: ou é dos que cabem num `mov`, ou
@@ -302,14 +394,14 @@ impl Assembler<'_> {
         let index = match self.pool[self.settled..].iter().position(same) {
             Some(index) => self.settled + index,
             None => {
-                self.pool.push(Constant { line, size, value: value.clone(), here: self.here(), order: self.near.len(), offset: 0 });
+                self.pool.push(Constant { line, origin: self.origin.clone(), size, value: value.clone(), here: self.here(), order: self.near.len(), offset: 0 });
                 self.pool.len() - 1
             }
         };
         Ok(Piece::Load(register, index))
     }
 
-    fn directive(&mut self, line: u32, name: &str, reader: &mut Reader) -> Result<()> {
+    fn directive(&mut self, line: u32, name: &str, reader: &mut Reader) -> Result<Option<(String, Place)>> {
         match name {
             ".text" => self.section = Section::Text,
             ".data" | ".rodata" => self.section = Section::Data,
@@ -322,7 +414,7 @@ impl Assembler<'_> {
                     _ if name.starts_with(".data") || name.starts_with(".rodata") => Section::Data,
                     _ => return Err("só há .text, .data, .rodata e .bss".into()),
                 };
-                return Ok(());
+                return Ok(None);
             }
             ".align" | ".p2align" | ".balign" => {
                 let number = reader.expression()?;
@@ -382,19 +474,222 @@ impl Assembler<'_> {
                 let fill = fill.map_or(Ok(0), |fill| self.now(&fill))?;
                 self.grow(count, fill as u8)?;
             }
+            ".incbin" => {
+                let Some(Token::Text(name)) = reader.next() else { return Err("a seguir vem o nome do ficheiro, entre aspas".into()) };
+                let name = String::from_utf8_lossy(name).into_owned();
+                let mut limits = [0, i64::MAX];
+                for limit in &mut limits {
+                    if reader.accept(",") {
+                        let value = reader.expression()?;
+                        *limit = self.now(&value)?;
+                    }
+                }
+                let data = self.fetch(line, &name)?.1;
+                let [skip, count] = limits.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
+                let data = data.get(skip..).ok_or_else(|| alloc::format!("{name} só tem {} bytes", data.len()))?;
+                let data = &data[..count.min(data.len())];
+                self.bytes()?;
+                self.grow(0, 0)?;
+                if self.offset() as usize + data.len() > MAX_SIZE {
+                    return Err("o programa é grande demais".into());
+                }
+                self.bytes()?.extend_from_slice(data);
+            }
             ".equ" | ".set" | ".equiv" => {
                 let name = reader.word()?;
                 reader.expect(",")?;
                 let value = reader.expression()?;
                 let value = self.work_out(&value, self.here(), self.near.len())?;
-                self.define(name, value)?;
+                reader.finish()?;
+                return Ok(Some((name.into(), value)));
             }
             ".ltorg" | ".pool" => self.settle()?,
-            _ if IGNORED.contains(&name) || name.starts_with(".cfi_") => return Ok(()),
-            ".macro" | ".rept" | ".irp" | ".if" | ".ifdef" | ".include" => return Err(alloc::format!("ainda não sei fazer {name}")),
+            _ if IGNORED.contains(&name) || name.starts_with(".cfi_") => return Ok(None),
+            ".endm" | ".endmacro" | ".endr" | ".endif" | ".else" | ".elseif" => return Err(alloc::format!("este {name} está a mais")),
+            ".exitm" | ".altmacro" => return Err(alloc::format!("ainda não sei fazer {name}")),
             _ => return Err(alloc::format!("não conheço {name}")),
         }
-        reader.finish()
+        reader.finish()?;
+        Ok(None)
+    }
+
+    /// Junta a um erro de dentro de uma macro o sítio de onde ele vem.
+    fn explain(&self, text: String, origin: &Origin) -> String {
+        let Some((name, line)) = origin else { return text };
+        let (file, line) = place(self.files, *line);
+        let file = if self.files.first().is_some_and(|first| first == file) { String::new() } else { alloc::format!("{file}, ") };
+        alloc::format!("{text} ({file}linha {line}, dentro de {name})")
+    }
+
+    /// Um ficheiro que se vai juntar a este, com o nome visto de onde se está.
+    fn fetch(&mut self, line: u32, name: &str) -> Result<(String, Vec<u8>)> {
+        let path = beside(place(self.files, line).0, name);
+        let data = (self.read)(&path).map_err(|reason| alloc::format!("não consegui ler {name}: {reason}"))?;
+        Ok((path, data))
+    }
+
+    fn file(&mut self, name: &str, source: &str, depth: usize) -> core::result::Result<(), Mistake> {
+        let number = (self.files.len() as u32) << LINE_BITS;
+        self.files.push(name.into());
+        if source.len() >= 1 << LINE_BITS {
+            return Err(Mistake { line: number | 1, text: "este ficheiro é grande demais".into() });
+        }
+        let source = without_comments(source).map_err(|mistake| Mistake { line: number | mistake.line, ..mistake })?;
+        self.run(&macros::lines(&source, number), None, depth)
+    }
+
+    /// Faz estas linhas por ordem. Se vierem de uma macro, `call` é o nome dela e a linha
+    /// onde foi escrita, que é a que conta.
+    fn run(&mut self, lines: &[Line], call: Option<(&Rc<str>, u32)>, depth: usize) -> core::result::Result<(), Mistake> {
+        let mut at = 0;
+        while let Some(line) = lines.get(at) {
+            self.origin = call.map(|(name, _)| (name.clone(), line.place));
+            let origin = self.origin.clone();
+            let place = call.map_or(line.place, |(_, place)| place);
+            let step = self.step(lines, at, call, place, depth);
+            at = step.map_err(|stop| match stop {
+                Stop::Here(text) => Mistake { line: place, text: self.explain(text, &origin) },
+                Stop::Inside(mistake) => mistake,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Faz a linha `at`, e as que lhe pertencem. Devolve a seguinte.
+    fn step(&mut self, lines: &[Line], at: usize, call: Option<(&Rc<str>, u32)>, place: u32, depth: usize) -> core::result::Result<usize, Stop> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS || depth > MAX_DEPTH {
+            return Err("isto nunca mais acaba: há uma macro ou um ficheiro a chamar-se a si próprio?".into());
+        }
+        let text = &*lines[at].text;
+        let head = macros::head(text);
+        let word = head.word.to_ascii_lowercase();
+        let rest = head.rest;
+        let used = self.macros.get(head.word).cloned();
+        if used.is_none() && macros::closing(&word).is_none() && !matches!(word.as_str(), ".include" | ".purgem" | ".unreq") && !rest.starts_with(".req") {
+            self.statement(place, &tokens(text)?)?;
+            return Ok(at + 1);
+        }
+        self.statement(place, &tokens(head.labels)?)?;
+        if let Some(used) = used {
+            let name: Rc<str> = head.word.into();
+            let values = used.arguments(&name, rest)?;
+            let body = macros::expand(&used.body, &values, Some(self.uses));
+            self.uses += 1;
+            self.run(&body, Some((&name, place)), depth + 1)?;
+            return Ok(at + 1);
+        }
+        match word.as_str() {
+            ".include" => {
+                let name = rest.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).ok_or("a seguir vem o nome do ficheiro, entre aspas")?;
+                if self.files.len() >= MAX_FILES {
+                    return Err("são ficheiros a mais".into());
+                }
+                let (path, source) = self.fetch(place, name)?;
+                let source = String::from_utf8(source).map_err(|_| alloc::format!("{name} não é texto"))?;
+                self.file(&path, &source, depth + 1)?;
+                return Ok(at + 1);
+            }
+            ".purgem" => {
+                self.macros.remove(rest).ok_or_else(|| alloc::format!("não há nenhuma macro {rest}"))?;
+                return Ok(at + 1);
+            }
+            ".unreq" => {
+                self.known.aliases.remove(&rest.to_ascii_lowercase()).ok_or_else(|| missing(rest))?;
+                return Ok(at + 1);
+            }
+            _ if rest.starts_with(".req") => {
+                let register = rest[4..].trim();
+                let register = self.known.register(register).ok_or_else(|| alloc::format!("{register} não é um registo"))?;
+                if Register::named(head.word).is_some() || self.names.contains_key(head.word) {
+                    return Err(alloc::format!("já há outro {}", head.word).into());
+                }
+                self.known.aliases.insert(word, register);
+                return Ok(at + 1);
+            }
+            _ => {}
+        }
+        let (body, next) = macros::block(lines, at + 1, &word)?;
+        match word.as_str() {
+            ".macro" => {
+                let (name, parameters) = rest.split_once(|letter: char| letter.is_whitespace() || letter == ',').unwrap_or((rest, ""));
+                if macros::head(name).word != name || name.is_empty() || name.starts_with('.') {
+                    return Err("a seguir a .macro vem o nome dela".into());
+                }
+                let made = Macro { parameters: macros::parameters(parameters)?, body: body.to_vec() };
+                if self.macros.insert(name.into(), Rc::new(made)).is_some() {
+                    return Err(alloc::format!("já há outra macro {name}").into());
+                }
+            }
+            ".rept" => {
+                let count = self.number(rest)?;
+                if count < 0 {
+                    return Err("não se pode repetir menos de zero vezes".into());
+                }
+                for _ in 0..count {
+                    // Mesmo sem nada lá dentro, isto tem de acabar um dia.
+                    self.steps += 1;
+                    if self.steps > MAX_STEPS {
+                        return Err("são repetições a mais".into());
+                    }
+                    self.run(body, call, depth + 1)?;
+                }
+            }
+            ".irp" | ".irpc" => {
+                let (name, list) = rest.split_once(',').or_else(|| rest.split_once(' ')).unwrap_or((rest, ""));
+                let values = if word == ".irp" { macros::values(list) } else { list.trim().chars().map(String::from).collect() };
+                for value in values {
+                    self.run(&macros::expand(body, &[(name.trim().into(), value)], None), call, depth + 1)?;
+                }
+            }
+            _ => {
+                for (question, lines) in macros::branches(body)? {
+                    let is_it = match question {
+                        // O primeiro ramo é o do próprio .if, e o último pode ser o .else.
+                        None if core::ptr::eq(lines.as_ptr(), body.as_ptr()) => self.is_true(&word, rest)?,
+                        None => true,
+                        Some(line) => self.number(macros::head(&line.text).rest)? != 0,
+                    };
+                    if is_it {
+                        self.run(lines, call, depth + 1)?;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    fn number(&self, text: &str) -> Result<i64> {
+        let words = tokens(text)?;
+        let mut reader = Reader::new(&words, &self.known);
+        let value = reader.expression()?;
+        reader.finish()?;
+        self.now(&value)
+    }
+
+    /// Responde a um `.if`, seja ele qual for.
+    fn is_true(&self, word: &str, text: &str) -> Result<bool> {
+        let same = || -> Result<bool> {
+            let (one, other) = text.split_once(',').ok_or_else(|| alloc::format!("{word} compara dois textos, com uma vírgula pelo meio"))?;
+            Ok(one.trim() == other.trim())
+        };
+        let exists = || self.names.contains_key(text) || self.constants.iter().any(|(name, _)| *name == text);
+        Ok(match word {
+            ".ifdef" => exists(),
+            ".ifndef" | ".ifnotdef" => !exists(),
+            ".ifb" => text.is_empty(),
+            ".ifnb" => !text.is_empty(),
+            ".ifc" => same()?,
+            ".ifnc" => !same()?,
+            ".if" | ".ifne" => self.number(text)? != 0,
+            ".ifeq" => self.number(text)? == 0,
+            ".ifgt" => self.number(text)? > 0,
+            ".ifge" => self.number(text)? >= 0,
+            ".iflt" => self.number(text)? < 0,
+            ".ifle" => self.number(text)? <= 0,
+            _ => return Err(alloc::format!("não conheço {word}")),
+        })
     }
 
     /// A segunda volta: já se sabe onde fica tudo.
@@ -411,10 +706,10 @@ impl Assembler<'_> {
         let (mut text, mut data) = (core::mem::take(&mut self.text), core::mem::take(&mut self.data));
         let mut places = Vec::new();
         for statement in &self.statements {
-            let Statement { line, section, offset, order, piece } = statement;
+            let Statement { line, origin, section, offset, order, piece } = statement;
             let here = Place { section: Some(*section), number: *offset as i64 };
             let address = start(Some(*section)) as i64 + here.number;
-            let wrong = |text| Mistake { line: *line, text };
+            let wrong = |text| Mistake { line: *line, text: self.explain(text, origin) };
             let value_at = |expr: &Expr, here: Place| {
                 let place = self.work_out(expr, here, *order)?;
                 Ok(Value { number: place.number.wrapping_add(start(place.section) as i64), is_address: place.section.is_some() })
@@ -446,7 +741,7 @@ impl Assembler<'_> {
                 let number = place.number.wrapping_add(start(place.section) as i64);
                 fitting(Value { number, is_address: place.section.is_some() }, constant.size)
             });
-            let value = value.map_err(|text| Mistake { line: constant.line, text })?;
+            let value = value.map_err(|text| Mistake { line: constant.line, text: self.explain(text, &constant.origin) })?;
             text[constant.offset as usize..][..constant.size].copy_from_slice(&value.to_le_bytes()[..constant.size]);
         }
         let empty = if self.empty > 0 { empty_base + self.empty - data_base - data.len() as u64 } else { 0 };
@@ -543,11 +838,25 @@ fn without_comments(source: &str) -> core::result::Result<String, Mistake> {
     Ok(out)
 }
 
-/// Monta um programa para ficar a partir de `base`.
-pub fn assemble(source: &str, constants: &[(&str, i64)], base: u64) -> core::result::Result<Assembled, Mistake> {
-    let source = without_comments(source)?;
+/// Monta um programa para ficar a partir de `base`. `read` vai buscar os ficheiros que ele
+/// juntar, e `files` fica com os nomes de todos, pela ordem dos números deles.
+pub fn assemble(
+    name: &str,
+    source: &str,
+    constants: &[(&str, i64)],
+    base: u64,
+    files: &mut Vec<String>,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
+) -> core::result::Result<Assembled, Mistake> {
     let mut assembler = Assembler {
         constants,
+        files,
+        read,
+        known: Known::default(),
+        macros: BTreeMap::new(),
+        uses: 0,
+        steps: 0,
+        origin: None,
         names: BTreeMap::new(),
         near: Vec::new(),
         section: Section::Text,
@@ -558,21 +867,13 @@ pub fn assemble(source: &str, constants: &[(&str, i64)], base: u64) -> core::res
         pool: Vec::new(),
         settled: 0,
     };
-    let mut line = 0;
-    for text in source.split('\n') {
-        line += 1;
-        let wrong = |text| Mistake { line, text };
-        let words = tokens(text).map_err(wrong)?;
-        for part in words.split(|token| *token == Token::Symbol(";")) {
-            assembler.statement(line, part).map_err(wrong)?;
-        }
-    }
-    let last = Mistake { line, text: String::new() };
+    assembler.file(name, source, 0)?;
+    let end = |text: &str| Mistake { line: 0, text: text.into() };
     if assembler.settle().is_err() || assembler.text.len() > MAX_SIZE {
-        return Err(Mistake { text: "o programa é grande demais".into(), ..last });
+        return Err(end("o programa é grande demais"));
     }
     if assembler.statements.iter().all(|statement| statement.section != Section::Text) {
-        return Err(Mistake { line: 0, text: "este programa não tem nenhuma instrução".into() });
+        return Err(end("este programa não tem nenhuma instrução"));
     }
     assembler.write(base)
 }

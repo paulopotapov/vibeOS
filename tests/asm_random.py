@@ -196,7 +196,24 @@ def clang(source: str, folder: str) -> tuple[set[int], bytes]:
     return wrong, out.read_bytes() if not wrong else b""
 
 
+def whole(ours: str) -> None:
+    """Programas inteiros, com tudo o que não são instruções."""
+    for path in sorted(pathlib.Path(__file__).with_name("asm").glob("*.s")):
+        source = path.read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            wrong, theirs = clang(source, folder)
+            if wrong:
+                sys.exit(f"FALHOU: o clang não aceita {path}, linhas {sorted(wrong)}")
+        mine = subprocess.run([ours], input=source, capture_output=True, text=True, check=True).stdout.split("\n")
+        for name, own in zip((".text", ".data"), mine):
+            expected = section(theirs, name).hex()
+            if own != expected:
+                sys.exit(f"FALHOU: {path} {name}\nclang:  {expected}\nvibeOS: {own}")
+        print(f"OK: {path.name} igual ao do clang")
+
+
 def main(ours: str, seed: int, count: int) -> None:
+    whole(ours)
     dice = random.Random(seed)
     lines = [line(dice) for _ in range(count)]
     # Os `. + n` longe demais só se notam no fim, com as linhas boas todas juntas.

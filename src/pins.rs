@@ -51,13 +51,19 @@ fn quoted(text: &str) -> Option<&str> {
 
 /// Se abre uma janela. Se não abrir, só se vê o que faz num terminal.
 pub fn has_window(source: &str) -> bool {
-    // Em Assembly é um pedido ao kernel.
-    code(source).any(|line| line.contains("window(")) || source.contains("#WINDOW_OPEN")
+    // Em Assembly é um pedido ao kernel, ou a macro de `ajuda.s` que o faz.
+    code(source).any(|line| line.contains("window(") || after_janela(line).is_some()) || source.contains("#WINDOW_OPEN")
 }
 
 /// O nome que o programa dá à janela dele.
 pub fn title(source: &str) -> Option<&str> {
-    code(source).find_map(|line| quoted(line.split_once("window(")?.1.trim_start()))
+    code(source).find_map(|line| quoted(line.split_once("window(").map(|(_, rest)| rest).or_else(|| after_janela(line))?.trim_start()))
+}
+
+/// `main: janela "Jogo", 400, 300`
+fn after_janela(line: &str) -> Option<&str> {
+    let line = line.split_once(':').map_or(line, |(_, rest)| rest);
+    line.trim_start().strip_prefix("janela ").filter(|rest| rest.trim_start().starts_with('"'))
 }
 
 /// A primeira imagem que o programa usa.
@@ -107,6 +113,8 @@ mod tests {
         let odd = "print(\".png\")\nif sim { window( nome, 1, 1) }";
         assert_eq!((title(odd), picture(odd), has_window(odd)), (None, None, true));
         assert!(!has_window("print(\"olá\")") && has_window("mov x8, #WINDOW_OPEN"));
+        let assembly = "        .equ A, 1\nmain:   janela \"Raquete\", A, 300";
+        assert_eq!((title(assembly), has_window(assembly), has_window("janela = 3")), (Some("Raquete"), true, false));
         assert_eq!(["invasores", "os Invasores", "é", "3d", "--"].map(letters), ["In", "OI", "É", "3d", "?"]);
         assert_eq!(colors("a"), colors("a"));
     }

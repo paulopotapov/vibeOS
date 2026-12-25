@@ -68,7 +68,7 @@ O que aconteceu na janela vem num só número: o quê a partir do bit 56, `a` a 
 ## O que não são instruções
 
     .text, .data, .bss           onde vai o que se segue: código, valores, só zeros
-    .equ nome, conta             um nome para um número
+    .equ nome, conta             um nome para um número; também se pode escrever nome = conta
     .ascii "texto"               letras; \n muda de linha. .asciz põe um zero no fim
     .byte .hword .word .quad     números de 1, 2, 4 e 8 bytes
     .double .float               números com vírgula
@@ -76,5 +76,29 @@ O que aconteceu na janela vem num só número: o quê a partir do bit 56, `a` a 
     .balign 16                   salta até um múltiplo de 16
     1:                           um sítio sem nome: 1b é o de trás, 1f o da frente
     ldr x0, =conta               um número grande, ou onde fica um nome
+
+Um nome de `.equ` ou de `=` pode mudar pelo programa abaixo; cada linha usa o valor que ele tinha ali.
+
+## Escrever menos
+
+    contador .req x19            um nome teu para um registo
+    .include "ajuda.s"           junta outro ficheiro, como se estivesse escrito aqui
+    .incbin "dados.bin"          o mesmo com um ficheiro qualquer, byte a byte
+    .rept 10 ... .endr           repete estas linhas
+    .irp r, x19, x20 ... .endr   repete-as com \r a valer uma coisa de cada vez
+    .if CONTA ... .else ... .endif     só monta um dos lados
+
+Uma macro é um nome para várias linhas. Os valores que lhe dás entram onde está a barra, e `\@` é um número diferente de cada vez que se usa, para dar nomes que não se repetem:
+
+    .macro soma3 onde, a, b, c=0
+            add \onde, \a, \b
+            add \onde, \onde, #\c
+    .endm
+
+            soma3 x0, x1, x2, 5
+
+Se houver um erro lá dentro, fica a vermelho a linha onde a usaste, e a mensagem diz de que linha da macro vem.
+
+`ajuda.s` tem macros para o mais comum: `escreve`, `janela`, `forma`, `texto`, `numero`, `evento`, `toca`... `raquete.s` é um jogo feito com elas.
 
 Faltam os registos `v` e `q` (várias contas ao mesmo tempo).

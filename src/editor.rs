@@ -490,9 +490,11 @@ pub fn inks(name: &str, line: &str) -> Vec<Ink> {
                 let ink = if letter.is_ascii_digit() {
                     Ink::Number
                 } else if is_assembly {
-                    let is_label = rest.get(len) == Some(&':');
-                    let ink = if fresh && !is_label { Ink::Word } else { Ink::Plain };
-                    fresh = fresh && is_label;
+                    // `volta:`, `conta .req x19` e `LARGURA = 80` dão um nome a uma coisa.
+                    let after: String = rest[len..].iter().skip_while(|letter| **letter == ' ').take(4).collect();
+                    let is_name = after.starts_with([':', '=']) || after == ".req";
+                    let ink = if fresh && !is_name { Ink::Word } else { Ink::Plain };
+                    fresh = fresh && is_name;
                     ink
                 } else if WORDS.contains(&word.as_str()) {
                     Ink::Word

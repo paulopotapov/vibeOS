@@ -94,4 +94,4 @@ ret
 
 ## E agora?
 
-Em [bola.s](/exemplos/bola.s) está uma janela com uma bola aos saltos, e em [assembly.md](/exemplos/assembly.md) está tudo o que se pode usar. Escreve o teu no Editor, com um nome acabado em `.s`, e carrega em Ctrl+R.
+Em [bola.s](/exemplos/bola.s) está uma janela com uma bola aos saltos, em [raquete.s](/exemplos/raquete.s) um jogo inteiro, e em [assembly.md](/exemplos/assembly.md) está tudo o que se pode usar. Escreve o teu no Editor, com um nome acabado em `.s`, e carrega em Ctrl+R.

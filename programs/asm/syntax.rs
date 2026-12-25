@@ -2,6 +2,7 @@
 //! instrução.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -19,8 +20,8 @@ pub enum Token {
     Symbol(&'static str),
 }
 
-const SYMBOLS: [&str; 23] =
-    ["<<", ">>", "#", ",", "[", "]", "!", "=", ":", "(", ")", "+", "-", "*", "/", "%", "&", "|", "^", "~", "{", "}", ";"];
+const SYMBOLS: [&str; 32] =
+    ["<<", ">>", "==", "!=", "<>", "<=", ">=", "&&", "||", "<", ">", "#", ",", "[", "]", "!", "=", ":", "(", ")", "+", "-", "*", "/", "%", "&", "|", "^", "~", "{", "}", ";"];
 
 fn is_word(letter: char) -> bool {
     letter.is_alphanumeric() || matches!(letter, '_' | '.' | '$')
@@ -223,9 +224,34 @@ pub enum Operand {
     Memory { base: Register, index: Index, moves: bool },
 }
 
+/// O que certos nomes querem dizer neste ponto do programa.
+#[derive(Default)]
+pub struct Known {
+    /// Os registos com nome próprio, de `.req`.
+    pub aliases: BTreeMap<String, Register>,
+    /// Quantas vezes já se deu um valor a cada nome de `.set`: quem o usa fica com o de agora.
+    pub versions: BTreeMap<String, u32>,
+}
+
+impl Known {
+    pub fn register(&self, name: &str) -> Option<Register> {
+        Register::named(name).or_else(|| self.aliases.get(&name.to_ascii_lowercase()).copied())
+    }
+
+    /// Como se guarda um nome, para não se confundir com o valor que ele tiver depois.
+    pub fn version(&self, name: &str) -> String {
+        self.versions.get(name).map_or_else(|| name.into(), |version| versioned(name, *version))
+    }
+}
+
+pub fn versioned(name: &str, version: u32) -> String {
+    alloc::format!("{name}\0{version}")
+}
+
 /// Quem lê os tokens de uma instrução.
 pub struct Reader<'a> {
     tokens: &'a [Token],
+    known: &'a Known,
     at: usize,
     depth: usize,
 }
@@ -245,8 +271,8 @@ fn shown(token: Option<&Token>) -> String {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(tokens: &'a [Token]) -> Self {
-        Self { tokens, at: 0, depth: 0 }
+    pub fn new(tokens: &'a [Token], known: &'a Known) -> Self {
+        Self { tokens, known, at: 0, depth: 0 }
     }
 
     pub fn peek(&self) -> Option<&'a Token> {
@@ -287,9 +313,10 @@ impl<'a> Reader<'a> {
         self.sums(0)
     }
 
-    /// Por ordem: somas; depois `|`, `&` e `^`; e primeiro que tudo multiplicar e deslocar.
+    /// Por ordem, da última conta a fazer-se para a primeira.
     fn sums(&mut self, level: usize) -> Result<Expr> {
-        const LEVELS: [&[&str]; 3] = [&["+", "-"], &["|", "&", "^"], &["*", "/", "%", "<<", ">>"]];
+        const LEVELS: [&[&str]; 6] =
+            [&["||"], &["&&"], &["==", "!=", "<>", "<", "<=", ">", ">="], &["+", "-"], &["|", "&", "^"], &["*", "/", "%", "<<", ">>"]];
         let Some(operators) = LEVELS.get(level) else { return self.one() };
         let mut left = self.sums(level + 1)?;
         let mut count = 0;
@@ -314,13 +341,13 @@ impl<'a> Reader<'a> {
             Some(Token::Near(number, ahead)) => Expr::Near(*number, *ahead),
             Some(Token::Word(word)) if word == "." => Expr::Here,
             Some(Token::Word(word)) if Register::named(word).is_some() => return Err(alloc::format!("{word} é um registo, e aqui é preciso um número")),
-            Some(Token::Word(word)) => Expr::Name(word.clone()),
+            Some(Token::Word(word)) => Expr::Name(self.known.version(word)),
             Some(Token::Symbol("(")) => {
                 let inside = self.expression()?;
                 self.expect(")")?;
                 inside
             }
-            Some(Token::Symbol(sign @ ("-" | "~" | "+"))) => Expr::Unary(sign, Box::new(self.one()?)),
+            Some(Token::Symbol(sign @ ("-" | "~" | "+" | "!"))) => Expr::Unary(sign, Box::new(self.one()?)),
             other => return Err(alloc::format!("esperava um número ou um nome e apareceu {}", shown(other))),
         };
         self.depth -= 1;
@@ -352,7 +379,7 @@ impl<'a> Reader<'a> {
 
     fn register(&mut self) -> Option<Register> {
         let Some(Token::Word(word)) = self.peek() else { return None };
-        let register = Register::named(word)?;
+        let register = self.known.register(word)?;
         self.at += 1;
         Some(register)
     }

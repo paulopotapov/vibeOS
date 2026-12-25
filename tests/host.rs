@@ -78,12 +78,17 @@ mod asm {
     mod encode;
     #[path = "../programs/asm/image.rs"]
     pub mod image;
+    #[path = "../programs/asm/macros.rs"]
+    mod macros;
+    #[path = "../programs/vibe/places.rs"]
+    pub mod places;
     #[path = "../programs/asm/syntax.rs"]
     mod syntax;
     use crate::abi;
 
     pub fn assemble(source: &str) -> Result<assembler::Assembled, assembler::Mistake> {
-        assembler::assemble(source, constants::CONSTANTS, abi::LOADED)
+        let mut read = |name: &str| if name == "ajuda.s" { Ok(include_bytes!("../programs/exemplos/ajuda.s").to_vec()) } else { Err(format!("{name}?")) };
+        assembler::assemble("a.s", source, constants::CONSTANTS, abi::LOADED, &mut Vec::new(), &mut read)
     }
 }
 
@@ -99,6 +104,8 @@ mod vibe {
     pub mod lexer;
     #[path = "../../programs/vibe/parser.rs"]
     pub mod parser;
+    #[path = "../../programs/vibe/places.rs"]
+    pub mod places;
     #[path = "../../programs/vibe/registers.rs"]
     mod registers;
     #[path = "../../programs/vibe/reload.rs"]
@@ -925,8 +932,8 @@ mod editor_tests {
         assert_eq!((inks[0], inks[4], inks[10], inks[16], inks[18]), (Ink::Word, Ink::Plain, Ink::Text, Ink::Plain, Ink::Comment));
         assert_eq!(super::editor::inks("a.s", "mov x0, #42")[9], Ink::Number);
         // Em Assembly, a primeira palavra depois do nome do sítio.
-        let which: String = super::editor::inks("a.s", "um: b.eq um; .text").iter().map(|ink| if *ink == Ink::Word { '*' } else { '-' }).collect();
-        assert_eq!(which, "----****-----*****");
+        let which: String = super::editor::inks("a.s", "um: b.eq um; .text; a .req x1").iter().map(|ink| if *ink == Ink::Word { '*' } else { '-' }).collect();
+        assert_eq!(which, "----****-----*****----****---");
         super::editor::inks("a.vibe", "\"aberta \\");
         assert_eq!(super::editor::inks("a.vibe", "a #b")[2], Ink::Comment);
     }
@@ -1018,7 +1025,8 @@ fn pipes_split_and_filter() {
 
 #[test]
 fn vibe_joins_files() {
-    use vibe::sources::{place, Sources};
+    use vibe::places::place;
+    use vibe::sources::Sources;
     let run = |files: &[(&str, &str)]| {
         let mut sources = Sources::default();
         let mut asked = Vec::new();
@@ -1753,7 +1761,7 @@ fn notes_have_programs_that_work() {
     let note = include_str!("../programs/exemplos/aprender-assembly.md");
     let codes: Vec<_> = note.split("```asm\n").skip(1).map(|code| code.split_once("```").unwrap().0).collect();
     assert_eq!(codes.len(), 5);
-    for code in codes.into_iter().chain([include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s")]) {
+    for code in codes.into_iter().chain([include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s"), include_str!("../programs/exemplos/raquete.s")]) {
         if let Err(mistake) = asm::assemble(code) {
             panic!("linha {}: {}\n{code}", mistake.line, mistake.text);
         }
@@ -1791,6 +1799,28 @@ fn assembler_places_everything() {
 }
 
 #[test]
+fn assembler_joins_files() {
+    let mut names = Vec::new();
+    let mut read = |name: &str| match name {
+        "/jogos/uteis/som.s" => Ok(b".include \"nada.s\"\n.macro toca\nsoma x0\n.endm\n".to_vec()),
+        "/jogos/uteis/nada.s" => Ok(b"nop\nnop".to_vec()),
+        "/jogos/uteis/cores.bin" => Ok(vec![1, 2, 3, 4, 5]),
+        _ => Err(String::from("não existe")),
+    };
+    let mut assemble = |source: &str| {
+        names.clear();
+        let made = asm::assembler::assemble("/jogos/a.s", source, &[], 0, &mut names, &mut read);
+        made.map_err(|mistake| asm::places::whereabouts(&names, mistake.line) + &mistake.text)
+    };
+    let made = assemble("nop\n.include \"uteis/som.s\"\nnop\n.data\n.incbin \"uteis/cores.bin\", 1, 3").unwrap();
+    // Cada linha sabe de que ficheiro é.
+    assert_eq!(made.places, [(0, 1), (1, 2 << 20 | 1), (2, 2 << 20 | 2), (3, 3)]);
+    assert_eq!(made.data, [2, 3, 4]);
+    let wrong = assemble(".include \"uteis/som.s\"\n\ntoca").unwrap_err();
+    assert_eq!(wrong, "/jogos/a.s, linha 3: não conheço a instrução soma (/jogos/uteis/som.s, linha 3, dentro de toca)");
+}
+
+#[test]
 fn assembler_explains_mistakes() {
     let wrong = |source: &str| {
         let mistake = asm::assemble(source).err().unwrap_or_else(|| panic!("aceitou {source}"));
@@ -1813,7 +1843,19 @@ fn assembler_explains_mistakes() {
         ("/* nunca acaba\nnop", 1, "*/"),
         (".space -1", 1, "negativo"),
         (".space 1 << 40", 1, "grande demais"),
-        (".macro a", 1, "ainda não sei"),
+        (".macro a", 1, "falta o .endm"),
+        (".macro a x:req\nnop\n.endm\na", 4, "falta dizer x a a"),
+        (".macro a x\nnop\n.endm\na 1, 2", 4, "só leva um valor"),
+        // O erro está na linha onde se usou a macro, e diz de onde vem.
+        (".macro a x\nnop\nmov x0, \\x\n.endm\nnop\na #99999999", 6, "(linha 3, dentro de a)"),
+        (".macro a\nb outro\n.endm\na", 4, "não encontro outro (linha 2, dentro de a)"),
+        (".macro a\nfim: nop\n.endm\na\na", 5, "já há outro fim. Numa macro usa 1:"),
+        (".macro a\na\n.endm\nnop\na", 5, "nunca mais acaba"),
+        (".rept 1 << 40\n.endr", 1, "repetições a mais"),
+        (".if 1\nnop", 1, "falta o .endif"),
+        ("nop\n.endif", 2, "está a mais"),
+        ("a = 1\na: nop", 2, "já há outro a"),
+        ("nop\n.include \"b.s\"", 2, "não consegui ler b.s: b.s?"),
     ] {
         let (at, text) = wrong(source);
         assert!(at == line && text.contains(part), "{source:?}: linha {at}: {text}");
@@ -1823,8 +1865,8 @@ fn assembler_explains_mistakes() {
 /// O que lá estiver escrito nunca o faz rebentar.
 #[test]
 fn assembler_survives_garbage() {
-    let source = concat!(include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s"));
-    let pieces = ["x0", "x31", "[", "]", "!", "#", "-", "~", "(", ")", "=", ",", ":", "1f", "0b", ".", "9999999999999999999999", "0x", "'", "'\\", "\"", "\\", "lsl", "sp", ".quad", ".balign", ".space", ".equ", "<<", "/", "%", "/*", "é", ";", "\n", "\0", "1:", "v0", "d0", "1e999", ".double"];
+    let source = concat!(include_str!("../programs/exemplos/bola.s"), include_str!("asm/dados.s"), include_str!("asm/macros.s"));
+    let pieces = ["x0", "x31", "[", "]", "!", "#", "-", "~", "(", ")", "=", ",", ":", "1f", "0b", ".", "9999999999999999999999", "0x", "'", "'\\", "\"", "\\", "lsl", "sp", ".quad", ".balign", ".space", ".equ", "<<", "/", "%", "/*", "é", ";", "\n", "\0", "1:", "v0", "d0", "1e999", ".double", ".macro", ".endm", ".rept", ".endr", ".if", ".else", ".endif", ".irp", "\\@", "\\x", ".req", ".set"];
     let mut dice = Random(7);
     for _ in 0..20_000 {
         let mut letters: Vec<char> = source.lines().nth(dice.below(source.lines().count())).unwrap().chars().collect();
@@ -1837,6 +1879,14 @@ fn assembler_survives_garbage() {
             }
         }
         let _ = asm::assemble(&letters.into_iter().collect::<String>());
+        // E um programa inteiro com uma linha estragada.
+        if dice.below(20) == 0 {
+            let mut lines: Vec<&str> = source.lines().collect();
+            let (from, to) = (dice.below(lines.len()), dice.below(lines.len()));
+            lines.swap(from, to);
+            lines.truncate(dice.below(lines.len()));
+            let _ = asm::assemble(&lines.join("\n"));
+        }
     }
     // Uma conta com parênteses a mais não pode encher a pilha.
     let deep = format!(".quad {}1{}", "(".repeat(100_000), ")".repeat(100_000));

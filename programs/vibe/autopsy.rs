@@ -5,7 +5,7 @@ use alloc::string::String;
 use core::ops::Range;
 
 use super::compiler::{Notes, Place};
-use super::sources;
+use super::places;
 use super::system;
 
 /// Quantas chamadas se mostram a contar do erro, e quantas a contar do princípio.
@@ -114,11 +114,11 @@ impl Scene<'_> {
                 continue;
             }
             if index > 0 {
-                let place = sources::whereabouts(self.names, line);
+                let place = places::whereabouts(self.names, line);
                 println!("  {before} foi chamada em {place}", place = place.trim_end());
             }
             before = name;
-            let (file, number) = sources::place(self.names, line);
+            let (file, number) = places::place(self.names, line);
             let source = system::read_file(file).ok().and_then(|text| String::from_utf8(text).ok()).unwrap_or_default();
             let Some(text) = source.lines().nth(number as usize - 1) else { continue };
             println!("    {}", text.trim());

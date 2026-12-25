@@ -35,6 +35,8 @@ mod maths;
 mod music;
 #[path = "vibe/parser.rs"]
 mod parser;
+#[path = "vibe/places.rs"]
+mod places;
 #[path = "vibe/registers.rs"]
 mod registers;
 #[path = "vibe/reload.rs"]
@@ -71,7 +73,7 @@ fn check(request: &str) {
     let (name, source) = request.split_once('\n').unwrap_or((request, ""));
     let mut sources = Sources::default();
     let Err(Mistake { line, text }) = compile(&mut sources, name, source) else { return };
-    let (file, line) = sources::place(&sources.names, line);
+    let (file, line) = places::place(&sources.names, line);
     // Um erro noutro ficheiro não tem linha neste.
     system::report(&if file == name { alloc::format!("{line}\n{text}") } else { alloc::format!("0\n{file}, linha {line}: {text}") });
 }
@@ -98,7 +100,7 @@ fn main() {
             runtime::run(sources.names, program, compiled, rest.split_whitespace().map(String::from).collect());
         }
         Err(Mistake { line, text }) => {
-            stop(&alloc::format!("{}{text}", sources::whereabouts(&sources.names, line)))
+            stop(&alloc::format!("{}{text}", places::whereabouts(&sources.names, line)))
         }
     }
 }

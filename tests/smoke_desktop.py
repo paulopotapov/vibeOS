@@ -824,6 +824,17 @@ def assembly(vm: Desktop) -> None:
     vm.keys("esc")
     eventually("que fecha com Escape", lambda: "asm" not in vm.run("tasks"))
     vm.run("unpin exemplos/bola.s")
+    # Um jogo com macros, noutro ficheiro.
+    vm.run("pin exemplos/raquete.s")
+    x, y = opening(vm, "asm", lambda: vm.click(1280 // 2 + len(APPS) * 60 // 2 + 6, 756))
+    best = lambda: crop(vm.picture(), (x + 336, y + 10, 40, 40))
+    before = best()
+    vm.hold("right", True)
+    eventually("a raquete acerta na bola e faz um ponto", lambda: best() != before)
+    vm.hold("right", False)
+    vm.keys("esc")
+    eventually("e fecha", lambda: "asm" not in vm.run("tasks"))
+    vm.run("unpin exemplos/raquete.s")
 
 
 def tidy(vm: Desktop) -> None:

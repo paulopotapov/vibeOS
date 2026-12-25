@@ -19,7 +19,7 @@ use super::parser::Program;
 use super::reload;
 use super::sources::Sources;
 use super::sprites::Sprites;
-use super::{maths, music, sources};
+use super::{maths, music, places};
 use super::system::{self, abi, Connection, Window};
 
 /// Um texto, uma lista ou uma estrutura. O código compilado conta com os dois
@@ -364,7 +364,7 @@ fn fail(reason: &str) -> ! {
 }
 
 fn fail_line(line: u64, reason: &str) -> ! {
-    println!("{}{reason}", sources::whereabouts(&runtime().names, line as u32));
+    println!("{}{reason}", places::whereabouts(&runtime().names, line as u32));
     if runtime().live {
         unsafe { leave_code(&raw const BACK as *const u64) };
     }
@@ -1688,7 +1688,7 @@ extern "C" fn image(x: u64, y: u64, width: i64, dots_list: &Object, kind: usize)
 fn picture(name: &str) -> &'static Picture {
     let read = || {
         // Primeiro ao pé do programa, porque as imagens costumam vir com ele.
-        let near = runtime().names.first().map_or(name.into(), |program| sources::beside(program, name));
+        let near = runtime().names.first().map_or(name.into(), |program| places::beside(program, name));
         system::read_file(&near).or_else(|error| if error == abi::NOT_FOUND { system::read_file(name) } else { Err(error) }).map_err(|error| match error {
             abi::NOT_FOUND => "não existe",
             abi::DENIED => "não deste autorização",
