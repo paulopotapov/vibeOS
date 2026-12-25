@@ -51,6 +51,7 @@ mod rights;
 mod scheduler;
 mod screen;
 mod settings;
+mod share;
 mod shell;
 mod sound;
 mod picture;
@@ -114,6 +115,9 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     random::init();
     if network::init() {
         terminal::write_str("REDE OK\n");
+    }
+    if share::init() {
+        terminal::write_str("PARTILHA OK\n");
     }
     if sound::init() {
         terminal::write_str("SOM OK\n");

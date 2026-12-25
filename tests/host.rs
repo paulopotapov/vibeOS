@@ -38,6 +38,8 @@ mod abi;
 mod pipes;
 #[path = "../src/completion.rs"]
 mod completion;
+#[path = "../src/share/ninep.rs"]
+mod ninep;
 #[path = "../src/rights.rs"]
 mod rights;
 mod sound;

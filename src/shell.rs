@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::Rights;
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, show, sound, wallpaper};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -57,6 +57,9 @@ Sistema
   vibe                   escreve a linguagem linha a linha e ve logo o resultado
   examples               volta a por os exemplos em /exemplos
   programs               programas que vem com o sistema; corre-se pelo nome
+  share [pasta]          a pasta partilhada com o teu computador
+  share get <nome> [para]    traz de la um ficheiro ou uma pasta
+  share put <nome> [para]    manda para la; share put -f troca o que la estiver
   permissions            o que deixaste cada programa fazer
   permissions allow <programa>, permissions forget <programa>   tudo; volta a perguntar
   tasks, kill <id>       tarefas; acaba com uma
@@ -319,6 +322,7 @@ impl Shell {
                 _ => return Err(invalid("usa volume <0 a 100>")),
             },
             "permissions" => self.permissions(argument)?,
+            "share" => self.share(argument)?,
             "profile" if argument.is_empty() => show_profile()?,
             "screenshot" => {
                 let path = (!argument.is_empty()).then(|| self.path(&first_word(argument).0));
@@ -504,6 +508,40 @@ impl Shell {
             ("forget", false) if permissions::forget(&who)? == 0 => return Err(invalid("nao ha nada guardado sobre esse programa")),
             ("forget", false) => {}
             _ => return Err(invalid("usa permissions, permissions allow jogo.vibe ou permissions forget jogo.vibe")),
+        }
+        Ok(())
+    }
+
+    /// Copia de e para a pasta partilhada com o computador.
+    fn share(&self, argument: &str) -> Result<(), Failure> {
+        let words = words(argument);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let count = |count: usize| if count == 1 { String::from("1 ficheiro") } else { alloc::format!("{count} ficheiros") };
+        let refuse = |reason: &'static str| failure(Error::Files, reason);
+        match words[..] {
+            ["get", from, ref rest @ ..] if rest.len() < 2 => {
+                let name = share::last_name(from);
+                let to = files::with(|fs| Ok(fs::clean(&inside(fs, self.path(rest.first().unwrap_or(&".")), &name))))?;
+                show!("{} em {to}\n", count(share::bring(from, &to).map_err(refuse)?));
+            }
+            ["put", ref rest @ ..] if !rest.is_empty() => {
+                let replace = rest[0] == "-f";
+                let (from, to) = match rest[usize::from(replace)..] {
+                    [from] => (self.path(from), share::last_name(&self.path(from))),
+                    [from, to] => (self.path(from), String::from(to)),
+                    _ => return Err(invalid("usa share put <nome>")),
+                };
+                show!("{} na partilha, em {to}\n", count(share::send(&from, &to, replace).map_err(refuse)?));
+            }
+            [] | [_] if !matches!(words.first(), Some(&"get" | &"put")) => {
+                for item in share::list(words.first().unwrap_or(&"")).map_err(refuse)? {
+                    match item.is_directory {
+                        true => show!("          {}/\n", item.name),
+                        false => show!("{:>8}  {}\n", item.size, item.name),
+                    }
+                }
+            }
+            _ => return Err(invalid("usa share, share get <nome> ou share put <nome>")),
         }
         Ok(())
     }

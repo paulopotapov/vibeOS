@@ -1,4 +1,5 @@
-//! Os ficheiros do disco, e as versões guardadas para onde se pode voltar.
+//! Os ficheiros do disco, as versões guardadas para onde se pode voltar, e a pasta
+//! partilhada com o computador onde a VM corre.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -12,10 +13,21 @@ use crate::desktop::{self, theme, Event, Window};
 use crate::files;
 use crate::fs::{self, Entry, Error, Kind, Version};
 use crate::keys::Key;
+use crate::share::{self, Item};
 
 const BUTTONS: [&str; 6] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões"];
+const SHARING_BUTTONS: [&str; 7] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Computador"];
+const COMPUTER_BUTTONS: [&str; 4] = ["Ficheiros", "↑", "Trazer", "Mandar"];
 const VERSION_BUTTONS: [&str; 3] = ["Ficheiros", "Guardar agora", "Voltar a esta"];
 const ROW: i32 = 28;
+
+/// O que se está a ver.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Files,
+    Versions,
+    Computer,
+}
 
 enum Asking {
     NewDirectory,
@@ -28,8 +40,14 @@ struct State {
     directory: String,
     entries: Vec<Entry>,
     versions: Vec<Version>,
-    /// Está a mostrar as versões em vez dos ficheiros.
-    past: bool,
+    place: Place,
+    /// Há uma pasta partilhada com o computador.
+    sharing: bool,
+    /// O que há na pasta partilhada, em que parte dela se está, e o caminho do que se
+    /// escolheu nos ficheiros antes de lá ir.
+    items: Vec<Item>,
+    far: String,
+    to_send: Option<String>,
     selected: Option<usize>,
     top: usize,
     asking: Option<(Asking, Field)>,
@@ -74,7 +92,20 @@ fn rows(bounds: Rect) -> usize {
 
 impl State {
     fn count(&self) -> usize {
-        if self.past { self.versions.len() } else { self.entries.len() }
+        match self.place {
+            Place::Files => self.entries.len(),
+            Place::Versions => self.versions.len(),
+            Place::Computer => self.items.len(),
+        }
+    }
+
+    fn buttons(&self) -> &'static [&'static str] {
+        match self.place {
+            Place::Files if self.sharing => &SHARING_BUTTONS,
+            Place::Files => &BUTTONS,
+            Place::Versions => &VERSION_BUTTONS,
+            Place::Computer => &COMPUTER_BUTTONS,
+        }
     }
 
     fn say(&mut self, text: &str) {
@@ -107,14 +138,14 @@ impl State {
         }
         self.versions.reverse();
         match before {
-            Some(name) if !self.past => self.select_name(&name),
+            Some(name) if self.place == Place::Files => self.select_name(&name),
             _ => self.selected = self.selected.filter(|index| *index < self.count()),
         }
     }
 
     /// Nome do que está selecionado.
     fn name(&self) -> Option<String> {
-        let index = self.selected.filter(|_| !self.past)?;
+        let index = self.selected.filter(|_| self.place == Place::Files)?;
         self.entries.get(index).map(|entry| entry.name.clone())
     }
 
@@ -133,6 +164,12 @@ impl State {
     }
 
     fn go_up(&mut self) {
+        if self.place == Place::Computer {
+            if let Some((parent, _)) = self.far.rsplit_once('/') {
+                self.look_far(parent.to_string());
+            }
+            return;
+        }
         let parts = fs::split(&self.directory);
         if let Some((last, parents)) = parts.split_last() {
             let (last, parent) = (last.to_string(), alloc::format!("/{}", parents.join("/")));
@@ -142,6 +179,16 @@ impl State {
     }
 
     fn open(&mut self) {
+        if self.place == Place::Computer {
+            match self.selected.and_then(|index| self.items.get(index)) {
+                Some(item) if item.is_directory => {
+                    self.look_far(alloc::format!("{}/{}", self.far, item.name));
+                }
+                Some(_) => self.say("Trazer copia-o para o vibeOS, e lá já se pode abrir."),
+                None => {}
+            }
+            return;
+        }
         let Some(entry) = self.selected.and_then(|index| self.entries.get(index)) else { return };
         let path = self.path(&entry.name);
         match entry.node.kind {
@@ -150,10 +197,61 @@ impl State {
         }
     }
 
-    fn show_past(&mut self, past: bool) {
-        self.past = past;
+    fn show(&mut self, place: Place) {
+        self.to_send = self.name().map(|name| self.path(&name));
+        self.place = place;
         (self.selected, self.top, self.message) = (None, 0, None);
-        self.reload();
+        match place {
+            Place::Computer => {
+                if self.look_far(String::new()) {
+                    if let Some(path) = &self.to_send {
+                        self.say(&alloc::format!("Mandar põe aqui {}.", share::last_name(path)));
+                    }
+                }
+            }
+            _ => self.reload(),
+        }
+    }
+
+    /// Lê uma pasta do computador. Se não der, fica-se onde se estava.
+    fn look_far(&mut self, path: String) -> bool {
+        match share::list(&path) {
+            Ok(items) => {
+                (self.items, self.far) = (items, path);
+                (self.selected, self.top, self.message) = (None, 0, None);
+                true
+            }
+            Err(reason) => {
+                self.message = Some((reason.to_string(), true));
+                false
+            }
+        }
+    }
+
+    fn bring(&mut self) {
+        let Some(item) = self.selected.and_then(|index| self.items.get(index)) else {
+            return self.say("Escolhe primeiro o que queres trazer.");
+        };
+        let name = item.name.clone();
+        self.message = Some(match share::bring(&alloc::format!("{}/{name}", self.far), &self.path(&name)) {
+            Ok(_) => (alloc::format!("{name} está agora em {}.", self.directory), false),
+            Err(reason) => (reason.to_string(), true),
+        });
+    }
+
+    fn send(&mut self) {
+        let Some(from) = self.to_send.clone() else {
+            return self.say("Escolhe primeiro nos Ficheiros o que queres mandar.");
+        };
+        let name = share::last_name(&from);
+        let sent = share::send(&from, &alloc::format!("{}/{name}", self.far), false);
+        if self.look_far(self.far.clone()) {
+            self.selected = self.items.iter().position(|item| item.name == name);
+            self.message = Some(match sent {
+                Ok(_) => (alloc::format!("{name} já está no computador."), false),
+                Err(reason) => (alloc::format!("{name}: {reason}"), true),
+            });
+        }
     }
 
     fn button(&mut self, label: &str) {
@@ -182,8 +280,11 @@ impl State {
                 }
                 None => self.say("Escolhe primeiro o que queres apagar."),
             },
-            "Versões" => self.show_past(true),
-            "Ficheiros" => self.show_past(false),
+            "Versões" => self.show(Place::Versions),
+            "Ficheiros" => self.show(Place::Files),
+            "Computador" => self.show(Place::Computer),
+            "Trazer" => self.bring(),
+            "Mandar" => self.send(),
             "Guardar agora" => self.asking = Some((Asking::SaveVersion, Field::new("Nome da versão", ""))),
             "Voltar a esta" => match self.selected.and_then(|index| self.versions.get(index)) {
                 Some(version) => {
@@ -254,12 +355,12 @@ impl State {
             Key::PageDown => self.selected = step(self.selected, page as isize, self.count()),
             Key::Home => self.selected = step(None, 1, self.count()),
             Key::End => self.selected = step(None, -1, self.count()),
-            Key::Escape if self.past => self.show_past(false),
-            Key::Enter if !self.past => self.open(),
-            Key::Backspace | Key::Left if !self.past => self.go_up(),
-            Key::Delete if !self.past => self.button("Apagar"),
+            Key::Escape if self.place != Place::Files => self.show(Place::Files),
+            Key::Enter if self.place != Place::Versions => self.open(),
+            Key::Backspace | Key::Left if self.place != Place::Versions => self.go_up(),
+            Key::Delete if self.place == Place::Files => self.button("Apagar"),
             // Uma letra salta para o próximo nome que comece por ela.
-            Key::Char(letter) if !self.past => {
+            Key::Char(letter) if self.place == Place::Files => {
                 let starts = |entry: &Entry| entry.name.chars().next().is_some_and(|first| first.to_lowercase().eq(letter.to_lowercase()));
                 let from = self.selected.map_or(0, |index| index + 1);
                 let found = (from..self.entries.len()).chain(0..from.min(self.entries.len())).find(|index| starts(&self.entries[*index]));
@@ -273,7 +374,11 @@ impl State {
     }
 
     fn draw(&mut self, window: &mut Window) {
-        let title = if self.past { "Ficheiros · versões".to_string() } else { alloc::format!("Ficheiros · {}", self.directory) };
+        let title = match self.place {
+            Place::Files => alloc::format!("Ficheiros · {}", self.directory),
+            Place::Versions => "Ficheiros · versões".to_string(),
+            Place::Computer => alloc::format!("Ficheiros · no computador{}", self.far),
+        };
         window.set_title(&title);
         let bounds = window.canvas.bounds();
         let rows = rows(bounds);
@@ -287,10 +392,17 @@ impl State {
                 if self.selected == Some(index) {
                     canvas.rounded(Rect::new(6, y, bounds.w - 18, ROW), 7, theme::ACCENT, 120);
                 }
-                if self.past {
-                    draw_version(canvas, &mut glyphs, &self.versions[index], y);
-                } else {
-                    draw_entry(canvas, &mut glyphs, &self.entries[index], y);
+                match self.place {
+                    Place::Files => {
+                        let Entry { name, node } = &self.entries[index];
+                        draw_entry(canvas, &mut glyphs, name, node.kind, node.size, node.modified, y);
+                    }
+                    Place::Versions => draw_version(canvas, &mut glyphs, &self.versions[index], y),
+                    Place::Computer => {
+                        let Item { name, is_directory, size, modified } = &self.items[index];
+                        let kind = if *is_directory { Kind::Directory } else { Kind::File };
+                        draw_entry(canvas, &mut glyphs, name, kind, *size, *modified, y);
+                    }
                 }
             }
             if self.count() == 0 {
@@ -298,13 +410,18 @@ impl State {
                 canvas.centered(&mut glyphs, middle, "Não há nada nesta pasta.", Style::new(16, theme::DIM));
             }
             draw_scroll_bar(canvas, self.top, rows, self.count());
-            draw_toolbar(canvas, &mut glyphs, if self.past { &VERSION_BUTTONS } else { &BUTTONS });
+            draw_toolbar(canvas, &mut glyphs, self.buttons());
             let space = files::with(|fs| Ok(fs.usage())).map_or(String::new(), |(used, total)| alloc::format!("{} livres", size(total - used)));
             match (&self.asking, &self.message) {
                 (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
                 (None, Some((text, bad))) => draw_status(canvas, &mut glyphs, text, "", if *bad { theme::WARNING } else { theme::GOOD }),
                 (None, None) => {
-                    let what = if self.past { "versões guardadas" } else { "coisas aqui" };
+                    let what = match (self.place, self.count()) {
+                        (Place::Versions, 1) => "versão guardada",
+                        (Place::Versions, _) => "versões guardadas",
+                        (_, 1) => "coisa aqui",
+                        _ => "coisas aqui",
+                    };
                     draw_status(canvas, &mut glyphs, &alloc::format!("{} {what}", self.count()), &space, theme::DIM);
                 }
             }
@@ -313,17 +430,17 @@ impl State {
     }
 }
 
-fn draw_entry(canvas: &mut Canvas, glyphs: &mut Glyphs, entry: &Entry, y: i32) {
+fn draw_entry(canvas: &mut Canvas, glyphs: &mut Glyphs, name: &str, kind: Kind, bytes: u64, modified: u64, y: i32) {
     let (text, dim) = (Style::new(16, theme::TEXT), Style::new(16, theme::DIM));
     let width = canvas.bounds().w;
-    draw_kind(canvas, entry.node.kind, 18, y + 6);
-    let date = Date(entry.node.modified).to_string();
+    draw_kind(canvas, kind, 18, y + 6);
+    let date = Date(modified).to_string();
     let date_x = width - dim.width(&date) - 24;
     let room = ((date_x - 100 - 48) / 8).max(4) as usize;
-    let name: String = entry.name.chars().take(room).collect();
+    let name: String = name.chars().take(room).collect();
     canvas.text(glyphs, 48, y + 6, &name, text);
-    if entry.node.kind == Kind::File {
-        let size = size(entry.node.size);
+    if kind == Kind::File {
+        let size = size(bytes);
         canvas.text(glyphs, date_x - dim.width(&size) - 20, y + 6, &size, dim);
     }
     canvas.text(glyphs, date_x, y + 6, &date, dim);
@@ -340,7 +457,11 @@ pub extern "C" fn run(_: usize) {
         directory: "/".to_string(),
         entries: Vec::new(),
         versions: Vec::new(),
-        past: false,
+        place: Place::Files,
+        sharing: share::is_open(),
+        items: Vec::new(),
+        far: String::new(),
+        to_send: None,
         selected: None,
         top: 0,
         asking: None,
@@ -364,8 +485,7 @@ pub extern "C" fn run(_: usize) {
             None => state.reload(),
             Some(Event::Key(key, _)) => state.key(key, rows(bounds)),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
-                let buttons: &[&str] = if state.past { &VERSION_BUTTONS } else { &BUTTONS };
-                if let Some(label) = toolbar_hit(buttons, x, y) {
+                if let Some(label) = toolbar_hit(state.buttons(), x, y) {
                     state.button(label);
                 }
             }
@@ -373,7 +493,7 @@ pub extern "C" fn run(_: usize) {
                 let index = state.top + ((y - TOOLBAR - 4).max(0) / ROW) as usize;
                 state.selected = (index < state.count()).then_some(index);
                 state.message = None;
-                if clicks.is_double(x, y) && !state.past {
+                if clicks.is_double(x, y) && state.place != Place::Versions {
                     state.open();
                 }
             }

@@ -150,6 +150,36 @@ def power_cuts(qemu: str, image: str, path: Path) -> None:
                 vm.until("vibeOS> ")
 
 
+def shared(qemu: str, image: str, path: Path) -> None:
+    """A pasta partilhada com o computador, nos dois sentidos."""
+    outside = path.parent / "partilha"
+    (outside / "fotos").mkdir(parents=True)
+    (outside / "olá.txt").write_text("viva\n")
+    big = random.Random(2).randbytes(1_000_001)
+    (outside / "fotos" / "grande.bin").write_bytes(big)
+    (outside / "fora").symlink_to(path.parent / "nao_existe")
+    share = ("-fsdev", f"local,id=partilha,path={outside},security_model=none", "-device", "virtio-9p-device,fsdev=partilha,mount_tag=partilha")
+    with VM(qemu, image, extra=(*disk(path), *share)) as vm:
+        check("encontra a pasta partilhada", "\nPARTILHA OK\n" in vm.boot())
+        check("share mostra o que lá está", vm.run("share") == "          fotos/\n       5  olá.txt\n", vm.run("share"))
+        check("share get traz um ficheiro", vm.run("share get olá.txt") == "1 ficheiro em /olá.txt\n" and vm.run("cat olá.txt") == "viva\n")
+        vm.run("share get fotos")
+        check("e uma pasta inteira", "1000001  grande.bin" in vm.run("ls fotos"))
+        check("share put manda uma pasta", vm.run("share put fotos copia/") == "1 ficheiro na partilha, em copia/\n")
+        check("e chega igual", (outside / "copia" / "grande.bin").read_bytes() == big)
+        vm.run("write olá.txt outra")
+        check("não troca o que lá está", vm.run("share put olá.txt") == "ERRO ficheiros: ja existe\n" and (outside / "olá.txt").read_text() == "viva\n")
+        vm.run("share put -f olá.txt")
+        check("só com -f", (outside / "olá.txt").read_text() == "outra\n")
+        (outside / "olá.txt").write_text("nova\n")
+        vm.run("share get olá.txt")
+        check("trazer por cima guarda uma versão antes", vm.run("cat olá.txt") == "nova\n" and "antes de trazer olá.txt" in vm.run("versions"))
+        check("não se sai da pasta", vm.run("share ../") == "ERRO ficheiros: nome invalido\n")
+        check("o que não existe", vm.run("share get nada") == "ERRO ficheiros: nao existe\n")
+    with VM(qemu, image, extra=disk(path)) as vm:
+        check("sem partilha", "PARTILHA" not in vm.boot() and vm.run("share") == "ERRO ficheiros: nao ha nenhuma pasta partilhada\n")
+
+
 def foreign(qemu: str, image: str, path: Path) -> None:
     path.write_bytes(b"dados de outra pessoa" * 1000 + bytes(8 << 20))
     before = path.read_bytes()
@@ -167,4 +197,5 @@ if __name__ == "__main__":
         everyday(qemu, image, new_disk(Path(folder), "normal.img"))
         editing(qemu, image, new_disk(Path(folder), "editor.img"))
         power_cuts(qemu, image, new_disk(Path(folder), "cortes.img"))
+        shared(qemu, image, new_disk(Path(folder), "partilhado.img"))
         foreign(qemu, image, Path(folder) / "alheio.img")

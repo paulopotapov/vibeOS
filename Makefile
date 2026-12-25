@@ -3,7 +3,7 @@ RUSTC := rustc
 RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
-RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs src/tls/* src/sound/*.rs programs/exemplos/*)
+RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs src/tls/* src/sound/*.rs src/share/*.rs src/picture/*.rs programs/exemplos/*)
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
@@ -81,14 +81,21 @@ SOUND = $(if $(shell $(QEMU) -device help 2>/dev/null | grep virtio-sound-device
 comma := ,
 DISK := -drive file=disk.img,if=none,format=raw,id=disk -device virtio-blk-device,drive=disk
 
-run: build/vibeos.elf disk.img
-	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SOUND) -display none -serial stdio -monitor none -kernel $<
+# Esta pasta aparece lá dentro com o comando share e nos Ficheiros. SHARE= não partilha nada.
+SHARE ?= partilha
+SHARED = $(if $(SHARE),$(if $(shell $(QEMU) -device help 2>/dev/null | grep virtio-9p-device),-fsdev "local$(comma)id=partilha$(comma)path=$(patsubst ~%,$(HOME)%,$(SHARE))$(comma)security_model=none" -device virtio-9p-device$(comma)fsdev=partilha$(comma)mount_tag=partilha))
+
+partilha:
+	mkdir -p $@
+
+run: build/vibeos.elf disk.img | partilha
+	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SOUND) $(SHARED) -display none -serial stdio -monitor none -kernel $<
 
 # Com ecrã, teclado e rato, numa janela da QEMU. O terminal continua aqui.
 SCREEN := -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device
 
-desktop: build/vibeos.elf disk.img
-	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SOUND) $(SCREEN) -serial stdio -monitor none -kernel $<
+desktop: build/vibeos.elf disk.img | partilha
+	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SOUND) $(SHARED) $(SCREEN) -serial stdio -monitor none -kernel $<
 
 # O disco da VM: 64 MiB, que só ocupam espaço à medida que se usam. Fica fora de
 # build/ para `make clean` não apagar os ficheiros de ninguém.

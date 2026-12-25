@@ -42,6 +42,7 @@ pub enum Kind {
     Network = 1,
     Disk = 2,
     Entropy = 4,
+    Share = 9,
     Graphics = 16,
     Input = 18,
     Sound = 25,

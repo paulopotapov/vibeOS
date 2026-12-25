@@ -401,6 +401,31 @@ def crashes(qemu: str, image: str, folder: str) -> None:
             eventually(f"crash {kind}: o ecrã diz o que aconteceu", lambda: vm.picture().count(0x3A1B2B, (100, 400, 100, 100)) == 10_000)
 
 
+def shared(qemu: str, image: str, folder: str) -> None:
+    """A pasta partilhada com o computador, na janela dos Ficheiros."""
+    outside = Path(folder) / "partilha"
+    (outside / "fotos").mkdir(parents=True)
+    (outside / "fotos" / "praia.txt").write_text("sol\n")
+    share = ("-fsdev", f"local,id=partilha,path={outside},security_model=none", "-device", "virtio-9p-device,fsdev=partilha,mount_tag=partilha")
+    with Desktop(qemu, image, folder, extra=share) as vm:
+        vm.boot()
+        vm.run("write aaa.txt daqui")
+        x, y = open_app(vm, FILES, "Ficheiros")
+        button = lambda *before: vm.click(x + 10 + sum(len(name) * 8 + 32 for name in before) + 20, y + 20)
+        vm.click(x + 100, y + 60)
+        button("↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões")
+        button("Ficheiros", "↑", "Trazer")
+        eventually("Mandar põe um ficheiro no computador", lambda: (outside / "aaa.txt").exists() and (outside / "aaa.txt").read_text() == "daqui\n")
+        # Entra na pasta das fotografias e traz o que lá está.
+        time.sleep(0.5)
+        vm.keys("down", "ret")
+        vm.keys("down")
+        button("Ficheiros", "↑")
+        eventually("Trazer põe um ficheiro no vibeOS", lambda: vm.run("cat praia.txt") == "sol\n")
+        button()
+        close(vm, "Ficheiros")
+
+
 def preferences(vm: Desktop) -> None:
     far = (2, 400)
     night = vm.picture().at(*far)
@@ -446,17 +471,17 @@ def windows(vm: Desktop) -> None:
     check("mudar o tamanho pelo canto", vm.picture().count(0x1E212C, (x + 430, y + 100, 60, 100)) == 0)
     x, y = open_app(vm, CALCULATOR, "Calculadora")
     vm.drag((x + 200, y - 16), (0, 300))
-    eventually("encostar à esquerda", lambda: vm.window() == (0, 60))
+    eventually("encostar à esquerda", lambda: corner(vm) == (0, 60))
     vm.keys("alt-right")
-    eventually("Alt+seta encosta à direita", lambda: vm.window() == (641, 60))
+    eventually("Alt+seta encosta à direita", lambda: corner(vm) == (641, 60))
     vm.keys("alt-up")
-    eventually("e ao ecrã todo", lambda: vm.window() == (0, 60))
+    eventually("e ao ecrã todo", lambda: corner(vm) == (0, 60))
     vm.keys("alt-down")
-    eventually("e volta ao que era", lambda: vm.window() == (x, y))
+    eventually("e volta ao que era", lambda: corner(vm) == (x, y))
     vm.drag((x + 200, y - 16), (700, 0))
-    eventually("largar em cima ocupa o ecrã", lambda: vm.window() == (0, 60))
+    eventually("largar em cima ocupa o ecrã", lambda: corner(vm) == (0, 60))
     vm.drag((640, 44), (640, 344))
-    eventually("puxar o título descola-a", lambda: vm.window() == (640 - 170, 360))
+    eventually("puxar o título descola-a", lambda: corner(vm) == (640 - 170, 360))
     vm.keys("alt-tab", "alt-f4")
     eventually("Alt+Tab e Alt+F4", lambda: "Tarefas" not in vm.run("tasks") and "Calculadora" in vm.run("tasks"))
     number = re.search(r"^ *(\d+)  Calculadora", vm.run("tasks"), re.M)
@@ -491,6 +516,7 @@ def main() -> None:
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
     with tempfile.TemporaryDirectory() as folder:
+        shared(sys.argv[1], sys.argv[2], folder)
         crashes(sys.argv[1], sys.argv[3], folder)
 
 
