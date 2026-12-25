@@ -75,6 +75,20 @@ impl Date {
     }
 }
 
+impl Date {
+    /// Como os .zip escrevem as datas: a hora em baixo e o dia em cima, de dois em dois
+    /// segundos e desde 1980.
+    pub fn dos(&self) -> u32 {
+        let (day, month, year) = date(self.0 / 86_400);
+        if year < 1980 {
+            return 1 << 16 | 1 << 21;
+        }
+        let seconds = self.0 % 86_400;
+        let time = seconds / 3_600 << 11 | seconds / 60 % 60 << 5 | seconds % 60 / 2;
+        ((((year - 1980) & 127) << 9 | month << 5 | day) << 16 | time) as u32
+    }
+}
+
 impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (day, month, year) = date(self.0 / 86_400);

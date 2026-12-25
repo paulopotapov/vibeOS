@@ -4,8 +4,7 @@
 use crate::picture::{decode, inflate, Picture};
 use crate::sprites::resize;
 
-#[path = "../src/picture/write.rs"]
-mod write;
+use crate::picture_writer as write;
 
 const LIMIT: usize = 1 << 20;
 
@@ -103,6 +102,25 @@ fn written_pictures_read_back() {
         assert!(inflate::zlib(&write::zlib(&text), 1 << 20).unwrap() == text);
     }
     assert!(write::zlib(&vec![7; 100_000]).len() < 1_000);
+    // Contas em que cada letra aparece tanto como as duas anteriores juntas: os códigos
+    // ficavam compridos demais.
+    let (mut a, mut b, mut odd) = (1, 1, Vec::new());
+    for letter in 0..24 {
+        odd.extend((0..a).map(|at| if at % 2 == 0 { letter } else { letter ^ 0x80 }));
+        (a, b) = (b, a + b);
+    }
+    // Baralhadas, para não haver repetições.
+    let mut place = 1u64;
+    for at in (1..odd.len()).rev() {
+        place = place.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        odd.swap(at, (place >> 33) as usize % (at + 1));
+    }
+    let source = std::fs::read("src/desktop.rs").unwrap();
+    for data in [odd, source.repeat(4)] {
+        let small = write::deflate(&data);
+        assert!(inflate::inflate(&small, 1 << 20).unwrap() == data[..data.len().min(1 << 20)]);
+        assert!(small.len() * 3 < data.len() * 2);
+    }
 
     let pixels: Vec<u32> = (0..60 * 40).map(|at| if at % 60 < 30 { 0x14161f } else { random.next() as u32 & 0xff_ffff }).collect();
     let data = write::png(60, &pixels, false);

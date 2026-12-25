@@ -42,6 +42,12 @@ mod completion;
 mod ninep;
 #[path = "../src/search.rs"]
 mod search;
+#[path = "../src/picture/write.rs"]
+mod picture_writer;
+#[path = "../src/crc.rs"]
+mod crc;
+#[path = "../src/zip.rs"]
+mod zip;
 #[path = "../src/pins.rs"]
 mod pins;
 #[path = "../src/notes.rs"]

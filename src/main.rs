@@ -5,6 +5,7 @@ extern crate alloc;
 mod abi;
 mod apps;
 mod arch;
+mod archives;
 mod bitmap;
 mod built_in;
 mod calc;
@@ -14,6 +15,7 @@ mod clipboard;
 mod clock;
 mod completion;
 mod cpus;
+mod crc;
 mod crypto;
 #[cfg(crash_test)]
 mod crash_test;
@@ -69,6 +71,7 @@ mod tls;
 mod uart;
 mod virtio;
 mod wallpaper;
+mod zip;
 
 use core::arch::asm;
 use core::fmt;

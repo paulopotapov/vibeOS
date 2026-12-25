@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::Rights;
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
+use crate::{apps, archives, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -31,6 +31,8 @@ Ficheiros
   rm <nome>              apaga; rm -r apaga uma pasta com tudo
   mv <de> <para>         muda o nome ou o sitio
   cp <de> <para>         copia
+  zip <novo.zip> <nomes>     mete ficheiros e pastas num .zip
+  unzip <ficheiro> [pasta]   desfaz um .zip numa pasta nova; unzip -l so mostra o que tem
   cd [pasta], pwd        muda de pasta, mostra a atual
   find <texto> [ficheiro ou pasta]   as linhas onde aparece
   sort, unique, count, first [n], last [n]   por ordem, sem repetir, contar, pontas
@@ -101,6 +103,12 @@ impl From<fs::Error> for Failure {
 
 fn no_room() -> Failure {
     failure(Error::NoRoom, "nao cabem mais tarefas")
+}
+
+fn show_unpacked(done: Result<(String, usize), &'static str>) -> Result<(), Failure> {
+    let (folder, count) = done.map_err(invalid)?;
+    show_text(&alloc::format!("{folder}: {count} ficheiros"));
+    Ok(())
 }
 
 /// Lê e executa comandos para sempre. Começa por correr `program`, se o houver, na
@@ -283,7 +291,7 @@ impl Shell {
         let argument = argument.trim();
         match name {
             "find" | "sort" | "count" | "first" | "last" | "unique" => return self.use_text(name, &words(argument)),
-            "ls" | "cat" | "edit" | "mkdir" | "rm" | "mv" | "cp" | "cd" => return self.use_files(name, &words(argument)),
+            "ls" | "cat" | "edit" | "mkdir" | "rm" | "mv" | "cp" | "cd" | "zip" | "unzip" => return self.use_files(name, &words(argument)),
             "write" | "append" => return self.write(name == "append", argument),
             "run" => return self.run_file(argument, depth),
             "save" => {
@@ -464,6 +472,18 @@ impl Shell {
                 }
                 self.directory = path;
             }
+            ("zip", [to, rest @ ..]) if !rest.is_empty() => {
+                let paths: Vec<String> = rest.iter().map(|path| self.path(path)).collect();
+                archives::pack(&paths, Some(self.path(to))).map_err(invalid)?;
+            }
+            ("unzip", ["-l", path]) => {
+                for entry in archives::list(&self.path(path)).map_err(invalid)? {
+                    show!("{:>10}  ", entry.size);
+                    show_text(&entry.path);
+                }
+            }
+            ("unzip", [path]) => show_unpacked(archives::unpack(&self.path(path), None))?,
+            ("unzip", [path, to]) => show_unpacked(archives::unpack(&self.path(path), Some(self.path(to))))?,
             _ => return Err(invalid("faltam ou sobram nomes; ve com help")),
         }
         Ok(())

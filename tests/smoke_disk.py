@@ -5,6 +5,7 @@ import random
 import re
 import sys
 import tempfile
+import zipfile
 import time
 from pathlib import Path
 
@@ -150,6 +151,39 @@ def power_cuts(qemu: str, image: str, path: Path) -> None:
                 vm.until("vibeOS> ")
 
 
+def zipped(vm: VM, outside: Path, big: bytes) -> None:
+    """Ficheiros .zip, feitos aqui e lidos lá e ao contrário."""
+    text = "".join(f"linha {number}\n" for number in range(20_000))
+    with zipfile.ZipFile(outside / "de fora.zip", "w", zipfile.ZIP_DEFLATED) as made:
+        made.writestr("projeto/ler.txt", text)
+        made.writestr("projeto/vazia/", "")
+        made.writestr("projeto/foto.bin", big, zipfile.ZIP_STORED)
+        made.writestr("__MACOSX/projeto/._ler.txt", "lixo")
+    vm.run('share get "de fora.zip"')
+    check("unzip -l mostra o que tem", vm.run('unzip -l "de fora.zip"').split()[1::2] == ["projeto/ler.txt", "projeto/vazia", "projeto/foto.bin"], vm.run('unzip -l "de fora.zip"'))
+    check("unzip desfaz numa pasta nova", vm.run('unzip "de fora.zip"') == "/projeto: 2 ficheiros\n")
+    vm.run('unzip "de fora.zip"')
+    vm.run('zip feito.zip projeto olá.txt', timeout=30)
+    vm.run("share put feito.zip")
+    with zipfile.ZipFile(outside / "feito.zip") as made:
+        check("o computador lê os nossos", made.testzip() is None)
+        names = ["olá.txt", "projeto/", "projeto/foto.bin", "projeto/ler.txt", "projeto/vazia/"]
+        check("com tudo lá dentro", sorted(made.namelist()) == names, str(made.namelist()))
+        check("igual ao que era", made.read("projeto/ler.txt").decode() == text and made.read("projeto/foto.bin") == big)
+        check("e apertado", made.getinfo("projeto/ler.txt").compress_size < len(text) / 3.5)
+        check("com a data certa", made.getinfo("olá.txt").date_time[0] >= 2024)
+    check("à segunda vez usa outro nome", "projeto 2/" in vm.run("ls"))
+    check("não troca o que já existe", "já existe" in vm.run("zip feito.zip olá.txt"))
+    broken = bytearray((outside / "de fora.zip").read_bytes())
+    broken[200] ^= 0xFF
+    (outside / "mau.zip").write_bytes(broken)
+    vm.run("share get mau.zip")
+    check("um estragado não deixa restos", "estragado" in vm.run("unzip mau.zip") and "projeto 3/" not in vm.run("ls"))
+    vm.run('unzip "de fora.zip" "outra vez"')
+    check("com o nome que se quiser", vm.run('ls "outra vez"').split()[-1:] == ["projeto/"], vm.run('ls "outra vez"'))
+    check("nem outra coisa qualquer", "não é um .zip" in vm.run("unzip olá.txt"))
+
+
 def shared(qemu: str, image: str, path: Path) -> None:
     """A pasta partilhada com o computador, nos dois sentidos."""
     outside = path.parent / "partilha"
@@ -174,6 +208,7 @@ def shared(qemu: str, image: str, path: Path) -> None:
         (outside / "olá.txt").write_text("nova\n")
         vm.run("share get olá.txt")
         check("trazer por cima guarda uma versão antes", vm.run("cat olá.txt") == "nova\n" and "antes de trazer olá.txt" in vm.run("versions"))
+        zipped(vm, outside, big)
         check("não se sai da pasta", vm.run("share ../") == "ERRO ficheiros: nome invalido\n")
         check("o que não existe", vm.run("share get nada") == "ERRO ficheiros: nao existe\n")
     with VM(qemu, image, extra=disk(path)) as vm:

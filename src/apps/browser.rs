@@ -10,7 +10,7 @@ use super::{draw_status, draw_toolbar, open_file, pinned, toolbar_hit, Clicks, S
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
-use crate::files;
+use crate::{archives, files};
 use crate::fs::{self, Entry, Error, Kind, Version};
 use crate::keys::Key;
 use crate::share::{self, Item};
@@ -19,7 +19,8 @@ const BUTTONS: [&str; 6] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", 
 const SHARING_BUTTONS: [&str; 7] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Computador"];
 const COMPUTER_BUTTONS: [&str; 4] = ["Ficheiros", "↑", "Trazer", "Mandar"];
 const VERSION_BUTTONS: [&str; 3] = ["Ficheiros", "Guardar agora", "Voltar a esta"];
-/// Só aparecem com um programa escolhido.
+/// Só aparece um destes, conforme o que está escolhido.
+const ZIP: &str = "Fazer .zip";
 const PIN: &str = "Pôr na barra";
 const UNPIN: &str = "Tirar da barra";
 const ROW: i32 = 28;
@@ -53,6 +54,8 @@ struct State {
     to_send: Option<String>,
     selected: Option<usize>,
     top: usize,
+    /// O que se escolheu é novo: tem de ficar à vista.
+    reveal: bool,
     asking: Option<(Asking, Field)>,
     /// Um aviso para a faixa do fundo, e se é mau.
     message: Option<(String, bool)>,
@@ -111,6 +114,8 @@ impl State {
         };
         if let Some(path) = self.program() {
             buttons.push(if pinned::is_pinned(&path) { UNPIN } else { PIN });
+        } else if self.name().is_some() {
+            buttons.push(ZIP);
         }
         buttons
     }
@@ -118,6 +123,19 @@ impl State {
     /// O caminho do que está escolhido, se for um programa.
     fn program(&self) -> Option<String> {
         self.name().map(|name| self.path(&name)).filter(|path| path.ends_with(".vibe"))
+    }
+
+    /// Escolhe o que se acabou de fazer nesta pasta, ou diz porque não deu.
+    fn finish(&mut self, made: Result<(String, &str), &str>) {
+        self.reload();
+        match made {
+            Ok((path, text)) => {
+                self.select_name(&share::last_name(&path));
+                self.reveal = true;
+                self.say(text);
+            }
+            Err(reason) => self.message = Some((reason.to_string(), true)),
+        }
     }
 
     fn pin(&mut self, wanted: bool) {
@@ -215,6 +233,9 @@ impl State {
         let path = self.path(&entry.name);
         match entry.node.kind {
             Kind::Directory => self.go_to(path),
+            Kind::File if path.to_lowercase().ends_with(".zip") => {
+                self.finish(archives::unpack(&path, None).map(|(path, _)| (path, "O que lá estava ficou nesta pasta.")));
+            }
             Kind::File => open_file(&path),
         }
     }
@@ -302,6 +323,11 @@ impl State {
                 }
                 None => self.say("Escolhe primeiro o que queres apagar."),
             },
+            ZIP => {
+                let Some(name) = self.name() else { return };
+                let path = self.path(&name);
+                self.finish(archives::pack(&[path], None).map(|path| (path, "Aqui está.")));
+            }
             PIN => self.pin(true),
             UNPIN => self.pin(false),
             "Versões" => self.show(Place::Versions),
@@ -359,6 +385,7 @@ impl State {
         };
         if done {
             self.select_name(text);
+            self.reveal = true;
         }
     }
 
@@ -410,6 +437,9 @@ impl State {
         window.set_title(&title);
         let bounds = window.canvas.bounds();
         let rows = rows(bounds);
+        if let (true, Some(index)) = (core::mem::take(&mut self.reveal), self.selected) {
+            self.top = self.top.clamp((index + 1).saturating_sub(rows), index);
+        }
         self.top = self.top.min(self.count().saturating_sub(rows));
         {
             let mut glyphs = desktop::glyphs();
@@ -496,6 +526,7 @@ pub extern "C" fn run(argument: usize) {
         to_send: None,
         selected: None,
         top: 0,
+        reveal: false,
         asking: None,
         message: None,
         generation: 0,
