@@ -133,6 +133,11 @@ pub fn date() -> u64 {
     call(DATE, [0; 6]) as u64
 }
 
+/// Os mesmos segundos, contados na hora daqui.
+pub fn local(seconds: u64) -> u64 {
+    call(DATE, [seconds, 0, 0, 0, 0, 0]) as u64
+}
+
 /// O endereço mais baixo da pilha deste programa.
 pub fn stack_limit() -> usize {
     call(STACK_LIMIT, [0; 6]) as usize
@@ -272,6 +277,13 @@ fn pair(a: i32, b: i32) -> u64 {
     a as u32 as u64 | (b as u32 as u64) << 32
 }
 
+/// O próximo acontecimento da janela, para quem não a tem à mão. Quem o tirar daqui tem de
+/// o mostrar a `Window::notice`.
+pub fn next_event(milliseconds: u64) -> Option<Event> {
+    let event = split_event(call(WINDOW_EVENT, [milliseconds, 0, 0, 0, 0, 0]).max(0) as u64);
+    (event.0 != 0).then_some(event)
+}
+
 impl Window {
     pub fn open(title: &str, width: i32, height: i32) -> Result<Self, i64> {
         check(call(WINDOW_OPEN, [title.as_ptr() as u64, title.len() as u64, width as u64, height as u64, 0, 0]))?;
@@ -280,11 +292,16 @@ impl Window {
 
     /// Espera pelo próximo acontecimento, no máximo este tempo.
     pub fn wait(&mut self, milliseconds: u64) -> Option<Event> {
-        let event = split_event(call(WINDOW_EVENT, [milliseconds, 0, 0, 0, 0, 0]).max(0) as u64);
+        let event = next_event(milliseconds)?;
+        self.notice(event);
+        Some(event)
+    }
+
+    /// A janela pode ter mudado de tamanho.
+    pub fn notice(&mut self, event: Event) {
         if event.0 == EVENT_RESIZED {
             (self.width, self.height) = (event.1, event.2);
         }
-        (event.0 != 0).then_some(event)
     }
 
     pub fn set_title(&self, title: &str) {

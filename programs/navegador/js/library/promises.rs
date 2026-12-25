@@ -1,5 +1,6 @@
 //! `Promise`. O que junta várias (`all`, `race`...) está no `prelude.js`.
 
+use alloc::format;
 use super::*;
 
 fn own(machine: &mut Machine, call: &Call) -> Answer<Ref> {

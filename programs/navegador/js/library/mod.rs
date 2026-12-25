@@ -589,6 +589,20 @@ fn functions(machine: &mut Machine) {
             }),
         ],
     );
+    // Estes não têm nome cá fora: chega-se lá por uma função que já exista.
+    let others: [(Proto, &str, Native); 3] = [
+        (Proto::AsyncFunction, "AsyncFunction", |machine, call| make_function(machine, call, "async function")),
+        (Proto::GeneratorFunction, "GeneratorFunction", |machine, call| make_function(machine, call, "function*")),
+        (Proto::AsyncGeneratorFunction, "AsyncGeneratorFunction", |machine, call| make_function(machine, call, "async function*")),
+    ];
+    for (kind, name, function) in others {
+        let object = machine.proto(kind);
+        machine.heap[object].parent = Some(proto);
+        machine.set_tag(object, name);
+        machine.constructor(name, 1, function, object);
+        let (global, key) = (machine.global, machine.names.intern(&name.into()));
+        machine.heap[global].properties.remove(key);
+    }
     let has_instance = machine.native(names::HAS_INSTANCE, 1, |machine, call| {
         let Value::Object(function) = machine.this(call) else { return Ok(false.into()) };
         machine.inherits(&machine.argument(call, 0), function).map(Value::from)

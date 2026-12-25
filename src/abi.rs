@@ -32,7 +32,8 @@ pub const WINDOW_SHOW: u64 = 11;
 pub const DRAW: u64 = 12;
 /// random(): 63 bits ao acaso.
 pub const RANDOM: u64 = 13;
-/// date(): segundos desde 1970.
+/// date(segundos): segundos desde 1970. Com um número que não seja zero, passa essa hora
+/// para a do sítio de quem está a usar isto.
 pub const DATE: u64 = 14;
 
 /// code(instruções, tamanho): copia-as para um sítio onde se podem executar, e onde

@@ -1,7 +1,7 @@
 //! O navegador sem a janela: ler HTML, arrumar a página e mandar formulários.
 
 use crate::html::{decode, Document};
-use crate::page::{arrange, encode_form, first_values, Item, Kind, Sizes};
+use crate::page::{arrange, encode_form, Item, Kind, Sizes, Values};
 
 fn items(source: &str, width: i32) -> Vec<Item> {
     arrange(&Document::parse(source), &Sizes::new(), width, 16).items
@@ -92,7 +92,7 @@ fn forms_are_sent_as_the_page_wants() {
         <select name=s><option value=x>X<option selected>Y e Z</select><textarea name=t>um
 dois</textarea><input name=off disabled><input type=submit name=ok value=Vai><button name=outro value=2>Não</button></form><input name=fora>";
     let document = Document::parse(source);
-    let values = first_values(&document);
+    let values = Values::new();
     let form = document.find("form").unwrap();
     let common = "q=ol%C3%A1+mundo&h=a%26b&c=on&r=2&s=Y+e+Z&t=um%0Adois";
     assert_eq!(encode_form(&document, &values, form, None), common);
@@ -116,7 +116,7 @@ fn any_garbage_is_a_page() {
         let width = [1, 40, 300, 1200][round % 4];
         let layout = arrange(&document, &Sizes::new(), width, 16);
         assert!(layout.items.iter().all(|item| item.h >= 0 && item.y >= 0 && item.y <= layout.height), "{source}");
-        first_values(&document);
+        encode_form(&document, &Values::new(), 0, None);
         assert_eq!(document.inside(0).len(), document.nodes.len());
     }
     let deep = "<div><table><tr><td>".repeat(50_000);

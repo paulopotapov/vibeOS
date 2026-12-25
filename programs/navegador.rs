@@ -7,22 +7,35 @@ extern crate alloc;
 
 #[macro_use]
 mod system;
+#[path = "navegador/dom.rs"]
+mod dom;
 #[path = "navegador/html.rs"]
 mod html;
 #[path = "../src/http.rs"]
 #[allow(dead_code)]
 mod http;
+#[path = "navegador/js/mod.rs"]
+#[allow(dead_code)]
+mod js;
 #[path = "../src/keys.rs"]
 #[allow(dead_code)]
 mod keys;
 #[path = "../src/line.rs"]
 #[allow(dead_code)]
 mod line;
+#[path = "../src/maths.rs"]
+#[allow(dead_code)]
+mod maths;
 #[path = "navegador/page.rs"]
 mod page;
 #[path = "../src/picture/mod.rs"]
 mod picture;
+#[path = "navegador/scripts.rs"]
+mod scripts;
+#[path = "navegador/selector.rs"]
+mod selector;
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
@@ -36,12 +49,15 @@ use keys::Key;
 use line::Line;
 use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
 use picture::Picture;
+use scripts::{Script, Trip};
 use system::{abi, Connection, Window};
 
 const TITLE: &str = "Navegador";
 const BAR: i32 = 46;
 const SCROLL: i32 = 12;
 const STEP: i32 = 60;
+/// Os milésimos entre dois desenhos da janela.
+const FRAME: u64 = 30;
 /// Quantas páginas para trás ficam guardadas.
 const MAX_BACK: usize = 20;
 /// Limites das imagens: quantas por página, e quantos pontos cada uma.
@@ -78,8 +94,8 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Backspace</code><td>voltar atrás
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
-<tr><td><code>Escape</code><td>desistir de uma página que não chega</table>
-<p><small>Não corre JavaScript, por isso há sites que não funcionam aqui.</small></p>";
+<tr><td><code>Escape</code><td>desistir de uma página que não chega, ou parar os programas dela</table>
+<p><small>Os programas das páginas (JavaScript) correm, mas as cores e a arrumação que elas pedem ainda não.</small></p>";
 
 #[derive(Clone, PartialEq)]
 enum Place {
@@ -115,6 +131,12 @@ impl Place {
 
 struct Page {
     place: Place,
+    /// Os endereços por onde os programas dela andaram sem sair daqui, e em qual se vai.
+    trail: Vec<String>,
+    step: usize,
+    script: Option<Box<Script>>,
+    /// Tinha programas, e eles já não existem: para voltar a ela é preciso pedi-la outra vez.
+    is_spent: bool,
     document: Document,
     values: Values,
     layout: Layout,
@@ -122,10 +144,44 @@ struct Page {
     title: String,
     /// As imagens que faltam: de onde vêm e em que nós aparecem.
     waiting: VecDeque<(Place, Vec<usize>)>,
+    /// Que imagem é a de cada nó, das que já se pediram.
+    wanted: BTreeMap<usize, Place>,
     sizes: Sizes,
     /// Já no tamanho em que se mostram; a chave é o nó.
     pictures: BTreeMap<usize, Rc<Shown>>,
     dots: usize,
+}
+
+impl Page {
+    fn new(place: Place, document: Document) -> Self {
+        Page {
+            trail: Vec::from([place.show()]),
+            step: 0,
+            script: None,
+            is_spent: false,
+            title: document.title().unwrap_or_else(|| place.show()),
+            place,
+            document,
+            values: Values::new(),
+            layout: Layout::default(),
+            scroll: 0,
+            waiting: VecDeque::new(),
+            wanted: BTreeMap::new(),
+            sizes: Sizes::new(),
+            pictures: BTreeMap::new(),
+            dots: 0,
+        }
+    }
+
+    /// Como fica guardada enquanto se anda por outras. Os programas não esperam por ninguém.
+    fn retired(mut self) -> Self {
+        if self.script.take().is_none() {
+            return self;
+        }
+        let mut page = Page::new(self.place, Document::parse(""));
+        (page.trail, page.step, page.scroll, page.title, page.is_spent) = (self.trail, self.step, self.scroll, self.title, true);
+        page
+    }
 }
 
 /// Uma imagem pronta a mostrar.
@@ -213,6 +269,12 @@ struct Browser {
     menu: Vec<&'static str>,
     pointed: Option<usize>,
     closed: bool,
+    /// O que se vê já não é o que está na janela.
+    is_old: bool,
+    /// O que cada site guarda, para sempre e só enquanto a janela está aberta.
+    stored: BTreeMap<String, [BTreeMap<String, String>; 2]>,
+    /// Para onde um programa da página quer ir.
+    trip: Option<Trip>,
 }
 
 /// O que fazer a seguir a um clique ou a uma tecla.
@@ -225,7 +287,7 @@ enum Next {
 /// Uma ligação que, entre bocados, vê se a pessoa já desistiu. A de uma imagem para
 /// logo que haja outra coisa para fazer.
 struct Watched<'a, 'b> {
-    is_picture: bool,
+    is_shy: bool,
     connection: Connection,
     window: &'a RefCell<&'b mut Window>,
     received: usize,
@@ -242,7 +304,7 @@ const CLOSED: i64 = -100;
 
 impl Watched<'_, '_> {
     fn look(&mut self) -> Result<(), i64> {
-        if self.is_picture {
+        if self.is_shy {
             return Ok(());
         }
         let mut window = self.window.borrow_mut();
@@ -426,7 +488,7 @@ impl Painter<'_> {
         let (window, size) = (self.window, self.size);
         let Some(index) = item.node else { return };
         let document = &self.page.document;
-        let value = self.page.values.get(&index).cloned().unwrap_or_default();
+        let value = page::value(document, &self.page.values, index);
         let kind = page::field(document, index).unwrap_or(Field::Button);
         let focused = self.focus == Focus::Field(index);
         let border = if focused { ACCENT } else { 0xa9afc2 };
@@ -517,18 +579,7 @@ impl Browser {
     fn new(window: Window) -> Self {
         let mut browser = Self {
             window,
-            page: Page {
-                place: Place::Home,
-                document: Document::parse(""),
-                values: Values::new(),
-                layout: Layout::default(),
-                scroll: 0,
-                title: String::new(),
-                waiting: VecDeque::new(),
-                sizes: Sizes::new(),
-                pictures: BTreeMap::new(),
-                dots: 0,
-            },
+            page: Page::new(Place::Home, Document::parse("")),
             back: Vec::new(),
             forward: Vec::new(),
             search: Search::default(),
@@ -544,25 +595,45 @@ impl Browser {
             menu: Vec::new(),
             pointed: None,
             closed: false,
+            is_old: true,
+            stored: BTreeMap::new(),
+            trip: None,
         };
         browser.page = browser.build(Place::Home, HOME);
         browser
     }
 
     fn build(&self, place: Place, source: &str) -> Page {
-        let document = Document::parse(source);
-        let values = page::first_values(&document);
-        let sizes = Sizes::new();
-        let layout = page::arrange(&document, &sizes, self.window.width - SCROLL, self.size);
-        let title = document.title().unwrap_or_else(|| place.show());
-        let waiting = pictures_of(&document, &place);
-        Page { place, document, values, layout, scroll: 0, title, waiting, sizes, pictures: BTreeMap::new(), dots: 0 }
+        let mut page = Page::new(place, Document::parse(source));
+        page.layout = page::arrange(&page.document, &page.sizes, self.window.width - SCROLL, self.size);
+        page
+    }
+
+    /// As imagens novas, e as que passaram a ser outras.
+    fn seek_pictures(&mut self) {
+        let page = &mut self.page;
+        for (place, mut nodes) in pictures_of(&page.document, &page.place) {
+            nodes.retain(|node| page.wanted.get(node) != Some(&place));
+            for node in &nodes {
+                page.sizes.remove(node);
+                page.pictures.remove(node);
+                page.wanted.insert(*node, place.clone());
+            }
+            if !nodes.is_empty() {
+                page.waiting.push_back((place, nodes));
+            }
+        }
     }
 
     /// Vai buscar a próxima imagem que falta. Se entretanto houver algo para fazer, fica
     /// para depois.
     fn load_picture(&mut self) {
-        let Some((place, nodes)) = self.page.waiting.pop_front() else { return };
+        let Some((place, mut nodes)) = self.page.waiting.pop_front() else { return };
+        // Entretanto podem ter passado a ser outras.
+        nodes.retain(|node| self.page.wanted.get(node) == Some(&place));
+        if nodes.is_empty() {
+            return;
+        }
         let data = match &place {
             Place::File(path) => system::read_file(path).map_err(http::Error::Network),
             Place::Web(url) => self.ask(url.clone(), None, true).map(|(_, response)| response.body),
@@ -585,9 +656,11 @@ impl Browser {
         if !ready {
             self.arrange_around(self.page.scroll);
         }
+        let is_good = picture.is_some();
         if let Some(picture) = picture {
             self.keep(&picture, nodes, room);
         }
+        self.tell_picture(nodes, is_good);
     }
 
     /// Guarda a imagem no tamanho em que cada nó a mostra.
@@ -638,9 +711,10 @@ impl Browser {
         let pictures = &self.page.pictures;
         let changed = |item: &Item| matches!(item.kind, Kind::Picture(node) if pictures.get(&node).is_some_and(|shown| shown.width != item.w));
         if self.page.layout.items.iter().any(changed) {
-            self.page.waiting = pictures_of(&self.page.document, &self.page.place);
-            self.page.pictures.clear();
+            self.page.wanted.clear();
+            self.page.waiting.clear();
             self.page.dots = 0;
+            self.seek_pictures();
         }
         // Continua-se mais ou menos no mesmo sítio da página.
         self.page.scroll = (i64::from(self.page.scroll) * i64::from(self.page.layout.height) / i64::from(old)) as i32;
@@ -716,8 +790,8 @@ impl Browser {
         window.fill(0, 0, window.width, BAR, PANEL);
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
-                0 => !self.back.is_empty(),
-                1 => !self.forward.is_empty(),
+                0 => !self.back.is_empty() || self.page.step > 0,
+                1 => !self.forward.is_empty() || self.page.step + 1 < self.page.trail.len(),
                 _ => true,
             };
             window.rounded(button_x(index), 8, 30, 30, BUTTON);
@@ -729,7 +803,7 @@ impl Browser {
         if self.focus == Focus::Address {
             draw_line(window, (FIELD_X + 12, 15), room, 16, LIGHT, self.line.text(), Some(self.line.after_cursor()));
         } else {
-            let text = self.page.place.show();
+            let text = &self.page.trail[self.page.step];
             let color = match &self.page.place {
                 Place::Web(url) if url.secure => GOOD,
                 Place::Web(_) => WARNING,
@@ -756,8 +830,8 @@ impl Browser {
     fn focus_on(&mut self, focus: Focus) {
         self.focus = focus;
         self.line = Line::with_text(&match focus {
-            Focus::Address => self.page.place.show(),
-            Focus::Field(node) => self.page.values.get(&node).map_or(String::new(), |value| value.text.clone()),
+            Focus::Address => self.page.trail[self.page.step].clone(),
+            Focus::Field(node) => page::value(&self.page.document, &self.page.values, node).text,
             Focus::Page => String::new(),
             Focus::Find => self.search.wanted.clone(),
         });
@@ -765,6 +839,53 @@ impl Browser {
 
     /// Vai buscar e mostra uma página nova, a partir do sítio com este nome.
     fn open(&mut self, place: Place, form: Option<String>, fragment: &str) {
+        self.go(Trip { place, form, fragment: fragment.to_string(), is_new: true });
+    }
+
+    fn go(&mut self, trip: Trip) {
+        let Some((page, picture)) = self.fetch(trip.place, trip.form) else { return };
+        let old = core::mem::replace(&mut self.page, page);
+        // Pedir a mesma página outra vez não conta como andar para a frente.
+        if old.place == self.page.place {
+            self.page.scroll = old.scroll;
+        } else if trip.is_new {
+            self.back.push(old.retired());
+            if self.back.len() > MAX_BACK {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        if !trip.fragment.is_empty() {
+            let address = &mut self.page.trail[0];
+            address.push('#');
+            address.push_str(&trip.fragment);
+        }
+        self.settle(picture, &trip.fragment);
+    }
+
+    /// Põe a funcionar a página que acabou de chegar.
+    fn settle(&mut self, picture: Option<Vec<u8>>, fragment: &str) {
+        self.window.set_title(&title_of(&self.page));
+        match picture {
+            Some(data) => {
+                let document = &self.page.document;
+                let nodes: Vec<usize> = document.inside(0).into_iter().filter(|node| document.nodes[*node].name == "img").collect();
+                self.place_picture(Some(&data), &nodes);
+            }
+            None => {
+                self.seek_pictures();
+                self.start_scripts();
+            }
+        }
+        if !fragment.is_empty() {
+            self.jump(fragment);
+        }
+        self.scroll_by(0);
+        self.is_old = true;
+    }
+
+    /// Vai buscar uma página. Uma imagem aberta sozinha já vem com ela. Nada, se desistirem.
+    fn fetch(&mut self, place: Place, form: Option<String>) -> Option<(Page, Option<Vec<u8>>)> {
         self.focus = Focus::Page;
         self.search = Search::default();
         self.selection = None;
@@ -773,7 +894,6 @@ impl Browser {
             _ => String::new(),
         };
         self.draw();
-        // Uma imagem aberta sozinha já veio com o pedido.
         let mut picture = None;
         let page = match place {
             Place::Home => self.build(Place::Home, HOME),
@@ -801,49 +921,39 @@ impl Browser {
                 }
                 Err(http::Error::Network(CLOSED)) => {
                     self.closed = true;
-                    return;
+                    return None;
                 }
                 Err(http::Error::Network(GAVE_UP)) => {
                     self.status = explain(http::Error::Network(GAVE_UP)).to_string();
-                    return;
+                    return None;
                 }
                 Err(error) => self.build(Place::Web(url), &message("Não deu", explain(error))),
             },
         };
         self.status.clear();
-        let old = core::mem::replace(&mut self.page, page);
-        // Pedir a mesma página outra vez não conta como andar para a frente.
-        if old.place == self.page.place {
-            self.page.scroll = old.scroll;
-        } else {
-            self.back.push(old);
-            if self.back.len() > MAX_BACK {
-                self.back.remove(0);
-            }
-            self.forward.clear();
-        }
-        self.window.set_title(&title_of(&self.page));
-        if let Some(data) = picture {
-            self.page.waiting.clear();
-            let nodes: Vec<usize> = (0..self.page.document.nodes.len()).filter(|node| self.page.document.nodes[*node].name == "img").collect();
-            self.place_picture(Some(&data), &nodes);
-        }
-        if !fragment.is_empty() {
-            self.jump(fragment);
-        }
-        self.scroll_by(0);
+        Some((page, picture))
     }
 
     fn ask(&mut self, url: Url, form: Option<&str>, is_picture: bool) -> Result<(Url, Response), http::Error<i64>> {
+        let kind = (String::from("Content-Type"), String::from("application/x-www-form-urlencoded"));
+        let request = match form {
+            Some(form) => http::Request { method: "POST", headers: Vec::from([kind]), body: form.as_bytes(), ..Default::default() },
+            None => http::Request::default(),
+        };
+        self.request(url, request, is_picture)
+    }
+
+    /// Faz um pedido. Se for `is_shy`, desiste logo que haja outra coisa para fazer.
+    fn request(&mut self, url: Url, request: http::Request<'_>, is_shy: bool) -> Result<(Url, Response), http::Error<i64>> {
         let window = RefCell::new(&mut self.window);
-        let impatience = if is_picture { 2 } else { 1 };
+        let impatience = if is_shy { 2 } else { 1 };
         self.session.now = system::time();
-        http::send(url, form, &mut self.session, |url, old| {
+        request.send(url, &mut self.session, |url, old| {
             let connection = match old {
                 Some(old) => old.with_impatience(impatience),
                 None => Connection::open_impatiently(&url.host, url.port, url.secure, impatience)?,
             };
-            let mut watched = Watched { is_picture, connection, window: &window, received: 0, shown: system::time() };
+            let mut watched = Watched { is_shy, connection, window: &window, received: 0, shown: system::time() };
             watched.look()?;
             Ok(watched)
         })
@@ -861,9 +971,13 @@ impl Browser {
 
     /// Anda na lista das páginas já vistas.
     fn travel(&mut self, backwards: bool) {
+        if self.step_inside(backwards) {
+            return;
+        }
         let (from, to) = if backwards { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
         let Some(page) = from.pop() else { return };
-        to.push(core::mem::replace(&mut self.page, page));
+        let is_spent = page.is_spent;
+        to.push(core::mem::replace(&mut self.page, page).retired());
         self.focus = Focus::Page;
         self.search = Search::default();
         self.selection = None;
@@ -872,6 +986,12 @@ impl Browser {
         // A janela pode ter mudado de tamanho entretanto.
         if self.page.layout.width != self.window.width - SCROLL {
             self.arrange();
+        }
+        if is_spent {
+            let (address, scroll) = (self.page.trail[self.page.step].clone(), self.page.scroll);
+            let Some((page, picture)) = self.fetch(self.page.place.clone(), None) else { return };
+            self.page = Page { trail: Vec::from([address]), scroll, ..page };
+            self.settle(picture, "");
         }
     }
 
@@ -910,12 +1030,18 @@ impl Browser {
         Next::Draw
     }
 
-    fn submit(&mut self, field: usize, pressed: Option<usize>) -> Next {
+    /// Manda o formulário onde está este campo, como se se carregasse num botão dele.
+    fn submit_from(&mut self, field: usize, pressed: Option<usize>) -> Next {
         let document = &self.page.document;
-        let Some(form) = document.nodes[field].form else { return Next::Nothing };
-        // Com Enter, conta como se se tivesse carregado no primeiro botão.
-        let first = |node: &usize| document.nodes[*node].form == Some(form) && page::field(document, *node) == Some(Field::Submit);
-        let pressed = pressed.or_else(|| (0..document.nodes.len()).find(first));
+        let Some(form) = document.form(field) else { return Next::Nothing };
+        // Com Enter, conta como se se tivesse carregado no primeiro.
+        let first = |node: &usize| page::field(document, *node) == Some(Field::Submit) && document.form(*node) == Some(form);
+        let pressed = pressed.or_else(|| document.inside(0).into_iter().find(first));
+        self.submit(form, pressed)
+    }
+
+    fn submit(&mut self, form: usize, pressed: Option<usize>) -> Next {
+        let document = &self.page.document;
         let data = page::encode_form(document, &self.page.values, form, pressed);
         let action = document.nodes[form].attribute("action").unwrap_or("");
         let is_post = document.nodes[form].attribute("method").is_some_and(|method| method.eq_ignore_ascii_case("post"));
@@ -938,37 +1064,31 @@ impl Browser {
         match kind {
             Field::Text | Field::Secret | Field::Area => self.focus_on(Focus::Field(node)),
             Field::Check => {
-                if let Some(value) = self.page.values.get_mut(&node) {
-                    value.on = !value.on;
-                }
+                let value = page::value(document, &self.page.values, node);
+                self.page.values.insert(node, Value { on: !value.on, ..value });
             }
-            Field::Radio => {
-                let of = |node: usize| (document.nodes[node].form, document.nodes[node].attribute("name"));
-                for (other, value) in &mut self.page.values {
-                    if page::field(document, *other) == Some(Field::Radio) && of(*other) == of(node) {
-                        value.on = *other == node;
-                    }
-                }
-            }
-            Field::Choice => {
-                // Cada clique passa à opção seguinte.
-                let options = page::options(document, node);
-                let value = self.page.values.entry(node).or_default();
-                let now = options.iter().position(|(_, other)| *other == value.text).unwrap_or(0);
-                if let Some((_, next)) = options.get((now + 1) % options.len().max(1)) {
-                    value.text = next.clone();
-                }
-            }
-            Field::Submit => return self.submit(node, Some(node)),
-            Field::Button => self.status = String::from("Este botão precisa de JavaScript."),
+            Field::Radio => page::choose(document, &mut self.page.values, node),
+            Field::Choice => self.choose_next(node),
+            Field::Submit => return self.submit_from(node, Some(node)),
+            Field::Button => self.status = String::from("Este botão não faz nada: a página não diz o quê."),
             Field::Hidden => {}
         }
         Next::Draw
     }
 
+    /// Cada clique numa escolha passa à opção seguinte.
+    fn choose_next(&mut self, node: usize) {
+        let options = page::options(&self.page.document, node);
+        let now = page::value(&self.page.document, &self.page.values, node).text;
+        let place = options.iter().position(|(_, value)| *value == now).unwrap_or(0);
+        if let Some((_, next)) = options.get((place + 1) % options.len().max(1)) {
+            self.put(node, next.clone(), None);
+        }
+    }
+
     /// O próximo campo onde se pode escrever.
     fn next_field(&mut self) {
-        let writable = |node: &usize| matches!(page::field(&self.page.document, *node), Some(Field::Text | Field::Secret | Field::Area));
+        let writable = |node: &usize| page::is_writable(&self.page.document, *node);
         let fields: Vec<(usize, i32)> = self.page.layout.items.iter().filter_map(|item| Some((item.node?, item.y))).filter(|(node, _)| writable(node)).collect();
         let now = match self.focus {
             Focus::Field(node) => fields.iter().position(|(other, _)| *other == node).map_or(0, |at| at + 1),
@@ -1007,8 +1127,11 @@ impl Browser {
                 return self.drag(y);
             }
         }
-        self.focus = Focus::Page;
         self.selection = None;
+        if self.page.script.is_some() {
+            return self.press_page(x, y);
+        }
+        self.focus = Focus::Page;
         match self.pointed_at(x, y) {
             Some((node, true)) => self.press_field(node),
             Some((node, false)) => self.follow(node),
@@ -1135,6 +1258,10 @@ impl Browser {
 
     fn key(&mut self, key: Key) -> Next {
         let view = self.window.height - BAR;
+        // Estas são do navegador, e as outras são primeiro dos programas da página.
+        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v')) && !self.offer(key) {
+            return Next::Draw;
+        }
         match key {
             Key::Ctrl('l') => self.focus_on(Focus::Address),
             Key::Ctrl('r') => return self.reload(),
@@ -1147,6 +1274,9 @@ impl Browser {
                 self.search = Search::default();
                 self.focus = Focus::Page;
                 self.status.clear();
+                if self.stop_waiting() {
+                    self.status = String::from("Parei. A página pode ficar por acabar.");
+                }
             }
             Key::Ctrl('c') if self.focus == Focus::Page => self.copy(self.selected()),
             Key::Ctrl('v') if self.focus != Focus::Page => {
@@ -1164,7 +1294,7 @@ impl Browser {
             }
             Key::Enter if !self.is_area() => {
                 let Focus::Field(node) = self.focus else { return Next::Nothing };
-                return self.submit(node, None);
+                return if self.confirm(node) { Next::Draw } else { self.submit_from(node, None) };
             }
             key if self.focus != Focus::Page => self.write(key),
             Key::Backspace => self.travel(true),
@@ -1196,14 +1326,18 @@ impl Browser {
         if self.is_area() {
             // Numa caixa de texto só se escreve no fim.
             let Focus::Field(node) = self.focus else { return };
-            let text = &mut self.page.values.entry(node).or_default().text;
-            match key {
-                Key::Char(letter) => text.push(letter),
-                Key::Enter => text.push('\n'),
-                Key::Backspace => drop(text.pop()),
-                _ => {}
+            let mut text = page::value(&self.page.document, &self.page.values, node).text;
+            let letter = match key {
+                Key::Char(letter) => Some(letter),
+                Key::Enter => Some('\n'),
+                Key::Backspace => None,
+                _ => return,
+            };
+            match letter {
+                Some(letter) => text.push(letter),
+                None => drop(text.pop()),
             }
-            return;
+            return self.put(node, text, letter);
         }
         if matches!(key, Key::Ctrl('c')) {
             return;
@@ -1213,23 +1347,38 @@ impl Browser {
             self.look_for(self.line.text().to_string());
         }
         if let Focus::Field(node) = self.focus {
-            let on = self.page.values.get(&node).is_some_and(|value| value.on);
-            self.page.values.insert(node, Value { text: self.line.text().to_string(), on });
+            let text = self.line.text().to_string();
+            if text != page::value(&self.page.document, &self.page.values, node).text {
+                self.put(node, text, if let Key::Char(letter) = key { Some(letter) } else { None });
+            }
         }
     }
 
     fn run(&mut self) {
-        let mut old = true;
+        // Quando se desenhou, para uma página que não para de mudar não gastar o tempo todo.
+        let mut drawn = 0;
         while !self.closed {
+            if let Some(trip) = self.trip.take() {
+                self.go(trip);
+                continue;
+            }
+            self.tell();
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
             let is_loading = !self.page.waiting.is_empty();
-            let Some((kind, a, b)) = self.window.wait(if old || is_loading { 0 } else { 60_000 }) else {
-                if core::mem::take(&mut old) {
+            let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading { 0 } else { self.spare_time() })) else {
+                let is_time = system::time() >= drawn + FRAME;
+                if !(self.is_old && is_time) && self.work() {
+                    continue;
+                }
+                if self.is_old {
+                    self.is_old = false;
                     self.draw();
+                    drawn = system::time();
                 } else if is_loading {
                     self.load_picture();
-                    old = true;
+                    self.is_old = true;
                 }
                 continue;
             };
@@ -1261,11 +1410,8 @@ impl Browser {
             };
             match next {
                 Next::Nothing => {}
-                Next::Draw => old = true,
-                Next::Go(place, form) => {
-                    self.open(place, form, "");
-                    old = true;
-                }
+                Next::Draw => self.is_old = true,
+                Next::Go(place, form) => self.open(place, form, ""),
             }
         }
     }
@@ -1274,7 +1420,8 @@ impl Browser {
 /// As imagens de uma página, cada uma com os nós onde aparece.
 fn pictures_of(document: &Document, place: &Place) -> VecDeque<(Place, Vec<usize>)> {
     let mut found: VecDeque<(Place, Vec<usize>)> = VecDeque::new();
-    for (index, node) in document.nodes.iter().enumerate().filter(|(_, node)| node.name == "img") {
+    let all = document.inside(0).into_iter().map(|index| (index, &document.nodes[index]));
+    for (index, node) in all.filter(|(_, node)| node.name == "img") {
         // Muitos sites só põem a imagem verdadeira quando se chega perto dela.
         let real = node.attribute("src").filter(|link| !link.starts_with("data:"));
         let Some(link) = real.or(node.attribute("data-src")).or(node.attribute("data-original")) else { continue };

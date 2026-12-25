@@ -118,3 +118,8 @@ with (wo) { print(a, f(), typeof a, typeof nada, outside); a = 11; outside = 8; 
 print(wo.a, wo.inner.a, outside, made); print(new Function("o", "with (o) { return x + y; }")({ x: 1, y: 2 }));
 with (new Proxy({}, { has: (_, k) => k === "magia", get: (_, k) => k === Symbol.unscopables ? undefined : "p:" + String(k) })) print(magia, outside);
 try { eval("'use strict'; with ({}) {}"); } catch (e) { print(e.name); }
+
+// Fazer funções a partir de texto, de todas as espécies.
+var AF = Object.getPrototypeOf(async function(){}).constructor; var f = new AF('a','return await a+1'); f(2).then(print);
+print(AF.name, f instanceof Function, typeof AsyncFunction, Object.prototype.toString.call(f), Object.prototype.toString.call(function*(){}));
+var GF = (function*(){}).constructor; print([...new GF('yield 1; yield 2')()]); print(Object.getPrototypeOf(async()=>1)===AF.prototype);

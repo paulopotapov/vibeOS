@@ -1,5 +1,6 @@
 //! `Map`, `Set` e os primos deles, e os iteradores.
 
+use alloc::format;
 use super::*;
 
 /// A tabela do `this`, se for desta espécie.

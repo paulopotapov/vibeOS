@@ -1,5 +1,6 @@
 //! `Date`: milésimos de segundo desde 1970.
 
+use alloc::format;
 use super::*;
 use crate::js::convert::{truncate, Hint};
 use crate::maths::floor;

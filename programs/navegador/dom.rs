@@ -1,0 +1,696 @@
+//! O que os programas de uma página podem fazer com ela. Aqui estão só as peças pequenas,
+//! dadas aos ficheiros de `dom/` num objeto; são eles que fazem delas o `document` que toda a gente conhece.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::html::{Document, COMMENT, FRAGMENT};
+use super::http::{Cookies, Url};
+use super::js::library;
+use super::js::machine::{Call, Machine};
+use super::js::value::*;
+use super::page::{self, Field, Layout, Sizes, Values};
+use super::selector::Selector;
+
+const DOM: &str = concat!(
+    include_str!("dom/events.js"),
+    include_str!("dom/nodes.js"),
+    include_str!("dom/elements.js"),
+    include_str!("dom/document.js"),
+    include_str!("dom/network.js"),
+    include_str!("dom/window.js"),
+);
+/// A espécie dos objetos que são nós da página.
+const NODE: u8 = 1;
+/// Quanto pode guardar um site em cada um dos dois sítios que tem para isso.
+const MAX_STORED: usize = 1 << 20;
+
+/// Coisas que um programa pede e só o navegador pode fazer, quando o programa parar.
+#[derive(Debug, PartialEq)]
+pub enum Wish {
+    /// Pedir dados a um site. A resposta vai com o mesmo número.
+    Ask { id: f64, method: String, address: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, is_simple: bool },
+    Open { address: String, is_new: bool },
+    Submit { form: usize, pressed: Option<usize> },
+    /// Correr um `<script>` que acabou de entrar na página.
+    Run(usize),
+    /// Ir buscar uma imagem que ainda não está na página.
+    Picture(usize),
+    /// Mudar só o que está escrito na barra.
+    Push { address: String, is_new: bool },
+    Travel(i32),
+    /// Arranjar um módulo para um `import()` escrito em `from`, e cumprir a promessa.
+    Import { name: String, from: String, promise: Ref },
+    Say(String),
+}
+
+/// A página, enquanto os programas mexem nela.
+#[derive(Default)]
+pub struct World {
+    pub document: Document,
+    pub values: Values,
+    pub sizes: Sizes,
+    pub layout: Layout,
+    /// A arrumação já não é a da página que está em `document`.
+    pub is_old: bool,
+    /// Algo mudou desde que o navegador olhou.
+    pub is_changed: bool,
+    /// Quantas vezes mudou, para quem guarda listas saber se ainda valem.
+    turn: u32,
+    pub focus: Option<usize>,
+    /// O tamanho da folha e das letras, e o que se vê dela.
+    pub width: i32,
+    pub height: i32,
+    pub size: i32,
+    pub scroll: i32,
+    pub address: String,
+    pub url: Option<Url>,
+    pub cookies: Cookies,
+    /// O que o site guarda para depois, e o que guarda só enquanto a janela está aberta.
+    pub stored: [BTreeMap<String, String>; 2],
+    pub wishes: Vec<Wish>,
+    pub random: Option<fn() -> u64>,
+    /// Os objetos que já se deram para cada nó, e de quem herdam os de cada etiqueta.
+    wrappers: Vec<Option<Ref>>,
+    parents: BTreeMap<String, Ref>,
+}
+
+impl World {
+    pub fn new(document: Document) -> Self {
+        Self { document, is_old: true, ..Self::default() }
+    }
+
+    /// Arruma a página outra vez, se for preciso.
+    pub fn settle(&mut self) {
+        if core::mem::take(&mut self.is_old) {
+            self.layout = page::arrange(&self.document, &self.sizes, self.width, self.size);
+        }
+    }
+
+    fn touch(&mut self) {
+        (self.is_old, self.is_changed) = (true, true);
+        self.turn = self.turn.wrapping_add(1);
+    }
+
+    /// Onde está um nó na folha: o retângulo que tem lá dentro tudo o que é dele.
+    fn place(&mut self, node: usize) -> Option<(i32, i32, i32, i32)> {
+        self.settle();
+        let all: alloc::collections::BTreeSet<usize> = self.document.inside(node).into_iter().collect();
+        let mine = self.layout.items.iter().filter(|item| all.contains(&item.source) && (item.w, item.h) != (0, 0));
+        let mine: Vec<&page::Item> = mine.collect();
+        // Um sítio com nome não ocupa lugar nenhum, mas está em algum lado.
+        let mark = self.layout.items.iter().find(|item| item.kind == page::Kind::Anchor && item.node == Some(node)).filter(|_| mine.is_empty());
+        let edges = mine.into_iter().chain(mark).map(|item| (item.x, item.y, item.x + item.w, item.y + item.h));
+        let whole = edges.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+        Some((whole.0, whole.1, whole.2 - whole.0, whole.3 - whole.1))
+    }
+
+    fn at(&mut self, x: i32, y: i32) -> Option<usize> {
+        self.settle();
+        page::at(&self.layout, x, y)
+    }
+}
+
+/// A página de um destes objetos.
+pub fn world(machine: &mut Machine) -> &mut World {
+    // Só quem não tem página nenhuma é que não a tem aqui.
+    let host = machine.host.get_or_insert_with(|| Box::new(World::new(Document::parse(""))));
+    if !host.is::<World>() {
+        *host = Box::new(World::new(Document::parse("")));
+    }
+    host.downcast_mut::<World>().unwrap_or_else(|| unreachable!())
+}
+
+/// O objeto de um nó: sempre o mesmo, que as páginas guardam coisas neles.
+pub fn wrap(machine: &mut Machine, node: usize) -> Value {
+    let page = world(machine);
+    if let Some(Some(known)) = page.wrappers.get(node) {
+        return (*known).into();
+    }
+    let element = &mut page.document.nodes[node];
+    element.is_known = true;
+    let name = &element.name[..];
+    let is_element = !name.is_empty() && !name.starts_with('#');
+    let name = match name {
+        "" if node == 0 => "#document",
+        "" => "#text",
+        name => name,
+    };
+    let parent = page.parents.get(name).or_else(|| page.parents.get(if is_element { "*" } else { "#" })).copied();
+    let parent = parent.unwrap_or(machine.known[0]);
+    let object = machine.add(Class::Host { kind: NODE, id: node }, parent);
+    let page = world(machine);
+    if page.wrappers.len() <= node {
+        page.wrappers.resize(node + 1, None);
+    }
+    page.wrappers[node] = Some(object);
+    // Enquanto houver página, há objetos.
+    machine.roots.push(object.into());
+    object.into()
+}
+
+fn maybe(machine: &mut Machine, node: Option<usize>) -> Value {
+    node.map_or(Value::Null, |node| wrap(machine, node))
+}
+
+fn list_of(machine: &mut Machine, nodes: Vec<usize>) -> Value {
+    let nodes = nodes.into_iter().map(|node| wrap(machine, node)).collect();
+    machine.list(nodes).into()
+}
+
+pub fn node_of(machine: &Machine, value: &Value) -> Option<usize> {
+    match machine.heap[value.object()?].class {
+        Class::Host { kind: NODE, id } => Some(id),
+        _ => None,
+    }
+}
+
+fn maybe_node(machine: &Machine, call: &Call, at: usize) -> Option<usize> {
+    node_of(machine, &machine.argument(call, at))
+}
+
+fn node(machine: &mut Machine, call: &Call, at: usize) -> Answer<usize> {
+    maybe_node(machine, call, at).ok_or_else(|| machine.type_error(if at == 0 { "Illegal invocation" } else { "parameter is not of type 'Node'" }))
+}
+
+fn text(machine: &mut Machine, call: &Call, at: usize) -> Answer<String> {
+    Ok(machine.text_argument(call, at)?.show())
+}
+
+fn show(text: &str) -> Value {
+    text.into()
+}
+
+fn selector(machine: &mut Machine, call: &Call, at: usize) -> Answer<Selector> {
+    let text = text(machine, call, at)?;
+    Selector::parse(&text).ok_or_else(|| machine.error(super::js::machine::Proto::SyntaxError, format!("'{text}' is not a valid selector")))
+}
+
+/// O irmão que está `step` sítios à frente.
+fn beside(page: &World, node: usize, step: isize) -> Option<usize> {
+    let siblings = &page.document.nodes[page.document.nodes[node].parent?].children;
+    let place = siblings.iter().position(|child| *child == node)?;
+    siblings.get(place.checked_add_signed(step)?).copied()
+}
+
+const NODES: library::Methods<'static> = &[
+    ("parents", 2, |machine, call| {
+        let (name, parent) = (text(machine, call, 0)?, machine.argument(call, 1));
+        if let Value::Object(parent) = parent {
+            machine.roots.push(parent.into());
+            world(machine).parents.insert(name, parent);
+        }
+        Ok(Value::Undefined)
+    }),
+    ("isNode", 1, |machine, call| Ok(maybe_node(machine, call, 0).is_some().into())),
+    ("kind", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let kind = match &world(machine).document.nodes[node].name[..] {
+            "" if node == 0 => 9,
+            "" => 3,
+            COMMENT => 8,
+            FRAGMENT => 11,
+            "#document" => 9,
+            _ => 1,
+        };
+        Ok(f64::from(kind).into())
+    }),
+    ("name", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        Ok(show(&world(machine).document.nodes[node].name.clone()))
+    }),
+    ("text", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        Ok(show(&world(machine).document.nodes[node].text.clone()))
+    }),
+    ("setText", 2, |machine, call| {
+        let (node, text) = (node(machine, call, 0)?, text(machine, call, 1)?);
+        let page = world(machine);
+        page.document.nodes[node].text = text;
+        page.touch();
+        Ok(Value::Undefined)
+    }),
+    ("parent", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let parent = world(machine).document.nodes[node].parent;
+        Ok(maybe(machine, parent))
+    }),
+    ("first", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let child = world(machine).document.nodes[node].children.first().copied();
+        Ok(maybe(machine, child))
+    }),
+    ("last", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let child = world(machine).document.nodes[node].children.last().copied();
+        Ok(maybe(machine, child))
+    }),
+    ("next", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let next = beside(world(machine), node, 1);
+        Ok(maybe(machine, next))
+    }),
+    ("previous", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let previous = beside(world(machine), node, -1);
+        Ok(maybe(machine, previous))
+    }),
+    ("children", 2, |machine, call| {
+        let (node, only_elements) = (node(machine, call, 0)?, machine.argument(call, 1).is_true());
+        let document = &world(machine).document;
+        let is_element = |child: &usize| !document.nodes[*child].name.is_empty() && !document.nodes[*child].name.starts_with('#');
+        let children = document.nodes[node].children.iter().copied().filter(|child| !only_elements || is_element(child)).collect();
+        Ok(list_of(machine, children))
+    }),
+    ("insert", 3, |machine, call| {
+        let (parent, child, before) = (node(machine, call, 0)?, node(machine, call, 1)?, maybe_node(machine, call, 2));
+        let page = world(machine);
+        if child == 0 || page.document.is_inside(parent, child) {
+            return Ok(false.into());
+        }
+        // Pôr um nó antes de si próprio é deixá-lo onde está.
+        let before = if before == Some(child) { beside(page, child, 1) } else { before };
+        page.document.insert(parent, child, before);
+        page.touch();
+        Ok(true.into())
+    }),
+    ("remove", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        page.document.detach(node);
+        page.touch();
+        Ok(Value::Undefined)
+    }),
+    ("clear", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        page.document.clear(node);
+        page.touch();
+        Ok(Value::Undefined)
+    }),
+    ("create", 2, |machine, call| {
+        let (name, text) = (text(machine, call, 0)?, text(machine, call, 1)?);
+        let document = &mut world(machine).document;
+        if !document.has_room() {
+            return Err(machine.range_error("Too many nodes in this page"));
+        }
+        let node = document.create(&name, &text);
+        if name == "template" {
+            let content = document.create(FRAGMENT, "");
+            document.contents.insert(node, content);
+        }
+        Ok(wrap(machine, node))
+    }),
+    ("copy", 2, |machine, call| {
+        let (node, is_deep) = (node(machine, call, 0)?, machine.argument(call, 1).is_true());
+        let copy = world(machine).document.copy(node, is_deep);
+        Ok(wrap(machine, copy))
+    }),
+    ("content", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let content = world(machine).document.contents.get(&node).copied();
+        Ok(maybe(machine, content))
+    }),
+    ("inside", 2, |machine, call| {
+        let (Some(node), Some(outer)) = (maybe_node(machine, call, 0), maybe_node(machine, call, 1)) else { return Ok(false.into()) };
+        Ok(world(machine).document.is_inside(node, outer).into())
+    }),
+    ("turn", 0, |machine, _| Ok(f64::from(world(machine).turn).into())),
+    ("order", 2, |machine, call| {
+        // Qual vem primeiro na página: -1, 0 ou 1.
+        let (a, b) = (node(machine, call, 0)?, node(machine, call, 1)?);
+        let path = |document: &Document, node: usize| {
+            let mut path = Vec::new();
+            let mut at = Some(node);
+            while let Some(node) = at {
+                let parent = document.nodes[node].parent;
+                path.push(parent.and_then(|parent| document.nodes[parent].children.iter().position(|child| *child == node)).unwrap_or(0));
+                at = parent;
+            }
+            path.reverse();
+            path
+        };
+        let document = &world(machine).document;
+        Ok(f64::from(path(document, a).cmp(&path(document, b)) as i8).into())
+    }),
+];
+
+const ATTRIBUTES: library::Methods<'static> = &[
+    ("get", 2, |machine, call| {
+        let (node, name) = (node(machine, call, 0)?, machine.text_argument(call, 1)?);
+        let attributes = &world(machine).document.nodes[node].attributes;
+        Ok(attributes.iter().find(|(other, _)| name.is(other)).map_or(Value::Null, |(_, value)| show(value)))
+    }),
+    ("put", 3, |machine, call| {
+        let (node, name, value) = (node(machine, call, 0)?, text(machine, call, 1)?, text(machine, call, 2)?);
+        let page = world(machine);
+        let attributes = &mut page.document.nodes[node].attributes;
+        match attributes.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, old)) if *old == value => return Ok(Value::Undefined),
+            Some((_, old)) => *old = value,
+            None => attributes.push((name, value)),
+        }
+        page.touch();
+        Ok(Value::Undefined)
+    }),
+    ("drop", 2, |machine, call| {
+        let (node, name) = (node(machine, call, 0)?, text(machine, call, 1)?);
+        let page = world(machine);
+        page.document.nodes[node].attributes.retain(|(other, _)| *other != name);
+        page.touch();
+        Ok(Value::Undefined)
+    }),
+    ("names", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let names = world(machine).document.nodes[node].attributes.iter().map(|(name, _)| show(name)).collect();
+        Ok(machine.list(names).into())
+    }),
+    ("select", 3, |machine, call| {
+        let (node, selector, only_first) = (node(machine, call, 0)?, selector(machine, call, 1)?, machine.argument(call, 2).is_true());
+        let page = world(machine);
+        let found = page.document.select(node, &selector, only_first, page.focus);
+        if only_first { Ok(maybe(machine, found.first().copied())) } else { Ok(list_of(machine, found)) }
+    }),
+    ("is", 2, |machine, call| {
+        let (node, selector) = (node(machine, call, 0)?, selector(machine, call, 1)?);
+        let page = world(machine);
+        Ok(selector.is(&page.document, node, node, page.focus).into())
+    }),
+    ("closest", 2, |machine, call| {
+        let (node, selector) = (node(machine, call, 0)?, selector(machine, call, 1)?);
+        let page = world(machine);
+        let mut at = Some(node);
+        while let Some(outer) = at.filter(|outer| !selector.is(&page.document, *outer, node, page.focus)) {
+            at = page.document.nodes[outer].parent;
+        }
+        Ok(maybe(machine, at))
+    }),
+    ("html", 2, |machine, call| {
+        let (node, is_outer) = (node(machine, call, 0)?, machine.argument(call, 1).is_true());
+        Ok(show(&world(machine).document.html(node, is_outer)))
+    }),
+    ("read", 2, |machine, call| {
+        let (node, source) = (node(machine, call, 0)?, text(machine, call, 1)?);
+        let page = world(machine);
+        page.document.read(&source, node);
+        page.touch();
+        Ok(Value::Undefined)
+    }),
+    ("complete", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        world(machine).document.complete(node);
+        Ok(Value::Undefined)
+    }),
+    ("inner", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let document = &world(machine).document;
+        let all = document.inside(node).into_iter().filter(|index| document.nodes[*index].name.is_empty());
+        let text: String = all.map(|index| &document.nodes[index].text[..]).collect();
+        Ok(show(&text))
+    }),
+];
+
+const FIELDS: library::Methods<'static> = &[
+    ("value", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        let value = page::value(&page.document, &page.values, node).text;
+        Ok(show(&value))
+    }),
+    ("setValue", 2, |machine, call| {
+        let (node, text) = (node(machine, call, 0)?, text(machine, call, 1)?);
+        let page = world(machine);
+        let mut value = page::value(&page.document, &page.values, node);
+        if value.text != text {
+            value.text = text;
+            page.values.insert(node, value);
+            page.is_changed = true;
+        }
+        Ok(Value::Undefined)
+    }),
+    ("on", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        Ok(page::value(&page.document, &page.values, node).on.into())
+    }),
+    ("setOn", 2, |machine, call| {
+        let (node, on) = (node(machine, call, 0)?, machine.argument(call, 1).is_true());
+        let page = world(machine);
+        if on && page::field(&page.document, node) == Some(Field::Radio) {
+            page::choose(&page.document, &mut page.values, node);
+        } else {
+            let mut value = page::value(&page.document, &page.values, node);
+            value.on = on;
+            page.values.insert(node, value);
+        }
+        page.is_changed = true;
+        Ok(Value::Undefined)
+    }),
+    ("forget", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        page.values.remove(&node);
+        page.is_changed = true;
+        Ok(Value::Undefined)
+    }),
+    ("options", 1, |machine, call| {
+        // O valor de cada opção de um `<select>`.
+        let node = node(machine, call, 0)?;
+        let options = page::options(&world(machine).document, node).iter().map(|(_, value)| show(value)).collect();
+        Ok(machine.list(options).into())
+    }),
+    ("form", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let form = world(machine).document.form(node);
+        Ok(maybe(machine, form))
+    }),
+    ("focus", 1, |machine, call| {
+        let node = maybe_node(machine, call, 0);
+        let page = world(machine);
+        (page.focus, page.is_changed) = (node, true);
+        Ok(Value::Undefined)
+    }),
+    ("focused", 0, |machine, _| {
+        let focus = world(machine).focus;
+        Ok(maybe(machine, focus))
+    }),
+];
+
+const PLACES: library::Methods<'static> = &[
+    ("box", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        let scroll = page.scroll;
+        let place = page.place(node).map(|(x, y, w, h)| [x, y - scroll, w, h]);
+        Ok(place.map_or(Value::Null, |place| machine.list(place.iter().map(|number| f64::from(*number).into()).collect()).into()))
+    }),
+    ("natural", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let (w, h) = world(machine).sizes.get(&node).copied().unwrap_or((0, 0));
+        Ok(machine.list(Vec::from([f64::from(w).into(), f64::from(h).into()])).into())
+    }),
+    ("at", 2, |machine, call| {
+        let (x, y) = (machine.number_argument(call, 0)? as i32, machine.number_argument(call, 1)? as i32);
+        let page = world(machine);
+        let scroll = page.scroll;
+        let found = page.at(x, y + scroll);
+        Ok(maybe(machine, found))
+    }),
+    ("view", 0, |machine, _| {
+        let page = world(machine);
+        page.settle();
+        let view = [page.width, page.height, page.scroll, page.layout.height.max(page.height)];
+        Ok(machine.list(view.iter().map(|number| f64::from(*number).into()).collect()).into())
+    }),
+    ("scroll", 1, |machine, call| {
+        let y = machine.number_argument(call, 0)?;
+        let page = world(machine);
+        page.settle();
+        let scroll = (y as i32).clamp(0, (page.layout.height - page.height).max(0));
+        page.is_changed |= scroll != page.scroll;
+        page.scroll = scroll;
+        Ok(Value::Undefined)
+    }),
+];
+
+const OUTSIDE: library::Methods<'static> = &[
+    ("ask", 6, |machine, call| {
+        let (id, method, address) = (machine.number_argument(call, 0)?, text(machine, call, 1)?, text(machine, call, 2)?);
+        let headers = machine.argument(call, 3);
+        let mut pairs = Vec::new();
+        for pair in machine.items(&headers)? {
+            let pair = machine.items(&pair)?;
+            let [name, value] = &pair[..] else { continue };
+            pairs.push((machine.to_text(name)?.show(), machine.to_text(value)?.show()));
+        }
+        let body = machine.argument(call, 4);
+        let body = match machine.read_bytes(&body) {
+            Some(bytes) => Some(bytes),
+            None if body.is_nothing() => None,
+            None => Some(machine.to_text(&body)?.show().into_bytes()),
+        };
+        let is_simple = machine.argument(call, 5).is_true();
+        world(machine).wishes.push(Wish::Ask { id, method, address, headers: pairs, body, is_simple });
+        Ok(Value::Undefined)
+    }),
+    ("open", 2, |machine, call| {
+        let (address, is_new) = (text(machine, call, 0)?, machine.argument(call, 1).is_true());
+        world(machine).wishes.push(Wish::Open { address, is_new });
+        Ok(Value::Undefined)
+    }),
+    ("submit", 2, |machine, call| {
+        let (form, pressed) = (node(machine, call, 0)?, maybe_node(machine, call, 1));
+        world(machine).wishes.push(Wish::Submit { form, pressed });
+        Ok(Value::Undefined)
+    }),
+    ("run", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        world(machine).wishes.push(Wish::Run(node));
+        Ok(Value::Undefined)
+    }),
+    ("picture", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        world(machine).wishes.push(Wish::Picture(node));
+        Ok(Value::Undefined)
+    }),
+    ("push", 2, |machine, call| {
+        let (address, is_new) = (text(machine, call, 0)?, machine.argument(call, 1).is_true());
+        let page = world(machine);
+        page.address = address.clone();
+        page.url = Url::parse(&address);
+        page.wishes.push(Wish::Push { address, is_new });
+        Ok(Value::Undefined)
+    }),
+    ("travel", 1, |machine, call| {
+        let steps = machine.number_argument(call, 0)?;
+        world(machine).wishes.push(Wish::Travel(steps as i32));
+        Ok(Value::Undefined)
+    }),
+    ("say", 1, |machine, call| {
+        let text = text(machine, call, 0)?;
+        world(machine).wishes.push(Wish::Say(text));
+        Ok(Value::Undefined)
+    }),
+    ("log", 1, |machine, call| {
+        let text = text(machine, call, 0)?;
+        machine.complaints.push(text);
+        Ok(Value::Undefined)
+    }),
+    ("preview", 1, |machine, call| {
+        let value = machine.argument(call, 0);
+        Ok(show(&machine.preview(&value)))
+    }),
+    ("address", 0, |machine, _| Ok(show(&world(machine).address.clone()))),
+    ("cookies", 0, |machine, _| {
+        let page = world(machine);
+        Ok(show(&page.url.as_ref().map_or(String::new(), |url| page.cookies.shown(url))))
+    }),
+    ("setCookie", 1, |machine, call| {
+        let line = text(machine, call, 0)?;
+        let page = world(machine);
+        if let Some(url) = &page.url {
+            page.cookies.learn(url, &line, false);
+        }
+        Ok(Value::Undefined)
+    }),
+    ("stored", 1, |machine, call| {
+        let which = machine.argument(call, 0).is_true();
+        let keys = world(machine).stored[usize::from(which)].keys().map(|key| show(key)).collect();
+        Ok(machine.list(keys).into())
+    }),
+    ("recall", 2, |machine, call| {
+        let (which, key) = (machine.argument(call, 0).is_true(), text(machine, call, 1)?);
+        Ok(world(machine).stored[usize::from(which)].get(&key).map_or(Value::Null, |value| show(value)))
+    }),
+    ("store", 3, |machine, call| {
+        let (which, key, value) = (machine.argument(call, 0).is_true(), text(machine, call, 1)?, text(machine, call, 2)?);
+        let stored = &mut world(machine).stored[usize::from(which)];
+        let size: usize = stored.iter().map(|(key, value)| key.len() + value.len()).sum();
+        let has_room = size + key.len() + value.len() <= MAX_STORED;
+        if has_room {
+            stored.insert(key, value);
+        }
+        Ok(has_room.into())
+    }),
+    ("unstore", 2, |machine, call| {
+        let (which, key) = (machine.argument(call, 0).is_true(), text(machine, call, 1)?);
+        world(machine).stored[usize::from(which)].remove(&key);
+        Ok(Value::Undefined)
+    }),
+    ("random", 0, |machine, _| {
+        // Trinta e dois bits a sério, dos do sistema.
+        let random = world(machine).random.map_or(4, |random| random());
+        Ok(f64::from(random as u32).into())
+    }),
+    ("encode", 1, |machine, call| {
+        let text = text(machine, call, 0)?;
+        Ok(machine.bytes(text.into_bytes()).into())
+    }),
+    ("bytes", 1, |machine, call| {
+        // Uma cópia dos bytes, ou `null` se não os tiver.
+        let bytes = machine.argument(call, 0);
+        Ok(machine.read_bytes(&bytes).map_or(Value::Null, |bytes| machine.bytes(bytes).into()))
+    }),
+    ("decode", 2, |machine, call| {
+        let (bytes, label) = (machine.argument(call, 0), text(machine, call, 1)?.to_ascii_lowercase());
+        let bytes = machine.read_bytes(&bytes).unwrap_or_default();
+        let text = match &label[..] {
+            "latin1" | "iso-8859-1" | "windows-1252" | "ascii" => bytes.iter().map(|byte| char::from(*byte)).collect(),
+            _ => String::from_utf8_lossy(&bytes).into_owned(),
+        };
+        Ok(show(&text))
+    }),
+];
+
+/// Uma máquina com o `document` e o resto. Devolve também o objeto por onde o navegador
+/// fala com os programas.
+pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World) -> (Machine, Ref) {
+    let mut machine = library::new(floor);
+    (machine.clock, machine.zone) = (clock, zone);
+    machine.random = page.random.map_or(0x5eed, |random| random()) | 1;
+    machine.host = Some(Box::new(page));
+    let bridge = machine.object();
+    machine.roots.push(bridge.into());
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE] {
+        machine.set_methods(bridge, methods);
+    }
+    let made = machine.eval("vibeOS", DOM).and_then(|install| {
+        let root = machine.quick(wrap_root, Vec::new());
+        machine.call(&install, &Value::Undefined, &[bridge.into(), root])
+    });
+    if let Err(thrown) = made {
+        machine.complain(&thrown);
+    }
+    if let Ok(refused) = machine.get_named(bridge, "refused") {
+        machine.roots.push(refused.clone());
+        machine.refused = refused;
+    }
+    machine.importer = Some(|machine, name, code| {
+        let promise = machine.promise();
+        machine.roots.push(promise.into());
+        let from = code.source.name.clone();
+        world(machine).wishes.push(Wish::Import { name: name.show(), from, promise });
+        Ok(promise.into())
+    });
+    machine.temps.clear();
+    (machine, bridge)
+}
+
+/// O próprio documento: só se pede depois de se dizer de quem herda.
+fn wrap_root(machine: &mut Machine, _: &Call) -> Answer {
+    Ok(wrap(machine, 0))
+}
+
+/// Chama uma das funções que os ficheiros de `dom/` deixaram para o navegador.
+pub fn ask(machine: &mut Machine, bridge: Ref, name: &str, arguments: &[Value]) -> Answer {
+    let function = machine.get_named(bridge, name)?;
+    machine.call(&function, &Value::Undefined, arguments)
+}
+
+/// O texto de um programa que está escrito na página.
+pub fn source(document: &Document, node: usize) -> String {
+    document.nodes[node].children.iter().map(|child| document.nodes[*child].text.to_string()).collect()
+}

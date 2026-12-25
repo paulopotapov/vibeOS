@@ -1,0 +1,744 @@
+//! Os programas que as páginas trazem: quando correm, e o que o navegador faz do que eles
+//! pedem.
+
+use alloc::collections::VecDeque;
+use core::cell::{Cell, RefCell};
+
+use super::dom::{self, Wish, World};
+use super::js::machine::Machine;
+use super::js::value::{Answer, Ref, Value as Thing};
+use super::*;
+
+/// A pilha que tem de sobrar para o que se faz fora dos programas da página.
+const SPARE_STACK: usize = 96 << 10;
+/// Um programa pode estar tanto tempo seguido a correr antes de se olhar para a janela.
+const PATIENCE: u64 = 1500;
+/// Quanto tempo se dá aos temporizadores antes de ver se há mais que fazer, em milésimos.
+const TURN: u64 = 12;
+
+pub struct Script {
+    machine: Machine,
+    bridge: Ref,
+    /// Quando toca o próximo temporizador.
+    due: Option<u64>,
+    /// O que ainda falta para a página estar pronta, por ordem.
+    tasks: VecDeque<Task>,
+    asks: VecDeque<Ask>,
+    is_complete: bool,
+    /// O que os programas já sabem do que a pessoa fez.
+    seen: (i32, i32, i32),
+}
+
+enum Task {
+    /// Um `<script>`.
+    Program(usize),
+    Stage(&'static str),
+    Import { name: String, from: String, promise: Ref },
+}
+
+/// Um pedido de dados a um site.
+struct Ask {
+    id: f64,
+    method: String,
+    address: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    is_simple: bool,
+}
+
+/// Para onde um programa quer ir. Quem não conta como passo novo toma o lugar da página.
+pub struct Trip {
+    pub place: Place,
+    pub form: Option<String>,
+    pub fragment: String,
+    pub is_new: bool,
+}
+
+/// O que se passa na janela enquanto um programa não a larga. Só há um fio de execução.
+struct Meanwhile {
+    since: Cell<u64>,
+    asked: Cell<u64>,
+    events: RefCell<VecDeque<system::Event>>,
+    /// O tamanho da janela.
+    size: Cell<(i32, i32)>,
+}
+
+unsafe impl Sync for Meanwhile {}
+
+static MEANWHILE: Meanwhile = Meanwhile { since: Cell::new(0), asked: Cell::new(0), events: RefCell::new(VecDeque::new()), size: Cell::new((0, 0)) };
+
+/// A máquina pergunta isto de vez em quando: é para parar?
+fn is_enough() -> bool {
+    let now = system::time();
+    if now < MEANWHILE.since.get() + PATIENCE || now < MEANWHILE.asked.get() + 100 {
+        return false;
+    }
+    if MEANWHILE.asked.replace(now) == 0 {
+        let (width, height) = MEANWHILE.size.get();
+        let window = Window { width, height };
+        draw_status(&window, "Os programas desta página estão a demorar. Escape para os parar.");
+        window.show();
+    }
+    while let Some(event) = system::next_event(0) {
+        let is_end = event.0 == abi::EVENT_CLOSE;
+        if is_end || event.0 == abi::EVENT_KEY && event.1 as u32 == abi::KEY_ESCAPE {
+            if is_end {
+                MEANWHILE.events.borrow_mut().push_back(event);
+            }
+            return true;
+        }
+        MEANWHILE.events.borrow_mut().push_back(event);
+    }
+    false
+}
+
+/// O que ficou por tratar enquanto um programa corria.
+pub fn missed_event() -> Option<system::Event> {
+    MEANWHILE.events.borrow_mut().pop_front()
+}
+
+/// Os milésimos desde 1970. O relógio da máquina só dá segundos certos; o resto conta-se
+/// desde que se ligou.
+fn clock() -> f64 {
+    struct Start(Cell<u64>);
+    unsafe impl Sync for Start {}
+    static START: Start = Start(Cell::new(0));
+    if START.0.get() == 0 {
+        START.0.set(system::date() * 1000 - system::time());
+    }
+    (START.0.get() + system::time()) as f64
+}
+
+/// Um nome de tecla como as páginas os conhecem, e se vai com o Ctrl.
+fn name_of(key: Key) -> Option<(String, bool)> {
+    let name = match key {
+        Key::Char(letter) => return Some((letter.to_string(), false)),
+        Key::Ctrl(letter) => return Some((letter.to_string(), true)),
+        Key::Enter => "Enter",
+        Key::Tab => "Tab",
+        Key::Backspace => "Backspace",
+        Key::Delete => "Delete",
+        Key::Escape => "Escape",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        #[allow(unreachable_patterns)]
+        _ => return None,
+    };
+    Some((name.to_string(), false))
+}
+
+/// Os ficheiros do disco também precisam de um endereço inteiro.
+fn full(address: &str) -> String {
+    if address.starts_with('/') { format!("file://{address}") } else { address.to_string() }
+}
+
+pub fn place_of(address: &str) -> Option<Place> {
+    match address.strip_prefix("file://") {
+        Some(path) => Some(Place::File(path.split(['#', '?']).next().unwrap_or("/").to_string())),
+        None => Url::parse(address).filter(|_| address.contains("://")).map(Place::Web),
+    }
+}
+
+/// De quem é o que uma página guarda. As páginas do disco não partilham nada com ninguém.
+fn origin(place: &Place) -> String {
+    match place {
+        Place::Web(url) => {
+            let whole = url.show();
+            whole[..whole.len() - url.path.len()].to_string()
+        }
+        Place::File(path) => path.clone(),
+        Place::Home => String::new(),
+    }
+}
+
+/// Há aqui alguma coisa para correr?
+fn has_programs(document: &Document) -> bool {
+    document.nodes.iter().any(|node| node.name == "script" || node.attributes.iter().any(|(name, value)| name.starts_with("on") || value.starts_with("javascript:")))
+}
+
+impl Browser {
+    /// Troca a página com a que os programas têm: antes de eles correrem e depois.
+    fn lend(&mut self, world: &mut World) {
+        use core::mem::swap;
+        let page = &mut self.page;
+        swap(&mut page.document, &mut world.document);
+        swap(&mut page.values, &mut world.values);
+        swap(&mut page.sizes, &mut world.sizes);
+        swap(&mut page.layout, &mut world.layout);
+        swap(&mut page.scroll, &mut world.scroll);
+        swap(&mut self.session.cookies, &mut world.cookies);
+        swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
+    }
+
+    /// Faz algo com os programas da página, e depois o que eles pediram. Nada, se ela não os
+    /// tiver ou se correr mal.
+    fn script<T>(&mut self, action: impl FnOnce(&mut Machine, Ref) -> Answer<T>) -> Option<T> {
+        let mut script = self.page.script.take()?;
+        let (machine, bridge) = (&mut script.machine, script.bridge);
+        let world = dom::world(machine);
+        (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
+        world.address = full(&self.page.trail[self.page.step]);
+        world.url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
+        self.lend(world);
+        MEANWHILE.since.set(system::time());
+        MEANWHILE.asked.set(0);
+        MEANWHILE.size.set((self.window.width, self.window.height));
+        let answer = action(machine, bridge).map_err(|thrown| dom::ask(machine, bridge, "broken", &[thrown])).ok();
+        machine.run_jobs();
+        // Qualquer programa pode ter marcado um temporizador novo.
+        let left = dom::ask(machine, bridge, "left", &[]).and_then(|left| machine.to_number(&left)).unwrap_or(-1.0);
+        script.due = (left >= 0.0).then(|| system::time() + left as u64);
+        machine.temps.clear();
+        let world = dom::world(machine);
+        self.lend(world);
+        let (is_old, is_changed) = (core::mem::take(&mut world.is_old), core::mem::take(&mut world.is_changed));
+        let (wishes, focus) = (core::mem::take(&mut world.wishes), world.focus);
+        for text in machine.complaints.drain(..) {
+            println!("{text}");
+        }
+        if machine.is_stopped {
+            self.status = String::from("Parei os programas desta página.");
+        } else {
+            self.page.script = Some(script);
+        }
+        if is_old {
+            self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
+        }
+        if is_changed {
+            self.refresh();
+        }
+        self.follow_focus(focus);
+        wishes.into_iter().for_each(|wish| self.grant(wish));
+        answer
+    }
+
+    /// A página mudou por dentro.
+    fn refresh(&mut self) {
+        self.is_old = true;
+        self.selection = None;
+        self.scroll_by(0);
+        let page = &mut self.page;
+        // O que já ninguém usa pode vir a ser outra coisa.
+        for node in &page.document.dropped {
+            page.values.remove(node);
+            page.sizes.remove(node);
+            page.pictures.remove(node);
+            page.wanted.remove(node);
+        }
+        if !page.document.dropped.is_empty() {
+            let gone: alloc::collections::BTreeSet<usize> = page.document.dropped.iter().copied().collect();
+            page.waiting.iter_mut().for_each(|(_, nodes)| nodes.retain(|node| !gone.contains(node)));
+            page.document.recycle();
+        }
+        self.seek_pictures();
+        let title = self.page.document.title().unwrap_or_default();
+        if title != self.page.title {
+            self.page.title = title;
+            self.window.set_title(&title_of(&self.page));
+        }
+    }
+
+    /// O cursor vai para onde os programas o puseram.
+    fn follow_focus(&mut self, wanted: Option<usize>) {
+        let writable = wanted.filter(|node| page::is_writable(&self.page.document, *node));
+        match (self.focus, writable) {
+            // Quem está a escrever um endereço não o perde.
+            (Focus::Address | Focus::Find, _) => {}
+            (Focus::Field(old), Some(new)) if old == new => {
+                let text = page::value(&self.page.document, &self.page.values, new).text;
+                if text != self.line.text() && !self.is_area() {
+                    self.focus_on(Focus::Field(new));
+                }
+            }
+            (_, Some(new)) => self.focus_on(Focus::Field(new)),
+            (Focus::Field(_), None) => self.focus = Focus::Page,
+            _ => {}
+        }
+    }
+
+    /// Os programas ficam a saber o que a pessoa fez com o cursor, a página e a janela.
+    pub fn tell(&mut self) {
+        let Some(script) = &mut self.page.script else { return };
+        let known = dom::world(&mut script.machine).focus;
+        let wanted = match self.focus {
+            Focus::Field(node) => Some(node),
+            // Um botão também pode estar escolhido sem se escrever nele.
+            Focus::Page => known.filter(|node| !page::is_writable(&self.page.document, *node)),
+            _ => None,
+        };
+        let now = (self.window.width, self.window.height, self.page.scroll);
+        let old = core::mem::replace(&mut script.seen, now);
+        if known != wanted {
+            self.script(|machine, bridge| {
+                let node = wanted.map_or(Thing::Null, |node| dom::wrap(machine, node));
+                dom::ask(machine, bridge, "enter", &[node])
+            });
+        }
+        if (old.0, old.1) != (now.0, now.1) {
+            self.script(|machine, bridge| dom::ask(machine, bridge, "resized", &[]));
+        }
+        if old.2 != now.2 {
+            self.script(|machine, bridge| dom::ask(machine, bridge, "scrolled", &[]));
+        }
+    }
+
+    fn grant(&mut self, wish: Wish) {
+        match wish {
+            Wish::Open { address, is_new } => match place_of(&address) {
+                Some(place) => {
+                    let fragment = address.split_once('#').map_or("", |(_, name)| name).to_string();
+                    self.trip = Some(Trip { place, form: None, fragment, is_new });
+                }
+                None => self.status = String::from("Essa ligação precisa de algo que o navegador não tem."),
+            },
+            Wish::Submit { form, pressed } => {
+                if let Next::Go(place, form) = self.submit(form, pressed) {
+                    self.trip = Some(Trip { place, form, fragment: String::new(), is_new: true });
+                }
+            }
+            Wish::Push { address, is_new } => {
+                let Some(place) = place_of(&address) else { return };
+                let page = &mut self.page;
+                page.place = place;
+                if is_new {
+                    page.step += 1;
+                    page.trail.truncate(page.step);
+                    page.trail.push(String::new());
+                    self.forward.clear();
+                }
+                page.trail[page.step] = address.strip_prefix("file://").unwrap_or(&address).to_string();
+                self.is_old = true;
+            }
+            Wish::Travel(steps) => (0..steps.unsigned_abs().min(50)).for_each(|_| self.travel(steps < 0)),
+            Wish::Say(text) => (self.status, self.is_old) = (text, true),
+            Wish::Picture(node) => {
+                let link = self.page.document.nodes[node].attribute("src").unwrap_or("");
+                if let Some(place) = self.page.place.join(link) {
+                    self.page.wanted.insert(node, place.clone());
+                    self.page.waiting.push_back((place, Vec::from([node])));
+                }
+            }
+            wish => {
+                let Some(script) = &mut self.page.script else { return };
+                match wish {
+                    Wish::Run(node) => script.tasks.push_back(Task::Program(node)),
+                    Wish::Import { name, from, promise } => script.tasks.push_back(Task::Import { name, from, promise }),
+                    Wish::Ask { id, method, address, headers, body, is_simple } => script.asks.push_back(Ask { id, method, address, headers, body, is_simple }),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Prepara os programas da página que acabou de chegar.
+    pub fn start_scripts(&mut self) {
+        if !has_programs(&self.page.document) {
+            return;
+        }
+        let document = &mut self.page.document;
+        // O que está nestes é só para quem não corre programas.
+        for node in document.inside(0) {
+            if document.nodes[node].name == "noscript" {
+                document.clear(node);
+            }
+        }
+        document.complete(0);
+        let mut world = World::new(Document::default());
+        (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
+        world.address = full(&self.page.trail[self.page.step]);
+        world.random = Some(|| system::random(u64::MAX));
+        self.lend(&mut world);
+        let floor = system::stack_limit() + SPARE_STACK;
+        let (mut machine, bridge) = dom::start(floor, clock, system::local, world);
+        machine.watch = Some(is_enough);
+        self.lend(dom::world(&mut machine));
+        let seen = (self.window.width, self.window.height, self.page.scroll);
+        self.page.script = Some(Script { machine, bridge, due: None, tasks: VecDeque::new(), asks: VecDeque::new(), is_complete: false, seen }.into());
+        let tasks = self.script(|machine, bridge| {
+            let list = dom::ask(machine, bridge, "scripts", &[])?;
+            let all = machine.items(&list)?;
+            Ok(all.iter().map(|script| dom::node_of(machine, script).map_or(Task::Stage("interactive"), Task::Program)).collect::<VecDeque<Task>>())
+        });
+        if let Some(script) = &mut self.page.script {
+            script.tasks = tasks.unwrap_or_default();
+            script.tasks.push_back(Task::Stage("ready"));
+        }
+    }
+
+    /// Escape: o que ainda não chegou já não vem. Diz se havia alguma coisa.
+    pub fn stop_waiting(&mut self) -> bool {
+        let Some(script) = &mut self.page.script else { return false };
+        let count = script.tasks.len();
+        // A página continua a ter de saber que já está pronta.
+        script.tasks.retain(|task| matches!(task, Task::Stage(_)));
+        let asks = core::mem::take(&mut script.asks);
+        let had_any = count != script.tasks.len() || !asks.is_empty();
+        asks.into_iter().for_each(|ask| self.refuse(ask.id, "aborted"));
+        had_any
+    }
+
+    /// Quanto tempo se pode esperar pela pessoa sem deixar os programas à espera.
+    pub fn spare_time(&self) -> u64 {
+        const LONG: u64 = 60_000;
+        let Some(script) = &self.page.script else { return LONG };
+        if !script.tasks.is_empty() || !script.asks.is_empty() || !script.is_complete {
+            return 0;
+        }
+        script.due.map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG))
+    }
+
+    /// Faz um bocadinho do que há para fazer. Falso se não havia nada.
+    pub fn work(&mut self) -> bool {
+        let Some(script) = &mut self.page.script else { return false };
+        let began = system::time();
+        if script.due.is_some_and(|due| due <= began) {
+            let is_due = |browser: &Self| browser.page.script.as_ref().is_some_and(|script| script.due.is_some_and(|due| due <= system::time()));
+            while is_due(self) && system::time() < began + TURN && self.trip.is_none() {
+                self.script(|machine, bridge| dom::ask(machine, bridge, "tick", &[]));
+            }
+            return true;
+        }
+        if let Some(task) = script.tasks.pop_front() {
+            self.perform(task);
+        } else if let Some(ask) = script.asks.pop_front() {
+            self.serve(ask);
+        } else if !script.is_complete && self.page.waiting.is_empty() {
+            script.is_complete = true;
+            self.script(|machine, bridge| dom::ask(machine, bridge, "stage", &["complete".into()]));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn perform(&mut self, task: Task) {
+        match task {
+            Task::Stage(name) => drop(self.script(|machine, bridge| dom::ask(machine, bridge, "stage", &[name.into()]))),
+            Task::Program(node) => self.run_program(node),
+            Task::Import { name, from, promise } => {
+                let module = self.find_module(&name, &from);
+                self.script(|machine, _| {
+                    let (keep, fail) = machine.resolvers(promise);
+                    let module = match module {
+                        Ok(module) => module,
+                        Err(text) => {
+                            let error = machine.type_error(text);
+                            return machine.call(&fail, &Thing::Undefined, &[error]);
+                        }
+                    };
+                    let done = machine.run_module(module);
+                    let namespace = machine.namespace(module);
+                    let finish = machine.quick(|machine, call| machine.call(&machine.data(call, 0), &Thing::Undefined, &[machine.data(call, 1)]), Vec::from([keep, namespace.into()]));
+                    machine.then(done, finish, fail);
+                    Ok(Thing::Undefined)
+                });
+            }
+        }
+    }
+
+    fn run_program(&mut self, node: usize) {
+        let element = &self.page.document.nodes[node];
+        let is_module = element.attribute("type").is_some_and(|kind| kind.trim().eq_ignore_ascii_case("module"));
+        let link = element.attribute("src").map(str::to_string);
+        let here = full(&self.page.trail[self.page.step]);
+        let is_far = link.is_some();
+        let source = match link {
+            None => Ok((format!("{here}#{node}"), dom::source(&self.page.document, node))),
+            Some(link) => match self.absolute(&link) {
+                Some(address) => self.fetch_program(&address).map(|text| (address, text)),
+                None => Err(format!("Failed to resolve '{link}'")),
+            },
+        };
+        let is_good = match source {
+            Ok((address, text)) if is_module => match self.add_module(&address, &text).and_then(|module| self.link(module).map(|()| module)) {
+                Ok(module) => {
+                    self.script(|machine, _| Ok(machine.run_module(module)));
+                    true
+                }
+                Err(reason) => {
+                    println!("{reason}");
+                    false
+                }
+            },
+            Ok((address, text)) => {
+                self.script(|machine, bridge| {
+                    let script = dom::wrap(machine, node);
+                    dom::ask(machine, bridge, "running", &[script])?;
+                    let name = if is_far { &address } else { &here };
+                    let answer = machine.eval(name, &text);
+                    dom::ask(machine, bridge, "running", &[Thing::Null])?;
+                    answer
+                });
+                true
+            }
+            Err(reason) => {
+                println!("{reason}");
+                false
+            }
+        };
+        if is_far {
+            self.script(|machine, bridge| {
+                let script = dom::wrap(machine, node);
+                dom::ask(machine, bridge, "ended", &[script, is_good.into()])
+            });
+        }
+    }
+
+    /// Um endereço inteiro, a contar com o que a página diz em `<base>`.
+    fn absolute(&mut self, link: &str) -> Option<String> {
+        self.script(|machine, bridge| {
+            let answer = dom::ask(machine, bridge, "absolute", &[link.into()])?;
+            Ok(if answer.is_nothing() { None } else { Some(machine.to_text(&answer)?.show()) })
+        })?
+    }
+
+    fn fetch_program(&mut self, address: &str) -> Result<String, String> {
+        self.status = String::from("A carregar os programas da página. Escape para desistir.");
+        self.draw();
+        let answer = match (place_of(address), &self.page.place) {
+            // Um site não tem nada que ler do disco.
+            (Some(Place::File(path)), Place::File(_)) => system::read_file(&path).map(|body| Response { status: 200, body, ..Response::default() }).map_err(|_| "não existe"),
+            (Some(Place::Web(url)), _) => self.ask(url, None, false).map(|(_, response)| response).map_err(|error| {
+                match error {
+                    http::Error::Network(GAVE_UP) => drop(self.stop_waiting()),
+                    http::Error::Network(CLOSED) => self.closed = true,
+                    _ => {}
+                }
+                explain(error)
+            }),
+            _ => Err("não se pode ir lá"),
+        };
+        self.status.clear();
+        self.is_old = true;
+        match answer {
+            Ok(response) if response.status < 400 => Ok(response.text()),
+            Ok(response) => Err(format!("Failed to load {address}: {}", response.status)),
+            Err(reason) => Err(format!("Failed to load {address}: {reason}")),
+        }
+    }
+
+    // Os módulos.
+
+    fn add_module(&mut self, address: &str, text: &str) -> Result<usize, String> {
+        self.script(|machine, _| machine.add_module(address, text)).ok_or_else(|| format!("Failed to read {address}"))
+    }
+
+    /// Um módulo, com tudo o que ele pede.
+    fn find_module(&mut self, name: &str, from: &str) -> Result<usize, String> {
+        let module = self.find_alone(name, from)?;
+        self.link(module).map(|()| module)
+    }
+
+    fn find_alone(&mut self, name: &str, from: &str) -> Result<usize, String> {
+        let address = self.script(|machine, bridge| {
+            let answer = dom::ask(machine, bridge, "resolve", &[name.into(), from.into()])?;
+            Ok(if answer.is_nothing() { None } else { Some(machine.to_text(&answer)?.show()) })
+        });
+        let address = address.flatten().ok_or_else(|| format!("Failed to resolve module '{name}'"))?;
+        let known = self.page.script.as_ref().and_then(|script| script.machine.find_module(&address));
+        if let Some(module) = known {
+            return Ok(module);
+        }
+        let text = self.fetch_program(&address)?;
+        self.add_module(&address, &text)
+    }
+
+    /// Vai buscar tudo o que este módulo pede, e o que esses pedirem.
+    fn link(&mut self, module: usize) -> Result<(), String> {
+        loop {
+            let Some(script) = &self.page.script else { return Err(String::from("Stopped")) };
+            // Os que se pedem uns aos outros em círculo já cá estão quando se chega a eles.
+            let all = script.machine.modules[module..].iter().enumerate();
+            let missing = all.flat_map(|(index, inside)| {
+                let wants = inside.needs.iter().zip(inside.wants()).enumerate();
+                wants.filter(|(_, (need, _))| need.is_none()).map(move |(at, (_, name))| (module + index, at, name, inside.address.clone()))
+            });
+            let Some((index, at, name, from)) = missing.take(1).last() else { return Ok(()) };
+            let found = self.find_alone(&name, &from)?;
+            if let Some(script) = &mut self.page.script {
+                script.machine.modules[index].needs[at] = Some(found);
+            }
+        }
+    }
+
+    // Os pedidos de dados.
+
+    fn refuse(&mut self, id: f64, reason: &str) {
+        self.script(|machine, bridge| dom::ask(machine, bridge, "answered", &[id.into(), Thing::Null, Thing::Null, Thing::Null, Thing::Null, reason.into()]));
+    }
+
+    fn serve(&mut self, ask: Ask) {
+        let Some(Place::Web(url)) = place_of(&ask.address) else { return self.refuse(ask.id, "unknown address") };
+        let own = match &self.page.place {
+            Place::Web(page) if page.secure && !url.secure => return self.refuse(ask.id, "insecure address in a secure page"),
+            Place::Web(_) => origin(&self.page.place),
+            _ => String::from("null"),
+        };
+        let is_own = |url: &Url| origin(&Place::Web(url.clone())) == own;
+        let is_same = is_own(&url);
+        let is_quiet = matches!(&ask.method[..], "GET" | "HEAD");
+        let mut headers: Vec<(String, String)> = ask.headers.iter().filter(|(name, _)| !is_reserved(name)).cloned().collect();
+        let special: Vec<String> = headers.iter().filter(|(name, value)| !is_usual(name, value)).map(|(name, _)| name.to_ascii_lowercase()).collect();
+        if !is_same || !is_quiet {
+            headers.push((String::from("Origin"), own.clone()));
+        }
+        // A outro site pergunta-se primeiro se deixa, se for um pedido fora do normal.
+        if !is_same && !ask.is_simple && (!special.is_empty() || !matches!(&ask.method[..], "GET" | "HEAD" | "POST")) {
+            let mut question = Vec::from([(String::from("Origin"), own.clone()), (String::from("Access-Control-Request-Method"), ask.method.clone())]);
+            if !special.is_empty() {
+                question.push((String::from("Access-Control-Request-Headers"), special.join(",")));
+            }
+            let request = http::Request { method: "OPTIONS", headers: question, has_cookies: false, ..Default::default() };
+            let allows = |response: &Response, name: &str, wanted: &str| {
+                response.header(name).is_some_and(|all| all.split(',').any(|one| one.trim() == "*" || one.trim().eq_ignore_ascii_case(wanted)))
+            };
+            let is_allowed = self.request(url.clone(), request, false).is_ok_and(|(_, response)| {
+                allows(&response, "access-control-allow-origin", &own)
+                    && (ask.method == "POST" || allows(&response, "access-control-allow-methods", &ask.method))
+                    && special.iter().all(|name| allows(&response, "access-control-allow-headers", name))
+            });
+            if !is_allowed {
+                return self.refuse(ask.id, "blocked by CORS");
+            }
+        }
+        let request = http::Request { method: &ask.method, headers, body: ask.body.as_deref().unwrap_or(&[]), has_cookies: is_same };
+        let (url, response) = match self.request(url, request, is_quiet) {
+            Ok(answer) => answer,
+            // A pessoa quer fazer alguma coisa: o pedido repete-se a seguir.
+            Err(http::Error::Network(GAVE_UP)) if is_quiet => {
+                if let Some(script) = &mut self.page.script {
+                    script.asks.push_front(ask);
+                }
+                return;
+            }
+            Err(error) => {
+                self.closed |= matches!(error, http::Error::Network(CLOSED));
+                return self.refuse(ask.id, explain(error));
+            }
+        };
+        let is_same = is_own(&url);
+        let is_open = is_same || response.header("access-control-allow-origin").is_some_and(|allowed| allowed == "*" || allowed == own);
+        if !is_open && !ask.is_simple {
+            return self.refuse(ask.id, "blocked by CORS");
+        }
+        let exposed = response.header("access-control-expose-headers").unwrap_or("").to_ascii_lowercase();
+        let is_shown = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            let is_plain = matches!(&name[..], "content-type" | "content-length" | "content-language" | "cache-control" | "expires" | "last-modified" | "pragma");
+            !name.starts_with("set-cookie") && (is_same || is_open && (is_plain || exposed.split(',').any(|one| one.trim() == name || one.trim() == "*")))
+        };
+        self.script(|machine, bridge| {
+            let pairs: Vec<Thing> = response.headers.iter().filter(|(name, _)| is_shown(name)).map(|(name, value)| machine.list(Vec::from([name[..].into(), value[..].into()])).into()).collect();
+            let headers = machine.list(pairs).into();
+            let body = machine.bytes(if is_open { response.body } else { Vec::new() }).into();
+            dom::ask(machine, bridge, "answered", &[ask.id.into(), f64::from(response.status).into(), headers, body, url.show()[..].into()])
+        });
+    }
+
+    // O que a pessoa faz.
+
+    /// Um clique na folha.
+    pub fn press_page(&mut self, x: i32, y: i32) -> Next {
+        if matches!(self.focus, Focus::Address | Focus::Find) {
+            self.focus = Focus::Page;
+        }
+        let hit = page::at(&self.page.layout, x, y - BAR + self.page.scroll);
+        let Some(target) = hit.or_else(|| self.page.document.find("body")) else { return Next::Nothing };
+        let choice = Some(target).filter(|node| page::field(&self.page.document, *node) == Some(Field::Choice));
+        let is_text = hit.is_none_or(|_| self.pointed_at(x, y).is_none());
+        let is_allowed = self.script(|machine, bridge| {
+            let node = dom::wrap(machine, target);
+            Ok(dom::ask(machine, bridge, "press", &[node, x.into(), (y - BAR).into()])?.is_true())
+        });
+        match choice {
+            Some(node) if is_allowed == Some(true) => self.choose_next(node),
+            None if is_text => self.press_text(x, y),
+            _ => {}
+        }
+        Next::Draw
+    }
+
+    /// Mostra uma tecla aos programas. Diz se o navegador também lhe pode mexer.
+    pub fn offer(&mut self, key: Key) -> bool {
+        if self.page.script.is_none() || !matches!(self.focus, Focus::Page | Focus::Field(_)) {
+            return true;
+        }
+        let Some((name, is_ctrl)) = name_of(key) else { return true };
+        self.script(|machine, bridge| Ok(dom::ask(machine, bridge, "key", &[name[..].into(), is_ctrl.into()])?.is_true())).unwrap_or(true)
+    }
+
+    /// Enter num campo. Falso se a página não tiver programas.
+    pub fn confirm(&mut self, node: usize) -> bool {
+        self.script(|machine, bridge| {
+            let node = dom::wrap(machine, node);
+            dom::ask(machine, bridge, "confirm", &[node])
+        });
+        self.page.script.is_some()
+    }
+
+    /// O que fica escrito num campo, ou escolhido. `data` é a letra nova, se foi uma.
+    pub fn put(&mut self, node: usize, text: String, data: Option<char>) {
+        if self.page.script.is_none() {
+            let on = page::value(&self.page.document, &self.page.values, node).on;
+            self.page.values.insert(node, Value { text, on });
+            return;
+        }
+        self.script(|machine, bridge| {
+            let data = data.map_or(Thing::Null, |letter| letter.to_string()[..].into());
+            let node = dom::wrap(machine, node);
+            dom::ask(machine, bridge, "typed", &[node, text[..].into(), data])
+        });
+    }
+
+    /// A pessoa andou para trás ou para a frente sem sair da página. Falso se tiver de sair.
+    pub fn step_inside(&mut self, backwards: bool) -> bool {
+        let page = &mut self.page;
+        if page.script.is_none() || if backwards { page.step == 0 } else { page.step + 1 >= page.trail.len() } {
+            return false;
+        }
+        let from = full(&page.trail[page.step]);
+        page.step = if backwards { page.step - 1 } else { page.step + 1 };
+        if let Some(place) = place_of(&full(&page.trail[page.step])) {
+            page.place = place;
+        }
+        let step = if backwards { -1.0 } else { 1.0 };
+        self.script(|machine, bridge| dom::ask(machine, bridge, "travelled", &[step.into(), from[..].into()]));
+        self.is_old = true;
+        true
+    }
+
+    pub fn tell_picture(&mut self, nodes: &[usize], is_good: bool) {
+        self.script(|machine, bridge| {
+            for node in nodes {
+                let node = dom::wrap(machine, *node);
+                dom::ask(machine, bridge, "pictured", &[node, is_good.into()])?;
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Os cabeçalhos em que os programas das páginas não mandam.
+fn is_reserved(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let fixed = ["host", "connection", "content-length", "transfer-encoding", "cookie", "origin", "referer", "date", "expect", "keep-alive", "te", "trailer", "upgrade", "via", "accept-encoding", "user-agent"];
+    fixed.contains(&&name[..]) || ["sec-", "proxy-", "access-control-"].iter().any(|start| name.starts_with(start))
+}
+
+/// Estes qualquer formulário podia mandar, e por isso não é preciso perguntar.
+fn is_usual(name: &str, value: &str) -> bool {
+    match &name.to_ascii_lowercase()[..] {
+        "accept" | "accept-language" | "content-language" => true,
+        "content-type" => {
+            let kind = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            matches!(&kind[..], "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
+        }
+        _ => false,
+    }
+}

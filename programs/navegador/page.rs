@@ -39,6 +39,8 @@ pub struct Item {
     pub h: i32,
     /// O nó da ligação, do campo ou do sítio com nome.
     pub node: Option<usize>,
+    /// A etiqueta mais de dentro onde isto está.
+    pub source: usize,
     pub kind: Kind,
     /// O que há entre isto e a linha de cima: nada se for uma palavra partida, um espaço se a
     /// linha só mudou por não caber mais, ou então uma mudança de linha a sério.
@@ -71,7 +73,7 @@ pub enum Field {
     Choice,
     /// Manda o formulário.
     Submit,
-    /// Um botão que só fazia algo com JavaScript.
+    /// Um botão que só faz algo se a página tiver programas.
     Button,
     Hidden,
 }
@@ -99,6 +101,12 @@ pub fn field(document: &Document, node: usize) -> Option<Field> {
     })
 }
 
+/// Um campo onde se pode escrever.
+pub fn is_writable(document: &Document, node: usize) -> bool {
+    let is_free = ["readonly", "disabled"].iter().all(|name| document.nodes[node].attribute(name).is_none());
+    is_free && matches!(field(document, node), Some(Field::Text | Field::Secret | Field::Area))
+}
+
 /// As opções de um `select`: o que se vê e o que se manda.
 pub fn options(document: &Document, node: usize) -> Vec<(String, String)> {
     let options = document.inside(node).into_iter().filter(|index| document.nodes[*index].name == "option");
@@ -111,41 +119,55 @@ pub fn options(document: &Document, node: usize) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Os campos tal como a página os manda no início.
-pub fn first_values(document: &Document) -> Values {
-    let mut values = Values::new();
-    for index in 0..document.nodes.len() {
-        let node = &document.nodes[index];
-        let text = match field(document, index) {
-            None => continue,
-            Some(Field::Area) => node.children.iter().map(|child| &document.nodes[*child].text[..]).collect(),
-            Some(Field::Choice) => {
-                let is_chosen = |option: &usize| document.nodes[*option].attribute("selected").is_some();
-                let all: Vec<usize> = document.inside(index).into_iter().filter(|option| document.nodes[*option].name == "option").collect();
-                let chosen = all.iter().position(is_chosen).unwrap_or(0);
-                options(document, index).into_iter().nth(chosen).map_or(String::new(), |(_, value)| value)
-            }
-            Some(Field::Check | Field::Radio) => node.attribute("value").unwrap_or("on").to_string(),
-            Some(_) => node.attribute("value").unwrap_or("").to_string(),
-        };
-        values.insert(index, Value { text, on: node.attribute("checked").is_some() });
+/// O que um campo tem: o que lá se escreveu ou, se ninguém lhe mexeu, o que a página diz.
+pub fn value(document: &Document, values: &Values, index: usize) -> Value {
+    if let Some(value) = values.get(&index) {
+        return value.clone();
     }
-    values
+    let node = &document.nodes[index];
+    let text = match field(document, index) {
+        None => String::new(),
+        Some(Field::Area) => node.children.iter().map(|child| &document.nodes[*child].text[..]).collect(),
+        Some(Field::Choice) => {
+            let is_chosen = |option: &usize| document.nodes[*option].attribute("selected").is_some();
+            let all: Vec<usize> = document.inside(index).into_iter().filter(|option| document.nodes[*option].name == "option").collect();
+            let chosen = all.iter().position(is_chosen).unwrap_or(0);
+            options(document, index).into_iter().nth(chosen).map_or(String::new(), |(_, value)| value)
+        }
+        Some(Field::Check | Field::Radio) => node.attribute("value").unwrap_or("on").to_string(),
+        Some(_) => node.attribute("value").unwrap_or("").to_string(),
+    };
+    Value { text, on: node.attribute("checked").is_some() }
+}
+
+/// Marca uma opção redonda, e desmarca as outras do mesmo grupo.
+pub fn choose(document: &Document, values: &mut Values, node: usize) {
+    let of = |node: usize| (document.form(node), document.nodes[node].attribute("name"));
+    let group = of(node);
+    for other in document.inside(0) {
+        if other != node && field(document, other) == Some(Field::Radio) && group.1.is_some() && of(other) == group {
+            let text = value(document, values, other).text;
+            values.insert(other, Value { text, on: false });
+        }
+    }
+    let text = value(document, values, node).text;
+    values.insert(node, Value { text, on: true });
 }
 
 /// O que se manda ao servidor, no formato dos endereços. `pressed` é o botão usado.
 pub fn encode_form(document: &Document, values: &Values, form: usize, pressed: Option<usize>) -> String {
     let mut out = String::new();
-    for (index, value) in values {
-        let node = &document.nodes[*index];
-        let counts = match field(document, *index) {
+    for index in document.inside(0) {
+        let node = &document.nodes[index];
+        let value = value(document, values, index);
+        let counts = match field(document, index) {
             Some(Field::Check | Field::Radio) => value.on,
-            Some(Field::Submit) => pressed == Some(*index),
+            Some(Field::Submit) => pressed == Some(index),
             Some(Field::Button) | None => false,
             Some(_) => true,
         };
         let Some(name) = node.attribute("name").filter(|name| !name.is_empty()) else { continue };
-        if node.form == Some(form) && counts && node.attribute("disabled").is_none() {
+        if counts && node.attribute("disabled").is_none() && document.form(index) == Some(form) {
             if !out.is_empty() {
                 out.push('&');
             }
@@ -176,6 +198,7 @@ struct Style {
     struck: bool,
     /// O nó da ligação onde isto está.
     link: Option<usize>,
+    source: usize,
     /// Os espaços e as linhas contam como estão escritos.
     exact: bool,
     centered: bool,
@@ -187,6 +210,7 @@ struct Piece {
     w: i32,
     h: i32,
     node: Option<usize>,
+    source: usize,
     kind: Kind,
 }
 
@@ -218,6 +242,8 @@ struct Flow<'a> {
     style: Style,
     /// Quantas listas estão à volta.
     lists: usize,
+    /// Quantas etiquetas estão à volta.
+    depth: usize,
     /// O texto normal desta página.
     base: i32,
     /// Quantas tabelas estão à volta desta.
@@ -227,6 +253,8 @@ struct Flow<'a> {
 }
 
 const MARGIN: i32 = 20;
+/// Mais fundo do que isto não se mostra: a pilha não é infinita.
+const MAX_DEPTH: usize = 220;
 /// As linhas muito compridas cansam a vista.
 const MAX_WIDTH: i32 = 860;
 
@@ -234,7 +262,7 @@ const MAX_WIDTH: i32 = 860;
 pub fn arrange(document: &Document, sizes: &Sizes, page_width: i32, base: i32) -> Layout {
     let room = (page_width - 2 * MARGIN).clamp(60, MAX_WIDTH);
     let left = (page_width - room) / 2;
-    let style = Style { size: base, bold: false, color: colors::TEXT, struck: false, link: None, exact: false, centered: false };
+    let style = Style { size: base, bold: false, color: colors::TEXT, struck: false, link: None, source: 0, exact: false, centered: false };
     let mut flow = Flow {
         document,
         sizes,
@@ -244,6 +272,7 @@ pub fn arrange(document: &Document, sizes: &Sizes, page_width: i32, base: i32) -
         y: MARGIN,
         top: MARGIN,
         lists: 0,
+        depth: 0,
         line: Vec::new(),
         before: "\n",
         x: left,
@@ -259,10 +288,22 @@ pub fn arrange(document: &Document, sizes: &Sizes, page_width: i32, base: i32) -
     Layout { items: flow.items, width: page_width, height: flow.y + 2 * MARGIN }
 }
 
+/// A etiqueta mais de dentro que está neste sítio da folha.
+pub fn at(layout: &Layout, x: i32, y: i32) -> Option<usize> {
+    let hit = |item: &&Item| (item.x..item.x + item.w).contains(&x) && (item.y - 3..item.y + item.h + 3).contains(&y);
+    let item = layout.items.iter().rev().find(hit)?;
+    if item.kind == Kind::Field { item.node } else { Some(item.source) }
+}
+
 impl Flow<'_> {
     fn children(&mut self, node: usize) {
         let document = self.document;
+        if self.depth > MAX_DEPTH {
+            return;
+        }
+        self.depth += 1;
         document.nodes[node].children.iter().for_each(|child| self.node(*child));
+        self.depth -= 1;
     }
 
     /// Garante pelo menos este espaço antes do que vier a seguir.
@@ -315,7 +356,7 @@ impl Flow<'_> {
             "hr" => {
                 self.space_out(base / 2);
                 self.start_line();
-                self.items.push(Item { x: self.left, y: self.y, w: self.right - self.left, h: 1, node: None, kind: Kind::Fill(colors::LINE), before: "\n" });
+                self.items.push(Item { x: self.left, y: self.y, w: self.right - self.left, h: 1, node: None, source: index, kind: Kind::Fill(colors::LINE), before: "\n" });
                 self.y += 1;
                 self.gap = base / 2;
             }
@@ -386,7 +427,7 @@ impl Flow<'_> {
                 self.begin_here();
                 let (first, top, left) = (self.items.len(), self.y, self.left);
                 self.block(index, 0, base * 5 / 4);
-                let bar = Item { x: left, y: top, w: 3, h: self.y - top, node: None, kind: Kind::Fill(colors::LINE), before: "\n" };
+                let bar = Item { x: left, y: top, w: 3, h: self.y - top, node: None, source: index, kind: Kind::Fill(colors::LINE), before: "\n" };
                 self.items.insert(first, bar);
                 self.gap = base * 3 / 4;
             }
@@ -404,7 +445,7 @@ impl Flow<'_> {
                 self.finish_line();
                 self.y += 8;
                 (self.left, self.right, self.x) = (left, right, left);
-                let area = Item { x: left, y: top, w: right - left, h: self.y - top, node: None, kind: Kind::Fill(colors::BOX), before: "\n" };
+                let area = Item { x: left, y: top, w: right - left, h: self.y - top, node: None, source: index, kind: Kind::Fill(colors::BOX), before: "\n" };
                 self.items.insert(first, area);
                 self.gap = base * 3 / 4;
             }
@@ -451,13 +492,14 @@ impl Flow<'_> {
         }
         if node.attribute("id").is_some() || node.name == "a" && node.attribute("name").is_some() {
             let y = self.y + self.gap;
-            self.items.push(Item { x: 0, y, w: 0, h: 0, node: Some(index), kind: Kind::Anchor, before: "\n" });
+            self.items.push(Item { x: 0, y, w: 0, h: 0, node: Some(index), source: index, kind: Kind::Anchor, before: "\n" });
         }
         match (css.split_once("text-align:"), node.attribute("align")) {
             (Some((_, align)), _) => self.style.centered = align.starts_with("center"),
             (None, Some(align)) => self.style.centered = align.eq_ignore_ascii_case("center"),
             _ => {}
         }
+        self.style.source = index;
         true
     }
 
@@ -494,12 +536,12 @@ impl Flow<'_> {
         let Some(line) = self.items[first..].iter().find(|item| item.kind != Kind::Anchor && item.y >= top) else { return };
         let (y, h) = (line.y, line.h);
         let mark = match number {
-            None => Item { x: left + base * 3 / 4, y: y + h * 9 / 16, w: 2, h: 0, node: None, kind: Kind::Dot, before: "\n" },
+            None => Item { x: left + base * 3 / 4, y: y + h * 9 / 16, w: 2, h: 0, node: None, source: index, kind: Kind::Dot, before: "\n" },
             Some(number) => {
                 let text = alloc::format!("{number}.");
                 let w = width(&text, base);
                 let kind = Kind::Text { text, size: base, bold: false, color: colors::DIM, struck: false };
-                Item { x: (left + base * 5 / 4 - w).max(0), y: y + (h - base).max(0) * 3 / 4, w, h: base, node: None, kind, before: "\n" }
+                Item { x: (left + base * 5 / 4 - w).max(0), y: y + (h - base).max(0) * 3 / 4, w, h: base, node: None, source: index, kind, before: "\n" }
             }
         };
         self.items.insert(first, mark);
@@ -539,7 +581,7 @@ impl Flow<'_> {
         let quarters = if quarters.clone().any(|quarters| quarters == 4) { 4 } else { quarters.min().unwrap_or(3) };
         for piece in line {
             let y = self.y + (height - tallest) / 2 + (tallest - piece.h) * quarters / 4;
-            self.items.push(Item { x: piece.x + shift, y, w: piece.w, h: piece.h, node: piece.node, kind: piece.kind, before: self.before });
+            self.items.push(Item { x: piece.x + shift, y, w: piece.w, h: piece.h, node: piece.node, source: piece.source, kind: piece.kind, before: self.before });
         }
         self.y += height;
         self.before = "\n";
@@ -614,8 +656,8 @@ impl Flow<'_> {
         let w = width(new, style.size);
         self.space = false;
         // Se for igual ao que está antes, é o mesmo texto que continua.
-        if let Some(Piece { x, w: before, node, kind: Kind::Text { text, size, bold, color, struck }, .. }) = self.line.last_mut() {
-            if (*node, *size, *bold, *color, *struck) == (style.link, style.size, style.bold, style.color, style.struck) && *x + *before == self.x {
+        if let Some(Piece { x, w: before, node, source, kind: Kind::Text { text, size, bold, color, struck }, .. }) = self.line.last_mut() {
+            if (*node, *source, *size, *bold, *color, *struck) == (style.link, style.source, style.size, style.bold, style.color, style.struck) && *x + *before == self.x {
                 if spaced {
                     text.push(' ');
                 }
@@ -626,7 +668,7 @@ impl Flow<'_> {
             }
         }
         let kind = Kind::Text { text: new.to_string(), size: style.size, bold: style.bold, color: style.color, struck: style.struck };
-        self.line.push(Piece { x: self.x + gap, w, h: style.size, node: style.link, kind });
+        self.line.push(Piece { x: self.x + gap, w, h: style.size, node: style.link, source: style.source, kind });
         self.x += gap + w;
     }
 
@@ -666,7 +708,7 @@ impl Flow<'_> {
             self.x += space;
         }
         self.space = false;
-        self.line.push(Piece { x: self.x, w, h, node, kind });
+        self.line.push(Piece { x: self.x, w, h, node, source: self.style.source, kind });
         self.x += w;
     }
 
@@ -773,6 +815,7 @@ impl Flow<'_> {
             gap: 0,
             top: 0,
             lists: 0,
+            depth: self.depth + 1,
             style,
             base: self.base,
             tables: self.tables + 1,

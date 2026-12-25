@@ -2,6 +2,7 @@
 //! usados por funções que ficam lá dentro.
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -1,5 +1,6 @@
 //! `String` e `RegExp`.
 
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 

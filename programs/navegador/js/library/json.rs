@@ -1,5 +1,6 @@
 //! `JSON`.
 
+use alloc::format;
 use super::*;
 use crate::js::text::Builder;
 

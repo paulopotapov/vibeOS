@@ -146,6 +146,8 @@ struct Cookie {
     below: bool,
     path: String,
     secure: bool,
+    /// O site não quer que os programas da página o vejam.
+    hidden: bool,
     name: String,
     value: String,
 }
@@ -153,8 +155,9 @@ struct Cookie {
 const MAX_COOKIES: usize = 300;
 
 impl Cookies {
-    /// Guarda uma linha `Set-Cookie`.
-    fn learn(&mut self, url: &Url, line: &str) {
+    /// Guarda uma linha `Set-Cookie`. Um programa da página também as pode escrever, mas
+    /// não mexe nos que o site lhe esconde.
+    pub fn learn(&mut self, url: &Url, line: &str, from_server: bool) {
         let mut parts = line.split(';').map(str::trim);
         let Some((name, value)) = parts.next().and_then(|part| part.split_once('=')) else { return };
         let folder = url.path.split('?').next().and_then(|path| path.rsplit_once('/')).map_or("", |(folder, _)| folder);
@@ -163,6 +166,7 @@ impl Cookies {
             below: false,
             path: if folder.is_empty() { String::from("/") } else { folder.to_string() },
             secure: false,
+            hidden: false,
             name: name.trim().to_string(),
             value: value.trim().to_string(),
         };
@@ -180,6 +184,7 @@ impl Cookies {
                 }
                 "path" if value.starts_with('/') => cookie.path = value.to_string(),
                 "secure" => cookie.secure = true,
+                "httponly" => cookie.hidden = true,
                 "max-age" => gone = value.trim().parse::<i64>().is_ok_and(|age| age <= 0),
                 _ => {}
             }
@@ -187,7 +192,11 @@ impl Cookies {
         if cookie.secure && !url.secure || cookie.name.len() + cookie.value.len() > 4096 {
             return;
         }
-        self.0.retain(|old| (&old.name, &old.host, &old.path) != (&cookie.name, &cookie.host, &cookie.path));
+        let same = |old: &Cookie| (&old.name, &old.host, &old.path) == (&cookie.name, &cookie.host, &cookie.path);
+        if !from_server && (cookie.hidden || self.0.iter().any(|old| old.hidden && same(old))) {
+            return;
+        }
+        self.0.retain(|old| !same(old));
         if !gone {
             if self.0.len() == MAX_COOKIES {
                 self.0.remove(0);
@@ -198,14 +207,25 @@ impl Cookies {
 
     /// O que se manda a este site.
     fn header(&self, url: &Url) -> String {
+        let all = self.pairs(url, true);
+        if all.is_empty() { String::new() } else { alloc::format!("Cookie: {all}\r\n") }
+    }
+
+    /// O que os programas de uma página deste site podem ver.
+    #[allow(dead_code)] // Só o navegador os corre.
+    pub fn shown(&self, url: &Url) -> String {
+        self.pairs(url, false)
+    }
+
+    fn pairs(&self, url: &Url, with_hidden: bool) -> String {
         let path = url.path.split('?').next().unwrap_or("/");
         let good = |cookie: &&Cookie| {
             let inside = path.strip_prefix(&cookie.path[..]).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || cookie.path.ends_with('/'));
             let here = if cookie.below { is_below(&url.host, &cookie.host) } else { url.host == cookie.host };
-            here && inside && (url.secure || !cookie.secure)
+            here && inside && (url.secure || !cookie.secure) && (with_hidden || !cookie.hidden)
         };
         let all: Vec<String> = self.0.iter().filter(good).map(|cookie| alloc::format!("{}={}", cookie.name, cookie.value)).collect();
-        if all.is_empty() { String::new() } else { alloc::format!("Cookie: {}\r\n", all.join("; ")) }
+        all.join("; ")
     }
 }
 
@@ -263,58 +283,98 @@ pub fn get<S: Stream>(url: &str, mut open: impl FnMut(&Url) -> Result<S, S::Erro
 /// Igual, mas também pode mandar um formulário, lembra-se do que os sites pedem e
 /// aproveita as ligações. `open` faz uma nova ou embrulha a que lhe derem.
 pub fn send<S: Stream + Into<C>, C>(
-    mut url: Url, mut form: Option<&str>, session: &mut Session<C>, mut open: impl FnMut(&Url, Option<C>) -> Result<S, S::Error>,
+    url: Url, form: Option<&str>, session: &mut Session<C>, open: impl FnMut(&Url, Option<C>) -> Result<S, S::Error>,
 ) -> Result<(Url, Response), Error<S::Error>> {
-    for _ in 0..10 {
+    let mut request = Request::default();
+    if let Some(form) = form {
+        request.method = "POST";
+        request.headers = Vec::from([("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string())]);
+        request.body = form.as_bytes();
+    }
+    request.send(url, session, open)
+}
+
+/// Um pedido com tudo o que se lhe pode pôr.
+pub struct Request<'a> {
+    pub method: &'a str,
+    pub headers: Vec<(String, String)>,
+    pub body: &'a [u8],
+    /// Se o site fica a saber quem pede.
+    pub has_cookies: bool,
+}
+
+impl Default for Request<'_> {
+    fn default() -> Self {
+        Self { method: "GET", headers: Vec::new(), body: &[], has_cookies: true }
+    }
+}
+
+impl Request<'_> {
+    fn write<C>(&self, url: &Url, session: &Session<C>) -> Vec<u8> {
         let usual = url.port == if url.secure { 443 } else { 80 };
         let port = if usual { String::new() } else { alloc::format!(":{}", url.port) };
-        let (method, body) = match form {
-            None => ("GET", String::new()),
-            Some(form) => {
-                ("POST", alloc::format!("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}", form.len()))
-            }
-        };
-        let end = if form.is_some() { "" } else { "\r\n" };
+        let mut head = alloc::format!("{} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n", self.method, url.path, url.host);
         let after = if session.most > 0 { "keep-alive" } else { "close" };
-        let request = alloc::format!(
-            "{method} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n\
-             Accept: text/html, text/plain, image/png, image/jpeg, image/gif, */*;q=0.1\r\nAccept-Language: pt-PT, pt, en\r\n{}Connection: {after}\r\n{end}{body}",
-            url.path,
-            url.host,
-            session.cookies.header(&url),
-        );
-        // Um formulário não se pode mandar duas vezes: vai sempre por uma ligação nova.
-        let mut old = if form.is_none() { session.take(&url) } else { None };
-        let response = loop {
-            let is_old = old.is_some();
-            let mut stream = open(&url, old.take()).map_err(Error::Network)?;
-            match ask(&mut stream, &request) {
-                Ok((response, true)) if session.most > 0 => {
-                    session.keep(&url, stream.into());
-                    break response;
-                }
-                Ok((response, _)) => break response,
-                // O servidor já se tinha cansado de esperar, ou sobrou lixo do pedido
-                // anterior.
-                Err((_, true)) if is_old => {}
-                Err((error, _)) => return Err(error),
-            }
-        };
-        for (_, line) in response.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")) {
-            session.cookies.learn(&url, line);
+        let usual = [
+            ("Accept", "text/html, text/plain, image/png, image/jpeg, image/gif, */*;q=0.1"),
+            ("Accept-Language", "pt-PT, pt, en"),
+            ("Connection", after),
+        ];
+        let own = self.headers.iter().map(|(name, value)| (&name[..], &value[..]));
+        let missing = |(name, _): &(&str, &str)| !self.headers.iter().any(|(other, _)| other.eq_ignore_ascii_case(name));
+        for (name, value) in usual.into_iter().filter(missing).chain(own) {
+            head.push_str(&alloc::format!("{name}: {value}\r\n"));
         }
-        match (response.status, response.header("location")) {
-            (301 | 302 | 303 | 307 | 308, Some(link)) => {
-                url = url.join(link).ok_or(Error::BadUrl)?;
-                // Só o 307 e o 308 querem o formulário outra vez.
-                if response.status <= 303 {
-                    form = None;
-                }
-            }
-            _ => return Ok((url, response)),
+        if self.has_cookies {
+            head.push_str(&session.cookies.header(url));
         }
+        if !self.body.is_empty() || !matches!(self.method, "GET" | "HEAD" | "OPTIONS") {
+            head.push_str(&alloc::format!("Content-Length: {}\r\n", self.body.len()));
+        }
+        head.push_str("\r\n");
+        [head.as_bytes(), self.body].concat()
     }
-    Err(Error::Lost)
+
+    pub fn send<S: Stream + Into<C>, C>(
+        mut self, mut url: Url, session: &mut Session<C>, mut open: impl FnMut(&Url, Option<C>) -> Result<S, S::Error>,
+    ) -> Result<(Url, Response), Error<S::Error>> {
+        for _ in 0..10 {
+            let request = self.write(&url, session);
+            // O que muda alguma coisa no servidor não se pode mandar duas vezes: vai sempre
+            // por uma ligação nova.
+            let mut old = if matches!(self.method, "GET" | "HEAD" | "OPTIONS") { session.take(&url) } else { None };
+            let response = loop {
+                let is_old = old.is_some();
+                let mut stream = open(&url, old.take()).map_err(Error::Network)?;
+                match ask(&mut stream, &request, self.method == "HEAD") {
+                    Ok((response, true)) if session.most > 0 => {
+                        session.keep(&url, stream.into());
+                        break response;
+                    }
+                    Ok((response, _)) => break response,
+                    // O servidor já se tinha cansado de esperar, ou sobrou lixo do pedido
+                    // anterior.
+                    Err((_, true)) if is_old => {}
+                    Err((error, _)) => return Err(error),
+                }
+            };
+            for (_, line) in response.headers.iter().filter(|(name, _)| self.has_cookies && name.eq_ignore_ascii_case("set-cookie")) {
+                session.cookies.learn(&url, line, true);
+            }
+            match (response.status, response.header("location")) {
+                (301 | 302 | 303 | 307 | 308, Some(link)) => {
+                    url = url.join(link).ok_or(Error::BadUrl)?;
+                    // Só o 307 e o 308 querem tudo outra vez.
+                    if response.status <= 303 && self.method != "HEAD" {
+                        (self.method, self.body) = ("GET", &[]);
+                        self.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+                    }
+                }
+                _ => return Ok((url, response)),
+            }
+        }
+        Err(Error::Lost)
+    }
 }
 
 /// Lê aos bocados e guarda o que ainda não se usou.
@@ -378,9 +438,9 @@ impl<S: Stream> Reader<'_, S> {
 
 /// Faz um pedido. Diz também se a ligação serve para outro ou, se correu mal, se vale a
 /// pena tentar por uma nova.
-fn ask<S: Stream>(stream: &mut S, request: &str) -> Result<(Response, bool), (Error<S::Error>, bool)> {
-    let sent = stream.write(request.as_bytes()).map_err(Error::Network);
-    sent.and_then(|()| read_from(&mut Reader { stream, data: Vec::new(), at: 0 })).map_err(|error| {
+fn ask<S: Stream>(stream: &mut S, request: &[u8], is_head: bool) -> Result<(Response, bool), (Error<S::Error>, bool)> {
+    let sent = stream.write(request).map_err(Error::Network);
+    sent.and_then(|()| read_from(&mut Reader { stream, data: Vec::new(), at: 0 }, is_head)).map_err(|error| {
         let was_cut = match &error {
             Error::Network(error) => S::is_cut(error),
             error => matches!(error, Error::BadAnswer),
@@ -391,11 +451,12 @@ fn ask<S: Stream>(stream: &mut S, request: &str) -> Result<(Response, bool), (Er
 
 #[allow(dead_code)] // Só os testes leem uma resposta sem a pedir.
 pub fn read_response<S: Stream>(stream: &mut S) -> Result<Response, Error<S::Error>> {
-    read_from(&mut Reader { stream, data: Vec::new(), at: 0 }).map(|(response, _)| response)
+    read_from(&mut Reader { stream, data: Vec::new(), at: 0 }, false).map(|(response, _)| response)
 }
 
-/// Lê uma resposta. Verdadeiro se a ligação ficar pronta para outra.
-fn read_from<S: Stream>(reader: &mut Reader<'_, S>) -> Result<(Response, bool), Error<S::Error>> {
+/// Lê uma resposta. Verdadeiro se a ligação ficar pronta para outra. As de um `HEAD` dizem
+/// o tamanho do que não mandam.
+fn read_from<S: Stream>(reader: &mut Reader<'_, S>, is_head: bool) -> Result<(Response, bool), Error<S::Error>> {
     let mut is_new;
     let mut response = Response::default();
     loop {
@@ -426,7 +487,7 @@ fn read_from<S: Stream>(reader: &mut Reader<'_, S>) -> Result<(Response, bool), 
         }
     }
     let stays = is_new && !response.header("connection").is_some_and(|value| value.to_ascii_lowercase().contains("close"));
-    if matches!(response.status, 204 | 304) {
+    if is_head || matches!(response.status, 204 | 304) {
         let stays = stays && reader.at == reader.data.len();
         return Ok((response, stays));
     }

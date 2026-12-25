@@ -1,21 +1,27 @@
 //! Lê HTML e faz dele uma árvore. As páginas a sério vêm cheias de enganos: nada aqui
 //! é um erro, só se faz o melhor que se consegue.
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// Mais fundo do que isto, as etiquetas ficam ao lado umas das outras.
 const MAX_DEPTH: usize = 100;
+/// Os programas das páginas podem ir mais fundo, mas nem tudo se segue até lá.
+const MAX_LEVELS: usize = 600;
 const MAX_NODES: usize = 200_000;
 
 pub struct Node {
-    /// Em minúsculas; vazio se for só texto.
+    /// Em minúsculas; vazio se for só texto. Os que não são etiquetas começam por `#`.
     pub name: String,
     pub text: String,
     pub attributes: Vec<(String, String)>,
     pub children: Vec<usize>,
+    pub parent: Option<usize>,
     /// O formulário a que pertence, se for um campo.
     pub form: Option<usize>,
+    /// Há um programa da página que pode saber deste nó.
+    pub is_known: bool,
 }
 
 impl Node {
@@ -25,9 +31,19 @@ impl Node {
 }
 
 /// Uma página. O nó zero tem tudo dentro.
+#[derive(Default)]
 pub struct Document {
     pub nodes: Vec<Node>,
+    /// O que está dentro de cada `<template>`, que não faz parte da página.
+    pub contents: BTreeMap<usize, usize>,
+    /// Nós que ninguém usa. Os de `dropped` ainda podem ter coisas guardadas em nome deles.
+    pub free: Vec<usize>,
+    pub dropped: Vec<usize>,
 }
+
+/// O nome dos comentários, e o dos nós que só servem para levar outros dentro.
+pub const COMMENT: &str = "#comment";
+pub const FRAGMENT: &str = "#fragment";
 
 /// Nunca têm nada dentro, nem etiqueta a fechar.
 fn is_empty_element(name: &str) -> bool {
@@ -64,6 +80,9 @@ fn closes(new: &str, open: &str) -> bool {
 }
 
 fn is_wall(new: &str, open: &str) -> bool {
+    if open.starts_with('#') {
+        return true;
+    }
     match new {
         "li" => matches!(open, "ul" | "ol" | "menu"),
         "dt" | "dd" => open == "dl",
@@ -72,6 +91,10 @@ fn is_wall(new: &str, open: &str) -> bool {
         // Um parágrafo aberto fora de uma tabela continua aberto lá dentro.
         _ => matches!(open, "td" | "th" | "table" | "button" | "li" | "div"),
     }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('\u{a0}', "&nbsp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 struct Reader<'a> {
@@ -84,13 +107,184 @@ struct Reader<'a> {
 
 impl Document {
     pub fn parse(source: &str) -> Self {
-        let mut reader = Reader { rest: source, document: Document { nodes: Vec::new() }, open: Vec::new(), form: None };
-        reader.add(String::new(), String::new(), Vec::new());
-        reader.open.push(0);
-        while !reader.rest.is_empty() && reader.document.nodes.len() < MAX_NODES {
+        let mut document = Document::default();
+        document.create("", "");
+        document.read(source, 0);
+        document
+    }
+
+    /// Lê mais HTML para dentro de um nó.
+    pub fn read(&mut self, source: &str, node: usize) {
+        let mut reader = Reader { rest: source, document: core::mem::take(self), open: Vec::from([node]), form: None };
+        while !reader.rest.is_empty() && reader.document.has_room() {
             reader.step();
         }
-        reader.document
+        *self = reader.document;
+    }
+
+    pub fn has_room(&self) -> bool {
+        self.nodes.len() - self.free.len() < MAX_NODES
+    }
+
+    /// Um nó novo, que ainda não está em lado nenhum.
+    pub fn create(&mut self, name: &str, text: &str) -> usize {
+        let node = Node {
+            name: name.to_string(),
+            text: text.to_string(),
+            attributes: Vec::new(),
+            children: Vec::new(),
+            parent: None,
+            form: None,
+            is_known: false,
+        };
+        if let Some(index) = self.free.pop() {
+            self.nodes[index] = node;
+            return index;
+        }
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    pub fn detach(&mut self, node: usize) {
+        if let Some(parent) = self.nodes[node].parent.take() {
+            self.nodes[parent].children.retain(|child| *child != node);
+        }
+    }
+
+    /// Põe `node` dentro de `parent`, antes de `before` ou no fim. Um nó que só leva outros
+    /// fica vazio, e são eles que entram.
+    pub fn insert(&mut self, parent: usize, node: usize, before: Option<usize>) {
+        let new = if self.nodes[node].name == FRAGMENT {
+            core::mem::take(&mut self.nodes[node].children)
+        } else {
+            self.detach(node);
+            Vec::from([node])
+        };
+        new.iter().for_each(|child| self.nodes[*child].parent = Some(parent));
+        let children = &mut self.nodes[parent].children;
+        let at = before.and_then(|before| children.iter().position(|child| *child == before)).unwrap_or(children.len());
+        children.splice(at..at, new);
+    }
+
+    /// Tira tudo de dentro de um nó. O que nenhum programa conhece fica livre para outros.
+    pub fn clear(&mut self, node: usize) {
+        for child in core::mem::take(&mut self.nodes[node].children) {
+            self.nodes[child].parent = None;
+            let all = self.inside(child);
+            if !all.iter().any(|node| self.nodes[*node].is_known || self.contents.contains_key(node)) {
+                self.dropped.extend(all);
+            }
+        }
+    }
+
+    /// Os nós de `dropped` já não têm nada guardado em lado nenhum.
+    pub fn recycle(&mut self) {
+        self.free.append(&mut self.dropped);
+    }
+
+    pub fn is_inside(&self, node: usize, outer: usize) -> bool {
+        let mut at = Some(node);
+        while let Some(node) = at {
+            if node == outer {
+                return true;
+            }
+            at = self.nodes[node].parent;
+        }
+        false
+    }
+
+    /// Uma cópia, com ou sem o que tem dentro.
+    pub fn copy(&mut self, node: usize, is_deep: bool) -> usize {
+        self.copy_down(node, if is_deep { MAX_LEVELS } else { 0 })
+    }
+
+    fn copy_down(&mut self, node: usize, levels: usize) -> usize {
+        let Node { name, text, .. } = &self.nodes[node];
+        let (name, text) = (name.clone(), text.clone());
+        let new = self.create(&name, &text);
+        self.nodes[new].attributes = self.nodes[node].attributes.clone();
+        if let Some(content) = self.contents.get(&node).copied() {
+            let content = if levels > 0 { self.copy_down(content, levels - 1) } else { self.create(FRAGMENT, "") };
+            self.contents.insert(new, content);
+        }
+        if levels > 0 && self.has_room() {
+            for child in self.nodes[node].children.clone() {
+                let child = self.copy_down(child, levels - 1);
+                self.insert(new, child, None);
+            }
+        }
+        new
+    }
+
+    /// Faz os `<html>`, `<head>` e `<body>` que a página não escreveu, que os programas
+    /// contam com eles.
+    pub fn complete(&mut self, root: usize) {
+        let find = |document: &Self, inside: usize, name: &str| {
+            document.nodes[inside].children.iter().copied().find(|child| document.nodes[*child].name == name)
+        };
+        let html = find(self, root, "html").unwrap_or_else(|| self.create("html", ""));
+        let head = find(self, html, "head").or_else(|| find(self, root, "head")).unwrap_or_else(|| self.create("head", ""));
+        let body = find(self, html, "body").or_else(|| find(self, root, "body")).unwrap_or_else(|| self.create("body", ""));
+        let mut is_start = true;
+        let own = core::mem::take(&mut self.nodes[html].children);
+        for child in core::mem::take(&mut self.nodes[root].children).into_iter().flat_map(|child| if child == html { own.clone() } else { Vec::from([child]) }) {
+            self.nodes[child].parent = None;
+            if child == head || child == body {
+                is_start &= child == head;
+                continue;
+            }
+            let node = &self.nodes[child];
+            let is_blank = node.name.is_empty() && node.text.trim().is_empty();
+            is_start &= is_blank || matches!(&node.name[..], "title" | "meta" | "link" | "style" | "script" | "base" | "template" | COMMENT);
+            self.insert(if is_start { head } else { body }, child, None);
+        }
+        self.insert(html, head, None);
+        self.insert(html, body, None);
+        self.insert(root, html, None);
+    }
+
+    /// O HTML de um nó, com a etiqueta dele ou só o que tem dentro.
+    pub fn html(&self, node: usize, is_outer: bool) -> String {
+        let mut out = String::new();
+        self.write(node, is_outer, MAX_LEVELS, &mut out);
+        out
+    }
+
+    fn write(&self, index: usize, is_outer: bool, levels: usize, out: &mut String) {
+        if levels == 0 {
+            return;
+        }
+        let node = &self.nodes[index];
+        if node.name.is_empty() && index != 0 {
+            let is_raw = node.parent.is_some_and(|parent| is_raw(&self.nodes[parent].name) && !matches!(&self.nodes[parent].name[..], "textarea" | "title"));
+            out.push_str(&if is_raw { node.text.clone() } else { escape(&node.text) });
+            return;
+        }
+        if node.name == COMMENT {
+            *out += "<!--";
+            *out += &node.text;
+            *out += "-->";
+            return;
+        }
+        let has_tag = is_outer && !node.name.is_empty() && !node.name.starts_with('#');
+        if has_tag {
+            out.push('<');
+            *out += &node.name;
+            for (name, value) in &node.attributes {
+                *out += &alloc::format!(" {name}=\"{}\"", value.replace('&', "&amp;").replace('\u{a0}', "&nbsp;").replace('"', "&quot;"));
+            }
+            out.push('>');
+            if is_empty_element(&node.name) {
+                return;
+            }
+        }
+        let content = self.contents.get(&index).map(|content| &self.nodes[*content].children);
+        node.children.iter().chain(content.into_iter().flatten()).for_each(|child| self.write(*child, true, levels - 1, out));
+        if has_tag {
+            *out += "</";
+            *out += &node.name;
+            out.push('>');
+        }
     }
 
     /// Todos os nós dentro deste, pela ordem da página.
@@ -108,13 +302,31 @@ impl Document {
     pub fn text(&self, node: usize) -> String {
         let mut text = String::new();
         for index in self.inside(node) {
-            text.push_str(&self.nodes[index].text);
+            if self.nodes[index].name.is_empty() {
+                text.push_str(&self.nodes[index].text);
+            }
         }
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     pub fn find(&self, name: &str) -> Option<usize> {
-        self.nodes.iter().position(|node| node.name == name)
+        self.inside(0).into_iter().find(|node| self.nodes[*node].name == name)
+    }
+
+    /// O formulário de um campo: o que o tem dentro, o que ele diz ser o dele, ou o que
+    /// estava aberto quando ele apareceu.
+    pub fn form(&self, node: usize) -> Option<usize> {
+        if let Some(name) = self.nodes[node].attribute("form") {
+            return self.inside(0).into_iter().find(|form| self.nodes[*form].name == "form" && self.nodes[*form].attribute("id") == Some(name));
+        }
+        let mut at = self.nodes[node].parent;
+        while let Some(outer) = at {
+            if self.nodes[outer].name == "form" {
+                return Some(outer);
+            }
+            at = self.nodes[outer].parent;
+        }
+        self.nodes[node].form.filter(|form| self.nodes[*form].name == "form" && self.is_inside(*form, 0))
     }
 
     pub fn title(&self) -> Option<String> {
@@ -124,10 +336,12 @@ impl Document {
 
 impl<'a> Reader<'a> {
     fn add(&mut self, name: String, text: String, attributes: Vec<(String, String)>) -> usize {
-        let index = self.document.nodes.len();
-        self.document.nodes.push(Node { name, text, attributes, children: Vec::new(), form: self.form });
-        if let Some(parent) = self.open.last() {
-            self.document.nodes[*parent].children.push(index);
+        let index = self.document.create(&name, &text);
+        let parent = self.open.last().copied();
+        let node = &mut self.document.nodes[index];
+        (node.attributes, node.parent, node.form) = (attributes, parent, self.form);
+        if let Some(parent) = parent {
+            self.document.nodes[parent].children.push(index);
         }
         index
     }
@@ -153,7 +367,8 @@ impl<'a> Reader<'a> {
         };
         if let Some(rest) = tag.strip_prefix("!--") {
             self.rest = rest;
-            self.until("-->");
+            let text = self.until("-->");
+            self.add(COMMENT.to_string(), text.to_string(), Vec::new());
         } else if tag.starts_with(['!', '?']) {
             self.until(">");
         } else if let Some(rest) = tag.strip_prefix('/') {
@@ -190,13 +405,17 @@ impl<'a> Reader<'a> {
         }
         if self.open.len() < MAX_DEPTH {
             self.open.push(node);
+            if name == "template" {
+                let content = self.document.create(FRAGMENT, "");
+                self.document.contents.insert(node, content);
+                self.open.push(content);
+            }
         }
         if is_raw(&name) {
             let text = self.raw(&name);
             let text = if matches!(&name[..], "textarea" | "title") { decode(text) } else { text.to_string() };
-            let parent = self.document.nodes.len();
-            self.document.nodes.push(Node { name: String::new(), text, attributes: Vec::new(), children: Vec::new(), form: None });
-            self.document.nodes[node].children.push(parent);
+            let text = self.document.create("", &text);
+            self.document.insert(node, text, None);
             self.close(&name);
         }
     }
@@ -223,7 +442,7 @@ impl<'a> Reader<'a> {
             self.form = None;
         }
         // Um `</b>` perdido não fecha a tabela onde está.
-        let last = self.open.iter().rposition(|node| self.name(*node) == name && *node != 0);
+        let last = self.open.iter().skip(1).rposition(|node| self.name(*node) == name).map(|at| at + 1);
         if let Some(at) = last {
             let wall = |node: &usize| matches!(self.name(*node), "table" | "td" | "th");
             if matches!(name, "table" | "body" | "html" | "tr" | "tbody" | "thead" | "tfoot") || !self.open[at + 1..].iter().any(wall) {

@@ -21,6 +21,9 @@ mod html;
 mod http;
 #[path = "../src/net/mod.rs"]
 mod net;
+#[path = "../programs/navegador/selector.rs"]
+#[allow(dead_code)]
+mod selector;
 #[path = "../programs/navegador/page.rs"]
 mod page;
 #[path = "../src/picture/mod.rs"]
@@ -2106,5 +2109,30 @@ fn javascript_answers_like_node() {
             }
             assert_eq!(said, right);
         }
+    }
+}
+
+/// O que o seletor apanha, pelos ids.
+#[test]
+fn selectors_find_what_browsers_find() {
+    let source = "<div id=a class='x y'><p id=b lang=pt-PT>1<p id=c class=y data-k='A b'>2<ul id=d><li id=e><li id=f class='md:flex'><li id=g></ul>\
+        <a id=h href='/x.png'>l</a><a id=i>m</a><!-- nada --></div><form id=j><input id=k type=checkbox checked><input id=l disabled></form><span id=m></span>";
+    let document = html::Document::parse(source);
+    let all = |text: &str| -> String {
+        let selector = selector::Selector::parse(text).unwrap_or_else(|| panic!("{text}"));
+        document.select(0, &selector, false, None).iter().map(|node| document.nodes[*node].attribute("id").unwrap()).collect::<Vec<_>>().join("")
+    };
+    for (text, right) in [
+        ("p", "bc"), ("#a .y", "c"), (".x.y", "a"), ("div > p", "bc"), ("p + p", "c"), ("p ~ ul", "d"), ("ul li", "efg"), ("a[href]", "h"),
+        ("[href$='.png']", "h"), ("[lang|=pt]", "b"), ("[data-k~=b]", "c"), ("[data-k=\"a B\" i]", "c"), ("li:first-child", "e"), ("li:last-child", "g"),
+        ("li:nth-child(odd)", "eg"), ("li:nth-child(2n)", "f"), ("li:nth-child(n+2)", "fg"), ("li:nth-last-child(-n + 2)", "fg"), ("li:not(:first-child, .z)", "fg"),
+        ("div:has(> ul) > a", "hi"), ("form:has(ul)", ""), (":is(p, ul):not(#b)", "cd"), (".md\\:flex", "f"), ("input:checked", "k"), ("input:disabled, span", "lm"),
+        ("a:only-child", ""), ("p:first-of-type", "b"), ("a:last-of-type", "i"), ("span:empty", "m"), ("*", "abcdefghijklm"), ("P , UL", "bcd"), (":not(*)", ""),
+        ("li:hover", ""), ("#a li:nth-of-type(3)", "g"),
+    ] {
+        assert_eq!(all(text), right, "{text}");
+    }
+    for wrong in ["", " ", ">", "p >", "p,", "[", "[a", "p:nada", "..x", "#", ":not(", ":nth-child(x)", "p)", "a[b=c", "{}"] {
+        assert_eq!(selector::Selector::parse(wrong), None, "{wrong}");
     }
 }

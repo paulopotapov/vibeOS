@@ -584,7 +584,10 @@ impl Machine {
             if let Class::Promise(inside) = &self.heap[promise].class {
                 if let (false, State::Broken(reason)) = (inside.is_handled, &inside.state) {
                     let reason = reason.clone();
-                    self.complain(&reason);
+                    let who = self.refused.clone();
+                    if !self.is_function(&who) || self.call(&who, &Value::Undefined, &[promise.into(), reason.clone()]).is_err() {
+                        self.complain(&reason);
+                    }
                 }
             }
         }

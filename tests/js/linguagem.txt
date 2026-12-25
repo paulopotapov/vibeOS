@@ -143,3 +143,7 @@ bloco 3
 3
 p:magia 8
 SyntaxError
+AsyncFunction true undefined [object AsyncFunction] [object GeneratorFunction]
+1,2
+true
+3

@@ -192,6 +192,7 @@ pub fn answer(frame: &mut Frame) -> i64 {
             None => Err(NOT_FOUND),
         },
         WATCH => watch(program, (a, b), (c, d), e, f),
+        DATE if a > 0 => Ok(clock::zone().local(a) as i64),
         DATE => Ok(clock::date() as i64),
         WINDOW_TITLE => program.text(a, b).and_then(|title| {
             program.window()?.set_title(&clean_title(&title));

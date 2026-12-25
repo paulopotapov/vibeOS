@@ -1,5 +1,6 @@
 //! `Number`, `BigInt` e `Math`.
 
+use alloc::format;
 use super::*;
 use crate::js::convert::truncate;
 use crate::js::machine::{power, to_int32};

@@ -110,6 +110,9 @@ pub enum Proto {
     ListIterator,
     Generator,
     AsyncGenerator,
+    AsyncFunction,
+    GeneratorFunction,
+    AsyncGeneratorFunction,
     Buffer,
     View,
     /// O primeiro dos nove tipos de números; os outros vêm a seguir.
@@ -151,6 +154,8 @@ pub struct Machine {
     pub is_stopped: bool,
     /// Promessas que correram mal sem ninguém a tratar disso, e o que se diz delas.
     pub unhandled: Vec<Ref>,
+    /// Quem quer saber delas, com a promessa e a razão. Tem de estar em `roots`.
+    pub refused: Value,
     pub complaints: Vec<String>,
     /// As listas que se estão a passar a texto.
     pub joining: Vec<Ref>,
@@ -197,6 +202,7 @@ impl Machine {
             ticks: 0,
             is_stopped: false,
             unhandled: Vec::new(),
+            refused: Value::Undefined,
             complaints: Vec::new(),
             joining: Vec::new(),
             symbols: Vec::new(),
@@ -1051,7 +1057,13 @@ impl Machine {
                         if capture.is_local { self.stack[base + at].object().unwrap_or(Ref(0)) } else { outside[at] }
                     });
                     let closure = Closure { outside: captured.collect(), code: inner, home: None, fields: None };
-                    let function = self.add(Class::Closure(Box::new(closure)), self.proto(Proto::Function));
+                    let proto = match (closure.code.is_async, closure.code.is_generator) {
+                        (false, false) => Proto::Function,
+                        (true, false) => Proto::AsyncFunction,
+                        (false, true) => Proto::GeneratorFunction,
+                        (true, true) => Proto::AsyncGeneratorFunction,
+                    };
+                    let function = self.add(Class::Closure(Box::new(closure)), self.proto(proto));
                     self.stack.push(function.into());
                 }
                 Op::Class => {
