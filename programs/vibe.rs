@@ -41,6 +41,7 @@ fn read(name: &str) -> Result<String, String> {
         Ok(Ok(source)) => Ok(source),
         Ok(Err(_)) => Err("não é texto".into()),
         Err(abi::NOT_FOUND) => Err("não existe".into()),
+        Err(abi::DENIED) => Err("não deste autorização".into()),
         Err(_) => Err("não é um ficheiro".into()),
     }
 }

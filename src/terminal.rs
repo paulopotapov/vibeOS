@@ -349,6 +349,23 @@ fn capture_text(capture: &mut String, text: &str) {
     }
 }
 
+/// Deita fora o que se escreveu e ainda ninguém leu.
+pub fn forget_typed() {
+    let number = scheduler::terminal();
+    if number == SERIAL {
+        uart::collect();
+    }
+    with(number, |terminal| terminal.len = 0);
+}
+
+/// Mostra mesmo que o comando esteja a seguir a outro por `|`: é uma pergunta.
+pub fn write_past_pipes(text: &str) {
+    let number = scheduler::terminal();
+    let capture = with(number, |terminal| terminal.capture.take());
+    write_str(text);
+    with(number, |terminal| terminal.capture = capture);
+}
+
 /// O texto sai inteiro: nenhuma outra tarefa consegue escrever a meio.
 pub fn write_str(text: &str) {
     let _guard = IrqGuard::new();

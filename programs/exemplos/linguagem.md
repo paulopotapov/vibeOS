@@ -93,6 +93,13 @@ Som: play("do re mi:2") toca notas sem parar o programa; play(notas, 90) é a ou
   algo; silence() cala tudo.
 Tempo: time() em milissegundos, date() em segundos desde 1970, sleep(ms), exit()
 
+## O que um programa pode fazer
+
+Na pasta onde está o ficheiro .vibe, tudo menos mudar outros programas. Também pode
+usar os ficheiros que escreveres a seguir ao nome dele. Para o resto, ler e guardar
+noutras pastas, fetch e request, o sistema pergunta-te. Se disseres que não, o
+programa para com um erro; fetch(url, texto) fica com o texto.
+
 ## Janelas
 
     window("Título", 400, 300)

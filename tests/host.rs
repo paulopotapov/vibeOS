@@ -32,6 +32,8 @@ mod secure;
 mod abi;
 #[path = "../src/pipes.rs"]
 mod pipes;
+#[path = "../src/rights.rs"]
+mod rights;
 mod sound;
 #[path = "../src/tls/mod.rs"]
 mod tls;
@@ -1495,4 +1497,72 @@ mod pages {
         let moved = "HTTP/1.1 301 X\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n";
         assert_eq!(http::get("a.pt", |_| Ok(Script(moved.into(), 9))), Err(Error::Lost));
     }
+}
+
+#[test]
+fn programs_ask_before_leaving_home() {
+    use rights::{Rights, Verdict::*, Wish::*};
+    let none = String::new;
+    let named = vec!["/fotos/a.png".to_string()];
+    let mut game = Rights::built_in("vibe", "\"jogo.vibe\" /fotos/a.png", false, named.clone());
+    // O primeiro ficheiro que o compilador lê é o próprio programa.
+    assert_eq!(game.judge(Read("/jogos/jogo.vibe"), none), Yes);
+    assert_eq!(game.who(), "/jogos/jogo.vibe");
+    assert_eq!(game.judge(Read("/outra/coisas.vibe"), none), Yes);
+    assert_eq!(game.judge(Read("/outra/segredo.txt"), none), Ask);
+    game.stop_compiling();
+    assert_eq!(game.judge(Read("/outra/coisas.vibe"), none), Ask);
+
+    // Na pasta dele faz o que quiser, menos mudar programas.
+    assert_eq!(game.judge(Write("/jogos/pontos.txt"), none), Yes);
+    assert_eq!(game.judge(Write("/jogos/mapas/1.txt"), none), Yes);
+    assert_eq!(game.judge(Write("/jogos/jogo.vibe"), none), Ask);
+    assert_eq!(game.judge(Read("/jogos2/x"), none), Ask);
+    // O que lhe deram, e só isso.
+    assert_eq!(game.judge(Read("/fotos/a.png"), none), Yes);
+    assert_eq!(game.judge(Read("/fotos/b.png"), none), Ask);
+
+    // Uma resposta serve para a pasta, mas ler não é mudar.
+    game.remember(Read("/fotos/b.png"), true);
+    assert_eq!(game.judge(Read("/fotos/c.png"), none), Yes);
+    assert_eq!(game.judge(Write("/fotos/c.png"), none), Ask);
+    assert_eq!(game.judge(Read("/fotos/dentro/c.png"), none), Ask);
+
+    // As respostas guardadas são de cada programa.
+    let saved = |line: &'static str| move || line.to_string();
+    assert_eq!(game.judge(Connect("a.pt"), saved("/jogos/jogo.vibe = ligar a.pt")), Yes);
+    assert_eq!(game.judge(Connect("b.pt"), saved("/jogos/jogo.vibe = ligar a.pt")), Ask);
+    assert_eq!(game.judge(Connect("a.pt"), saved("/jogos/outro.vibe = ligar a.pt")), Ask);
+    assert_eq!(game.judge(Listen(80), saved("/jogos/jogo.vibe = tudo")), Yes);
+    // Nem com tudo se mexe naquilo que guarda as respostas.
+    for path in ["/permissoes.txt", "/certificados/meu.pem", "/definicoes.txt"] {
+        assert_eq!(game.judge(Write(path), saved("/jogos/jogo.vibe = tudo")), No);
+    }
+
+    // Quem insiste depois de três negas já nem pergunta.
+    game.remember(Connect("a.pt"), false);
+    assert_eq!(game.judge(Connect("a.pt"), none), No);
+    assert_eq!(game.judge(Connect("b.pt"), none), Ask);
+    game.remember(Connect("b.pt"), false);
+    game.remember(Connect("c.pt"), false);
+    assert_eq!(game.judge(Connect("d.pt"), none), No);
+
+    // Na raiz, só os ficheiros soltos são da pasta dele.
+    let mut loose = Rights::stranger("/solto", Vec::new());
+    assert_eq!(loose.judge(Write("/notas.txt"), none), Yes);
+    assert_eq!(loose.judge(Read("/fotos/a.png"), none), Ask);
+    assert_eq!(loose.judge(Read("/permissoes.txt"), none), Ask);
+    assert_eq!(loose.judge(Write("/permissoes.txt"), none), No);
+    assert_eq!(loose.line(Listen(80)).unwrap(), "/solto = atender 80");
+    assert_eq!(Rights::stranger("/a = tudo", Vec::new()).line(Listen(80)), None);
+    assert_eq!(loose.line(Connect("a\n/x = tudo")), None);
+
+    // Os que vêm com o sistema só fazem o que lhes compete.
+    let mut browser = Rights::built_in("navegador", "", false, Vec::new());
+    assert_eq!(browser.judge(Write("/transferencias/a.zip"), none), Yes);
+    assert_eq!(browser.judge(Write("/transferencias2/a.zip"), none), No);
+    assert_eq!(browser.judge(Write("/jogos/jogo.vibe"), none), No);
+    let mut checker = Rights::built_in("vibe", "x", true, Vec::new());
+    assert_eq!(checker.judge(Connect("a.pt"), none), No);
+    assert_eq!(Rights::built_in("vibe", "", false, Vec::new()).judge(Connect("a.pt"), none), Yes);
 }

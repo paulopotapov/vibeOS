@@ -1122,13 +1122,18 @@ extern "C" fn read(name: &Object) -> *mut Object {
         Ok(Err(_)) => explain("não é texto"),
         Err(abi::NOT_FOUND) => explain("não existe"),
         Err(abi::NO_ROOM) => explain("é grande demais"),
+        Err(abi::DENIED) => explain("não deste autorização"),
         Err(_) => explain("não é um ficheiro"),
     }
 }
 
 extern "C" fn save(name: &Object, text: &Object) {
     if let Err(error) = system::write_file(name.text(), text.text().as_bytes()) {
-        let reason = if error == abi::NO_ROOM { "não cabe no disco" } else { "o nome não serve" };
+        let reason = match error {
+            abi::NO_ROOM => "não cabe no disco",
+            abi::DENIED => "não deste autorização",
+            _ => "o nome não serve",
+        };
         fail(&alloc::format!("não consegui guardar {}: {reason}", name.text()));
     }
 }
@@ -1167,6 +1172,7 @@ fn get(url: &str) -> Result<String, String> {
 
 fn explain_network(error: i64) -> &'static str {
     match error {
+        abi::DENIED => "não deste autorização",
         abi::NO_NETWORK => "não há rede",
         abi::NO_SUCH_NAME => "esse nome não existe",
         abi::NO_ANSWER => "não respondeu",

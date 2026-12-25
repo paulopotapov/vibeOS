@@ -22,7 +22,8 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 - **Apps**: Ficheiros, Navegador, Editor, Terminal, Calculadora, Desenho, Música, Cobra e Tarefas.
 - **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. O Editor mostra os erros enquanto se escreve. No terminal, `vibe` sozinho corre cada linha assim que se escreve. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
 - **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
-- **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr, abre `http://localhost:8000` no teu computador.
+- **Permissões**: um programa mexe à vontade na pasta dele. Para ler ou mudar outras, ligar-se a um site ou atender ligações, o sistema pergunta-te: não, só desta vez ou sempre. `permissions` mostra o que deixaste, `permissions allow jogo.vibe` deixa tudo e `permissions forget jogo.vibe` volta atrás.
+- **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr e autorizado, abre `http://localhost:8000` no teu computador.
 - **Navegador**: páginas da internet ou do disco, com imagens (PNG, JPEG e GIF parado), ligações, tabelas, formulários e procura. Não corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.
 - **Som**: a app Música faz batidas e melodias em quadrados. No terminal, `play do re mi:2` toca notas e `play musica.wav` um ficheiro; os programas `.vibe` também podem tocar. O volume está na barra de cima. Precisa da QEMU 8.2 ou mais nova.
 - **Ficheiros com versões**: o disco guarda versões inteiras e volta a qualquer uma, com `save`, `versions` e `restore` ou no botão Versões. Apagar uma pasta guarda uma versão antes. Desligar a meio de uma escrita não estraga nada.
@@ -34,7 +35,7 @@ As outras apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, 
 
 O https usa TLS 1.3 escrito de raiz aqui, e ninguém de fora o reviu: serve para aprender e para ler páginas, não para palavras-passe a sério. Confia nas autoridades da lista da Mozilla e nas que puseres em `/certificados`. Não sabe se um certificado foi cancelado, nem fala com sites que só tenham TLS 1.2.
 
-Ainda não tem: contas e permissões.
+Ainda não tem contas: quem se senta ao teclado é o dono.
 
 ## Como está feito
 
@@ -53,7 +54,7 @@ Rust, em `src/`:
 - **Base**: `machine` e `dtb` perguntam à VM que memória e dispositivos tem. `paging` constrói as tabelas: código que não se altera, dados que não se executam e uma página de guarda por baixo de cada pilha. `heap` reserva e liberta memória.
 - **Tarefas**: `scheduler` corre a tarefa que menos CPU gastou e o relógio obriga-as a trocar 100 vezes por segundo. `cpus` liga os outros CPUs, que tiram trabalho da mesma fila: várias tarefas correm mesmo ao mesmo tempo. `sync` guarda o que várias usam. Um `IrqGuard` (em `arch`) garante que mais nenhum CPU mexe no mesmo.
 - **Ficheiros**: `fs` nunca escreve por cima do que está em uso (copy-on-write) e confirma uma soma de cada bloco que lê. `disk` e `virtio` falam com o disco.
-- **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos, `vibe/` é o compilador da linguagem e `navegador/` lê o HTML e arruma a página.
+- **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. `rights` decide o que cada um pode fazer sem perguntar, e `permissions` pergunta e guarda as respostas em `/permissoes.txt`, onde nenhum programa escreve. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos, `vibe/` é o compilador da linguagem e `navegador/` lê o HTML e arruma a página.
 - **Rede**: `net/` são os protocolos, do ARP ao TCP, sem saber nada da placa: os testes ligam dois por um cabo simulado que perde pacotes. `nic` é o driver, `network` a tarefa que trata de tudo e `http` pede as páginas.
 - **https**: `crypto/` são as contas (SHA-2, ChaCha20-Poly1305, AES-GCM, X25519, e confirmar assinaturas RSA e ECDSA), `tls/` a conversa e os certificados. `random` faz números secretos a partir do acaso que a VM dá. `tools/roots.py` renova a lista de autoridades.
 - **Ecrã**: `gpu` e `input` são os drivers; `canvas` desenha; `font` são letras próprias, feitas de traços; `desktop` junta as janelas. Cada app em `src/apps/` corre na sua tarefa e pinta a sua janela: se encravar, o resto continua e o segundo clique em fechar acaba com ela.

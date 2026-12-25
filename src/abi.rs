@@ -130,6 +130,8 @@ pub const NOT_FOUND: i64 = -2;
 pub const NO_ROOM: i64 = -3;
 pub const REFUSED: i64 = -4;
 pub const INTERRUPTED: i64 = -5;
+/// O utilizador não deixa, ou não é coisa que um programa possa fazer.
+pub const DENIED: i64 = -6;
 /// Erros da rede.
 pub const NO_NETWORK: i64 = -10;
 pub const NO_SUCH_NAME: i64 = -11;

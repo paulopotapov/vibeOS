@@ -13,7 +13,9 @@ use crate::http::Stream;
 use crate::keys::Key;
 use crate::net;
 use crate::network::{Line, Server};
+use crate::permissions;
 use crate::program::{self, Frame, Program};
+use crate::rights::Wish;
 use crate::terminal::{self, Keyboard};
 use crate::{clipboard, clock, files, random, scheduler, sound};
 
@@ -97,6 +99,7 @@ pub fn answer(frame: &mut Frame) -> i64 {
         MEMORY => program.grow(a as usize).map(|address| address as i64).ok_or(NO_ROOM),
         ARGUMENTS => program.arguments.clone().pipe(|text| program.give(text.as_bytes(), a, b)),
         FILE_READ => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Read(&path))?;
             let data = files::with(|fs| {
                 if fs.stat(&path)?.size > MAX_FILE as u64 {
                     return Err(fs::Error::TooBig);
@@ -106,6 +109,7 @@ pub fn answer(frame: &mut Frame) -> i64 {
             program.give(&data.map_err(code)?, c, d)
         }),
         FILE_WRITE => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Write(&path))?;
             let data = program.copy(c, d, MAX_FILE)?;
             files::with(|fs| fs.write(&path, &data)).map_err(code)?;
             Ok(0)
@@ -140,9 +144,9 @@ pub fn answer(frame: &mut Frame) -> i64 {
             Ok(0)
         }),
         NET_LISTEN => match u16::try_from(a) {
-            Ok(port) if port > 0 && program.server.is_none() => Server::open(port).map_err(network_code).map(|server| {
-                program.server = Some(ManuallyDrop::new(server));
-                0
+            Ok(port) if port > 0 && program.server.is_none() => permissions::check(program, Wish::Listen(port)).and_then(|()| {
+                program.server = Some(ManuallyDrop::new(Server::open(port).map_err(network_code)?));
+                Ok(0)
             }),
             _ => Err(BAD_ARGUMENT),
         },
@@ -177,6 +181,7 @@ pub fn answer(frame: &mut Frame) -> i64 {
         }
         PASTE => Err(REFUSED),
         FOLDER => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Write(&path))?;
             files::with(|fs| fs.make_directory(&path)).map_err(code)?;
             Ok(0)
         }),
@@ -270,6 +275,7 @@ fn net_open(program: &mut Program, name: u64, len: u64, port: u64, secure: bool)
     if program.connections.iter().all(Option::is_some) {
         return Err(NO_ROOM);
     }
+    permissions::check(program, Wish::Connect(&name.to_lowercase()))?;
     let connection = Line::open(&name, port, secure).map_err(network_code)?;
     program.keep(connection)
 }

@@ -203,12 +203,23 @@ def main(qemu: str, image: str) -> None:
             check("um bit trocado pelo caminho nota-se", "ERRO" in shown and "nao existe" in vm.run("cat estragado.bin"), shown)
         check("um endereço mal escrito", "bem escrito" in vm.run("fetch ftp://a/"))
         vm.save("rede.vibe", f'print(fetch("{home}/ola"), len(fetch("{home}/grande")))\nprint(fetch("{home}/nada", "nada feito"), fetch("{safe}/ola"))\nfetch("{home}/nada")')
+        vm.send("rede.vibe\r")
+        question = vm.until("ao? ")
+        check("pergunta antes de um programa ir à rede", "/rede.vibe quer ligar-se a " in question, question)
+        vm.send("t")
+        vm.until("quer ligar-se a casa.teste")
+        vm.until("ao? ")
+        vm.send("t")
+        vm.until("vibeOS> ", timeout=60)
+        # Com "todas as vezes", à segunda já não pergunta.
         shown = vm.run("rede.vibe", timeout=60)
         # Não é texto UTF-8, por isso cada byte passa a uma letra.
         check("fetch num programa", shown.startswith(f"Olá da rede!\n {len(BIG)}\nnada feito Olá da rede!\n\nrede.vibe, linha 3: "), shown)
 
         vm.send("exemplos/servidor.vibe\r")
-        vm.until("porta 8000")
+        vm.until("para a porta 8000.")
+        vm.until("ao? ")
+        vm.send("s")
         for number in range(1, 30):
             page = visit(door, patient=number == 1)
             assert f"visita número {number}" in page, page

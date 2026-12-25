@@ -15,6 +15,7 @@ use crate::elf;
 use crate::line::History;
 use crate::network::{Line, Server};
 use crate::paging::{Access, Pages, Space, PAGE, PROGRAMS};
+use crate::rights::Rights;
 use crate::scheduler::{self, Id};
 use crate::text::Text;
 use crate::{memory, syscalls};
@@ -87,6 +88,8 @@ pub struct Program {
     /// Quem trata da rede repara que o programa acabou e fecha-as.
     pub connections: [Option<ManuallyDrop<Line>>; 8],
     pub server: Option<ManuallyDrop<Server>>,
+    /// O que pode fazer sem perguntar.
+    pub rights: Rights,
     /// O que já lhe escreveram, para as setas.
     pub history: History,
     /// Acabaram de carregar em Ctrl+V na janela dele.
@@ -109,7 +112,7 @@ pub enum Refusal {
 }
 
 /// Prepara um programa e põe-no a correr no terminal desta tarefa.
-pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Result<(Id, Arc<Outcome>), Refusal> {
+pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights: Rights) -> Result<(Id, Arc<Outcome>), Refusal> {
     let program = elf::parse(image).ok_or(Refusal::NotProgram)?;
     let mut space = Space::new().ok_or(Refusal::NoRoom)?;
     for segment in &program.segments {
@@ -139,6 +142,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Resu
         window: None,
         connections: [const { None }; 8],
         server: None,
+        rights,
         history: History::EMPTY,
         can_paste: false,
         entry: program.entry,
@@ -177,6 +181,7 @@ impl Program {
         let (start, size) = (self.code_end, pages.count() * PAGE);
         self.space.map(start, pages, Access::ProgramCode)?;
         self.code_end += size;
+        self.rights.stop_compiling();
         Some(start)
     }
 

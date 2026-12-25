@@ -3,8 +3,10 @@
 
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use crate::program::{self, Outcome};
+use crate::rights::Rights;
 use crate::scheduler::{self, Id};
 use crate::{abi, built_in, clock};
 
@@ -52,7 +54,7 @@ impl Checker {
             self.due = None;
             let request = alloc::format!("{}{path}\n{}", abi::CHECK, text());
             let folder = path.rfind('/').map_or("/", |at| &path[..at.max(1)]);
-            self.running = built_in::find("vibe").and_then(|image| program::start("conferir", image, &request, folder).ok());
+            self.running = built_in::find("vibe").and_then(|image| program::start("conferir", image, &request, folder, Rights::built_in("vibe", &request, true, Vec::new())).ok());
         }
     }
 

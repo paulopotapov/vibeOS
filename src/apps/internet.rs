@@ -2,13 +2,18 @@
 //! que ele faz está em `programs/navegador.rs`.
 
 use crate::canvas::{Canvas, Rect};
+use alloc::vec::Vec;
+
 use crate::program::{self, Ending};
+use crate::rights::Rights;
 use crate::{built_in, desktop, scheduler};
 
 /// Se lhe derem um endereço ou um ficheiro, começa por aí.
 pub extern "C" fn run(argument: usize) {
     let place = super::take_path(argument).unwrap_or_default();
-    let started = built_in::find("navegador").map(|image| program::start("navegador", image, &place, "/"));
+    let started = built_in::find("navegador").map(|image| {
+        program::start("navegador", image, &place, "/", Rights::built_in("navegador", &place, false, Vec::new()))
+    });
     let Some(Ok((id, outcome))) = started else {
         return desktop::notify(format_args!("O Navegador nao cabe na memoria"));
     };

@@ -10,6 +10,7 @@ mod internet;
 mod monitor;
 mod music;
 mod paint;
+pub mod question;
 mod snake;
 mod terminal;
 

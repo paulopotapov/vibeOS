@@ -129,6 +129,45 @@ def programs(vm: Desktop) -> None:
     close(vm, "Editor")
 
 
+def permissions(vm: Desktop) -> None:
+    """Um programa numa janela que quer ler fora da pasta dele."""
+    vm.run("mkdir perguntas")
+    vm.run("mkdir fora")
+    vm.run("write fora/a.txt mar")
+    vm.save("perguntas/ver.vibe", 'save("leu.txt", "nada")\nwindow("Ver", 300, 200)\nclear(0x123456)\nframe(16)\nlet a = read("/fora/a.txt")\nsave("leu.txt", a)\nwhile frame(16) { clear(0xfedcba) }')
+
+    def ask() -> tuple[int, int]:
+        x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+        eventually("abre a pergunta", lambda: vm.picture().at(x + 2, y + 5) == 0xF2B84B or vm.picture().at(*[a + b for a, b in zip(vm.window(), (2, 5))]) == 0xF2B84B)
+        return vm.window()
+
+    def finish() -> None:
+        # O programa acaba e fica o terminal onde correu.
+        close(vm, "Terminal")
+
+    opening(vm, "Editor", lambda: vm.run("open perguntas/ver.vibe"))
+    x, y = ask()
+    vm.keys("ret")
+    x, y = vm.window()
+    check("carregar logo não conta", vm.picture().at(x + 2, y + 5) == 0xF2B84B)
+    time.sleep(0.8)
+    vm.keys("ret")
+    eventually("Enter sem escolher é não", lambda: "vibe" not in vm.run("tasks"))
+    check("e o programa não leu", vm.run("cat perguntas/leu.txt") == "nada\n", vm.run("cat perguntas/leu.txt"))
+    finish()
+    x, y = ask()
+    time.sleep(0.8)
+    vm.click(x + 420, y + 140)
+    eventually("Sempre deixa ler", lambda: vm.run("cat perguntas/leu.txt") == "mar\n")
+    check("e fica guardado", vm.run("permissions") == "/perguntas/ver.vibe = ler /fora\n", vm.run("permissions"))
+    eventually("a janela do programa volta à frente", lambda: vm.picture().at(*[a + 20 for a in vm.window()]) == 0xFEDCBA)
+    x, y = vm.window()
+    vm.click(x + 18, y - 16)
+    eventually("fecha o programa", lambda: "vibe" not in vm.run("tasks"))
+    finish()
+    close(vm, "Editor")
+
+
 def browser(vm: Desktop) -> None:
     vm.run("mkdir aaa")
     vm.run("write aaa/dentro.txt x")
@@ -270,6 +309,7 @@ def main() -> None:
         terminal(vm)
         editor(vm)
         programs(vm)
+        permissions(vm)
         mistakes(vm)
         browser(vm)
         paint(vm)

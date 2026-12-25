@@ -16,8 +16,9 @@ use crate::keys::UNREADABLE;
 use crate::line::History;
 use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
+use crate::rights::Rights;
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, pipes, scheduler, settings, show, sound};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, scheduler, settings, show, sound};
 
 const HELP: &str = "\
 Ficheiros
@@ -56,6 +57,8 @@ Sistema
   vibe                   escreve a linguagem linha a linha e ve logo o resultado
   examples               volta a por os exemplos em /exemplos
   programs               programas que vem com o sistema; corre-se pelo nome
+  permissions            o que deixaste cada programa fazer
+  permissions allow <programa>, permissions forget <programa>   tudo; volta a perguntar
   tasks, kill <id>       tarefas; acaba com uma
   open <app ou ficheiro> abre uma janela, se houver ecra
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
@@ -309,6 +312,7 @@ impl Shell {
                 _ if argument.is_empty() => show!("{}\n", sound::volume().0),
                 _ => return Err(invalid("usa volume <0 a 100>")),
             },
+            "permissions" => self.permissions(argument)?,
             "screenshot" => {
                 let path = (!argument.is_empty()).then(|| self.path(&first_word(argument).0));
                 if !desktop::is_running() {
@@ -479,6 +483,24 @@ impl Shell {
         Ok(())
     }
 
+    /// O que se deixou cada programa fazer.
+    fn permissions(&self, argument: &str) -> Result<(), Failure> {
+        let (action, name) = first_word(argument);
+        let who = self.path(&first_word(name).0);
+        match (action.as_str(), name.is_empty()) {
+            ("", _) => show_text(&permissions::saved()),
+            ("allow", false) if files::with(|fs| fs.stat(&who))?.kind == Kind::File => {
+                if !permissions::allow_all(&who)? {
+                    return Err(invalid("esse nome tem letras que nao se podem guardar"));
+                }
+            }
+            ("forget", false) if permissions::forget(&who)? == 0 => return Err(invalid("nao ha nada guardado sobre esse programa")),
+            ("forget", false) => {}
+            _ => return Err(invalid("usa permissions, permissions allow jogo.vibe ou permissions forget jogo.vibe")),
+        }
+        Ok(())
+    }
+
     /// Há um programa com este nome, no disco ou vindo com o sistema?
     fn is_program(&self, name: &str) -> bool {
         let is_file = || files::with(|fs| fs.stat(&self.path(name))).is_ok_and(|node| node.kind == Kind::File);
@@ -501,8 +523,13 @@ impl Shell {
             };
             // O Ctrl+C passa a ser para o programa; este comando fica para contar
             // como ele acabou.
+            let named = arguments.split_whitespace().map(|word| self.path(word)).collect();
+            let rights = match built_in::find(name) {
+                Some(_) => Rights::built_in(name, arguments, false, named),
+                None => Rights::stranger(&self.path(name), named),
+            };
             let _guard = IrqGuard::new();
-            let (id, outcome) = program::start(name, image, arguments, &self.directory).map_err(|refusal| match refusal {
+            let (id, outcome) = program::start(name, image, arguments, &self.directory, rights).map_err(|refusal| match refusal {
                 Refusal::NotProgram => failure(Error::InvalidValue, "isto nao e um programa do vibeOS"),
                 Refusal::NoRoom => failure(Error::NoRoom, "o programa nao cabe na memoria"),
             })?;
