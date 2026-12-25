@@ -24,10 +24,10 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 - **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
 - **Permissões**: um programa mexe à vontade na pasta dele. Para ler ou mudar outras, ligar-se a um site ou atender ligações, o sistema pergunta-te: não, só desta vez ou sempre. `permissions` mostra o que deixaste, `permissions allow jogo.vibe` deixa tudo e `permissions forget jogo.vibe` volta atrás.
 - **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr e autorizado, abre `http://localhost:8000` no teu computador.
-- **Navegador**: páginas da internet ou do disco, com imagens (PNG, JPEG e GIF parado), ligações, tabelas, formulários e procura. Não corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.
+- **Navegador**: páginas da internet ou do disco, com imagens (PNG, JPEG e GIF parado), ligações, tabelas, formulários e procura na página (`Ctrl+F`). Não corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.
 - **Som**: a app Música faz batidas e melodias em quadrados. No terminal, `play do re mi:2` toca notas e `play musica.wav` um ficheiro; os programas `.vibe` também podem tocar. O volume está na barra de cima. Precisa da QEMU 8.2 ou mais nova.
 - **Ficheiros com versões**: o disco guarda versões inteiras e volta a qualquer uma, com `save`, `versions` e `restore` ou no botão Versões. Apagar uma pasta guarda uma versão antes. Desligar a meio de uma escrita não estraga nada.
-- **Fotografias ao ecrã**: F12, ou `screenshot` no terminal. Ficam em `/capturas`, em PNG.
+- **Fotografias ao ecrã**: F12, ou `screenshot` no terminal. Ficam em `/capturas`, em PNG, e o Desenho abre-as, recorta-as e risca-as.
 - **Terminal**: comandos que se juntam (`ls | find vibe | count`, `date > hoje.txt`), histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
 - **Crashes à vista**: se o kernel parar, o motivo e os últimos acontecimentos aparecem no ecrã e na porta série.
 

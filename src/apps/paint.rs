@@ -1,4 +1,5 @@
-//! Desenho: pincel, borracha, linhas, formas e balde. Guarda em BMP.
+//! Desenho: pincel, borracha, linhas, formas, balde e recortes. Lê os formatos do
+//! costume e guarda em PNG ou BMP.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -10,10 +11,11 @@ use crate::canvas::{Canvas, Color, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
 use crate::fs::Error;
 use crate::keys::Key;
-use crate::{files, maths};
+use crate::{files, maths, picture, picture_writer};
 
-const BUTTONS: [&str; 5] = ["Limpar", "Guardar", "Guardar como", "Desfazer", "Refazer"];
-const TOOLS: [&str; 6] = ["Pincel", "Borracha", "Linha", "Retângulo", "Oval", "Balde"];
+const BUTTONS: [&str; 6] = ["Abrir", "Limpar", "Guardar", "Guardar como", "Desfazer", "Refazer"];
+const TOOLS: [&str; 7] = ["Pincel", "Borracha", "Linha", "Retângulo", "Oval", "Balde", "Recortar"];
+const CROP: usize = 6;
 const COLORS: [Color; 16] = [
     0x15171f, 0x6b7188, 0xc9cede, 0xffffff, 0xe5484d, 0xf76b15, 0xffc53d, 0x46a758, 0x12a594, 0x0090ff, 0x3e63dd, 0x8e4ec6,
     0xe93d82, 0xad7f58, 0x8fd6a0, 0x9cc8ff,
@@ -21,21 +23,31 @@ const COLORS: [Color; 16] = [
 const SIZES: [i32; 4] = [2, 5, 11, 23];
 const SIDE: i32 = 108;
 const PAPER: Color = 0xffffff;
-/// Cada passo guarda a imagem toda; mais do que isto gastava memória a mais.
+/// Cada passo guarda a imagem toda: das grandes guardam-se menos.
 const MAX_UNDO: usize = 12;
+const MAX_UNDO_DOTS: usize = 6_000_000;
+/// A maior imagem que se abre.
+const MAX_DOTS: usize = 4_000_000;
+
+enum Asking {
+    Open,
+    SaveAs,
+}
 
 struct State {
     image: Canvas,
-    undo: Vec<Vec<Color>>,
-    redo: Vec<Vec<Color>>,
+    undo: Vec<Canvas>,
+    redo: Vec<Canvas>,
     tool: usize,
     color: usize,
     size: usize,
     /// Onde começou o risco e por onde vai.
     stroke: Option<((i32, i32), (i32, i32))>,
+    /// Que parte da folha se vê, se ela for maior do que a janela.
+    pan: (i32, i32),
     path: Option<String>,
     changed: bool,
-    asking: Option<Field>,
+    asking: Option<(Asking, Field)>,
     message: Option<(String, bool)>,
     /// Já se avisou que se ia perder algo; à segunda faz-se mesmo.
     warned: bool,
@@ -55,6 +67,16 @@ fn draw_stroke(canvas: &mut Canvas, from: (i32, i32), to: (i32, i32), size: i32,
         let (x, y) = (from.0 + (to.0 - from.0) * step / steps, from.1 + (to.1 - from.1) * step / steps);
         canvas.rounded(Rect::new(x - size / 2, y - size / 2, size, size), size / 2, color, 255);
     }
+}
+
+/// Uma imagem em qualquer formato conhecido, com papel branco onde for transparente.
+fn decode(data: &[u8]) -> Option<Canvas> {
+    if let Some(picture) = bitmap::decode(data) {
+        return Some(Canvas::from_pixels(picture.width as i32, picture.height as i32, picture.pixels));
+    }
+    let picture = picture::decode(data, MAX_DOTS)?;
+    let (width, height) = (picture.width, picture.height);
+    Some(Canvas::from_pixels(width as i32, height as i32, picture.scaled(width, height, PAPER)))
 }
 
 fn between(a: (i32, i32), b: (i32, i32)) -> Rect {
@@ -84,6 +106,7 @@ impl State {
             color: 0,
             size: 1,
             stroke: None,
+            pan: (0, 0),
             path: None,
             changed: false,
             asking: None,
@@ -91,16 +114,36 @@ impl State {
             warned: false,
         };
         if let Some(path) = path {
-            match files::with(|fs| fs.read(&path)).map(|data| bitmap::decode(&data)) {
-                Ok(Some(picture)) => {
-                    state.image = Canvas::from_pixels(picture.width as i32, picture.height as i32, picture.pixels);
-                    state.path = Some(path);
-                }
-                Ok(None) => state.complain("Não consigo ler esta imagem."),
-                Err(error) => state.complain(files::explain(error)),
-            }
+            state.open(path);
         }
         state
+    }
+
+    fn open(&mut self, path: String) {
+        match files::with(|fs| fs.read(&path)).map(|data| decode(&data)) {
+            Ok(Some(image)) => {
+                (self.image, self.path, self.changed, self.pan) = (image, Some(path), false, (0, 0));
+                self.undo.clear();
+                self.redo.clear();
+            }
+            Ok(None) => self.complain("Não consigo ler esta imagem."),
+            Err(error) => self.complain(files::explain(error)),
+        }
+    }
+
+    fn ask(&mut self, asking: Asking) {
+        let field = match asking {
+            Asking::Open => Field::new("Abrir", "/"),
+            Asking::SaveAs => Field::new("Guardar como", self.path.as_deref().unwrap_or("/desenho.png")),
+        };
+        self.asking = Some((asking, field));
+    }
+
+    /// Anda com a folha sem deixar que ela fuja da janela.
+    fn move_sheet(&mut self, x: i32, y: i32, window: Rect) {
+        let size = self.image.bounds();
+        let room = (window.w - SIDE - 20, window.h - TOOLBAR - STATUS - 20);
+        self.pan = ((self.pan.0 + x).clamp(0, (size.w - room.0).max(0)), (self.pan.1 + y).clamp(0, (size.h - room.1).max(0)));
     }
 
     fn complain(&mut self, text: &str) {
@@ -109,14 +152,16 @@ impl State {
 
     /// Onde fica a folha dentro da janela.
     fn sheet(&self) -> (i32, i32) {
-        (SIDE + 10, TOOLBAR + 10)
+        (SIDE + 10 - self.pan.0, TOOLBAR + 10 - self.pan.1)
     }
 
     fn remember(&mut self) {
-        if self.undo.len() == MAX_UNDO {
+        let dots = self.image.pixels().len();
+        if self.undo.len() >= (MAX_UNDO_DOTS / dots.max(1)).clamp(1, MAX_UNDO) {
             self.undo.remove(0);
         }
-        self.undo.push(self.image.pixels().to_vec());
+        let bounds = self.image.bounds();
+        self.undo.push(Canvas::from_pixels(bounds.w, bounds.h, self.image.pixels().to_vec()));
         self.redo.clear();
         self.changed = true;
         self.warned = false;
@@ -125,10 +170,8 @@ impl State {
     /// Volta uma vez atrás, ou à frente.
     fn go(&mut self, back: bool) {
         let from = if back { &mut self.undo } else { &mut self.redo };
-        let Some(pixels) = from.pop() else { return };
-        let bounds = self.image.bounds();
-        let old = core::mem::replace(&mut self.image, Canvas::from_pixels(bounds.w, bounds.h, pixels));
-        let old = old.into_pixels();
+        let Some(image) = from.pop() else { return };
+        let old = core::mem::replace(&mut self.image, image);
         if back { self.redo.push(old) } else { self.undo.push(old) }
         self.changed = true;
     }
@@ -148,6 +191,15 @@ impl State {
                 corners.windows(2).for_each(|side| draw_stroke(canvas, side[0], side[1], size, color));
             }
             4 => draw_oval(canvas, area, size, color),
+            CROP => {
+                // Só um contorno, claro e escuro para se ver em cima de tudo.
+                for (grow, color) in [(1, 0x000000), (0, 0xffffff)] {
+                    let Rect { x, y, w, h } = area.grow(grow);
+                    [Rect::new(x, y, w, 1), Rect::new(x, y + h - 1, w, 1), Rect::new(x, y, 1, h), Rect::new(x + w - 1, y, 1, h)]
+                        .into_iter()
+                        .for_each(|side| canvas.fill(side, color));
+                }
+            }
             _ => {}
         }
     }
@@ -208,7 +260,9 @@ impl State {
         if self.tool == 5 {
             return self.pour(point);
         }
-        self.remember();
+        if self.tool != CROP {
+            self.remember();
+        }
         self.stroke = Some((point, point));
         if self.tool < 2 {
             let color = self.ink();
@@ -230,6 +284,17 @@ impl State {
 
     fn release(&mut self) {
         if let Some((from, to)) = self.stroke.take() {
+            if self.tool == CROP {
+                let part = between(from, to).meet(&self.image.bounds());
+                // Um clique só, sem arrastar, foi sem querer.
+                if part.w > 3 && part.h > 3 {
+                    self.remember();
+                    let mut image = Canvas::new(part.w, part.h);
+                    image.copy(&self.image, -part.x, -part.y);
+                    (self.image, self.pan) = (image, (0, 0));
+                }
+                return;
+            }
             let mut image = core::mem::replace(&mut self.image, Canvas::new(1, 1));
             self.draw_shape(&mut image, from, to);
             self.image = image;
@@ -238,12 +303,16 @@ impl State {
 
     fn save(&mut self) {
         let Some(path) = self.path.clone() else {
-            self.asking = Some(Field::new("Guardar como", "/desenho.bmp"));
+            self.ask(Asking::SaveAs);
             return;
         };
         let bounds = self.image.bounds();
-        let picture = Bitmap { width: bounds.w as usize, height: bounds.h as usize, pixels: self.image.pixels().to_vec() };
-        match files::with(|fs| fs.write(&path, &bitmap::encode(&picture))) {
+        let data = if path.to_lowercase().ends_with(".png") {
+            picture_writer::png(bounds.w as usize, self.image.pixels())
+        } else {
+            bitmap::encode(&Bitmap { width: bounds.w as usize, height: bounds.h as usize, pixels: self.image.pixels().to_vec() })
+        };
+        match files::with(|fs| fs.write(&path, &data)) {
             Ok(()) => {
                 self.changed = false;
                 self.message = Some((alloc::format!("Guardado em {path}"), false));
@@ -254,8 +323,8 @@ impl State {
 
     fn save_as(&mut self, name: &str) {
         let mut path = crate::fs::clean(name);
-        if !path.to_lowercase().ends_with(".bmp") {
-            path.push_str(".bmp");
+        if ![".png", ".bmp"].iter().any(|end| path.to_lowercase().ends_with(end)) {
+            path.push_str(".png");
         }
         let taken = files::with(|fs| match fs.stat(&path) {
             Ok(_) => Ok(true),
@@ -284,22 +353,33 @@ impl State {
                 self.image.fill(self.image.bounds(), PAPER);
             }
             "Guardar" => self.save(),
-            "Guardar como" => self.asking = Some(Field::new("Guardar como", self.path.as_deref().unwrap_or("/desenho.bmp"))),
+            "Guardar como" => self.ask(Asking::SaveAs),
+            "Abrir" => self.ask(Asking::Open),
             "Desfazer" => self.go(true),
             _ => self.go(false),
         }
     }
 
-    fn key(&mut self, key: Key, shift: bool) {
-        if let Some(mut field) = self.asking.take() {
-            match field.press(key) {
-                Answer::Waiting => self.asking = Some(field),
-                Answer::Done(name) => self.save_as(&name),
-                Answer::GivenUp => {}
+    fn key(&mut self, key: Key, shift: bool, window: Rect) {
+        if let Some((asking, mut field)) = self.asking.take() {
+            match (field.press(key), &asking) {
+                (Answer::Waiting, _) => self.asking = Some((asking, field)),
+                (Answer::Done(name), Asking::SaveAs) => self.save_as(&name),
+                (Answer::Done(_), Asking::Open) if self.changed && !self.warned => {
+                    self.warned = true;
+                    self.complain("Há coisas por guardar. Pede outra vez para as deitar fora.");
+                }
+                (Answer::Done(name), Asking::Open) => self.open(crate::fs::clean(&name)),
+                (Answer::GivenUp, _) => {}
             }
             return;
         }
         match key {
+            Key::Up => self.move_sheet(0, -40, window),
+            Key::Down => self.move_sheet(0, 40, window),
+            Key::Left => self.move_sheet(-40, 0, window),
+            Key::Right => self.move_sheet(40, 0, window),
+            Key::Ctrl('o') => self.button("Abrir"),
             Key::Ctrl('s') if shift => self.button("Guardar como"),
             Key::Ctrl('s') => self.button("Guardar"),
             Key::Ctrl('z') => self.go(!shift),
@@ -350,7 +430,7 @@ impl State {
             draw_toolbar(canvas, &mut glyphs, &BUTTONS);
             let size = alloc::format!("{}×{}", self.image.bounds().w, self.image.bounds().h);
             match (&self.asking, &self.message) {
-                (Some(field), _) => field.draw(canvas, &mut glyphs),
+                (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
                 (None, Some((text, bad))) => draw_status(canvas, &mut glyphs, text, &size, if *bad { theme::WARNING } else { theme::GOOD }),
                 (None, None) => draw_status(canvas, &mut glyphs, TOOLS[self.tool], &size, theme::DIM),
             }
@@ -364,17 +444,17 @@ fn tool_area(index: usize) -> Rect {
 }
 
 fn size_area(index: usize) -> Rect {
-    Rect::new(8 + index as i32 * 24, TOOLBAR + 200, 21, 24)
+    Rect::new(8 + index as i32 * 24, TOOLBAR + 230, 21, 24)
 }
 
 fn color_area(index: usize) -> Rect {
-    Rect::new(10 + (index % 4) as i32 * 23, TOOLBAR + 240 + (index / 4) as i32 * 23, 19, 19)
+    Rect::new(10 + (index % 4) as i32 * 23, TOOLBAR + 270 + (index / 4) as i32 * 23, 19, 19)
 }
 
 pub extern "C" fn run(argument: usize) {
     let mut state = State::new(take_path(argument));
     let size = state.image.bounds();
-    let Some(mut window) = Window::open("Desenho", size.w.max(500) + SIDE + 20, size.h.max(340) + TOOLBAR + STATUS + 20) else { return };
+    let Some(mut window) = Window::open("Desenho", size.w.max(500) + SIDE + 20, size.h.max(380) + TOOLBAR + STATUS + 20) else { return };
     let mut closing = false;
     loop {
         state.draw(&mut window);
@@ -388,7 +468,7 @@ pub extern "C" fn run(argument: usize) {
                 state.complain("Há coisas por guardar. Ctrl+S guarda; fechar outra vez deita-as fora.");
                 continue;
             }
-            Some(Event::Key(key, shift)) => state.key(key, shift),
+            Some(Event::Key(key, shift)) => state.key(key, shift, window.canvas.bounds()),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
                 if let Some(label) = toolbar_hit(&BUTTONS, x, y) {
                     state.button(label);
@@ -397,6 +477,8 @@ pub extern "C" fn run(argument: usize) {
             Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS => state.press(x, y),
             Some(Event::Drag(x, y)) => state.drag(x, y),
             Some(Event::Release(..)) => state.release(),
+            Some(Event::Wheel(steps)) => state.move_sheet(0, steps * -40, window.canvas.bounds()),
+            Some(Event::Resized) => state.move_sheet(0, 0, window.canvas.bounds()),
             _ => continue,
         }
         closing = false;

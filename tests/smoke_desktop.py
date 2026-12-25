@@ -226,17 +226,35 @@ def paint(vm: Desktop) -> None:
     vm.click(x + 40, y + 44 + 8 + 3 * 30 + 12)  # retângulo
     vm.drag((sheet[0] + 50, sheet[1] + 50), (sheet[0] + 150, sheet[1] + 120))
     vm.click(x + 40, y + 44 + 8 + 5 * 30 + 12)  # balde
-    vm.click(x + 18, y + 44 + 240 + 23 + 8)  # vermelho
+    vm.click(x + 18, y + 44 + 270 + 23 + 8)  # vermelho
     vm.click(sheet[0] + 100, sheet[1] + 80)
     inside = (sheet[0] + 60, sheet[1] + 60, 35, 50)
     eventually("o balde enche só o retângulo", lambda: vm.picture().count(0xE5484D, inside) == 35 * 50)
     check("e não sai dele", vm.picture().at(sheet[0] + 20, sheet[1] + 20) == 0xFFFFFF)
-    vm.keys("ctrl-s", "ret")
+    vm.keys("ctrl-s")
+    vm.keys(*["backspace"] * 3)
+    vm.type("bmp\n")
     eventually("guarda uma imagem", lambda: "806454  desenho.bmp" in vm.run("ls"))
     close(vm, "Desenho")
     opening(vm, "Desenho", lambda: vm.run("open desenho.bmp"))
     x, y = vm.window()
-    check("e volta a abri-la", vm.picture().at(x + 118 + 100, y + 54 + 80) == 0xE5484D)
+    sheet = (x + 118, y + 54)
+    check("e volta a abri-la", vm.picture().at(sheet[0] + 100, sheet[1] + 80) == 0xE5484D)
+
+    vm.click(x + 40, y + 44 + 8 + 6 * 30 + 12)  # recortar
+    vm.drag((sheet[0] + 60, sheet[1] + 60), (sheet[0] + 99, sheet[1] + 89))
+    eventually("recorta", lambda: vm.picture().count(0xE5484D, (sheet[0], sheet[1], 100, 100)) == 40 * 30)
+    vm.keys("ctrl-shift-s")
+    vm.keys(*["backspace"] * 11)
+    vm.type("corte\n")
+    eventually("guarda em PNG", lambda: "corte.png" in vm.run("ls"))
+    vm.keys("ctrl-z")
+    eventually("desfaz o recorte", lambda: vm.picture().count(0xE5484D, (sheet[0], sheet[1], 160, 125)) > 5000)
+    vm.keys("ctrl-o")
+    vm.type("corte.png\n")
+    vm.keys("ctrl-o")
+    vm.type("corte.png\n")
+    eventually("e abre o PNG", lambda: vm.picture().count(0xE5484D, (sheet[0], sheet[1], 160, 125)) == 40 * 30)
     close(vm, "Desenho")
 
 

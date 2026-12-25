@@ -122,3 +122,27 @@ fn any_garbage_is_a_page() {
     let deep = "<div><table><tr><td>".repeat(50_000);
     arrange(&Document::parse(&deep), &Sizes::new(), 800, 16);
 }
+
+#[test]
+fn finds_words_in_a_page() {
+    let layout = arrange(&Document::parse("<p>Vinho <b>Ver</b>de e vinho\n verde.<p>VINHO<p>verde ão"), &Sizes::new(), 800, 16);
+    let found = |wanted: &str| {
+        let marks = crate::page::find(&layout, wanted);
+        let text = |mark: &crate::page::Mark| match &layout.items[mark.item].kind {
+            Kind::Text { text, .. } => text.chars().skip(mark.from).take(mark.to - mark.from).collect::<String>(),
+            _ => unreachable!(),
+        };
+        let mut all: Vec<String> = Vec::new();
+        for mark in &marks {
+            all.resize(mark.number + 1, String::new());
+            all[mark.number] += text(mark).trim();
+        }
+        all
+    };
+    // Apanha palavras partidas por letras grossas, por linhas e por parágrafos.
+    assert_eq!(found("verde"), ["Verde", "verde", "verde"]);
+    assert_eq!(found(" VINHO  verde").len(), 3);
+    assert_eq!(found("ÃO"), ["ão"]);
+    assert_eq!(found("inh").len(), 3);
+    assert!(found("branco").is_empty() && found("").is_empty() && found("  ").is_empty());
+}

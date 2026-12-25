@@ -166,6 +166,17 @@ def run(qemu: str, image: str, folder: str) -> None:
         check("desce até ao fim", vm.picture().count(LINK, (x, y, 960, 500)) == 0)
         vm.keys("home")
 
+        PAGES["/longa"] = ("text/html", "<p>agulha</p>" + "<p>palha</p>" * 200 + "<p>uma agulha</p>")
+        went("uma página comprida", "/longa", lambda: address(f"{home}/longa"))
+        marked = lambda color: vm.picture().count(color, (x, y + 90, 900, 520))
+        vm.keys("ctrl-f")
+        vm.type("agulha")
+        eventually("Ctrl+F acende o que encontra", lambda: marked(0xFFB84D) == 0 and vm.picture().count(0xFFB84D, (x, y + 46, 200, 60)) > 300)
+        vm.keys("ret")
+        eventually("e Enter desce até ao seguinte", lambda: marked(0xFFB84D) > 300)
+        vm.keys("esc")
+        eventually("Escape apaga tudo", lambda: marked(0xFFB84D) == 0)
+
         went("https", "/", lambda: address(f"https://{secure}/"))
         check("mostra que é seguro", vm.picture().count(GOOD, bar) > 8 and vm.picture().count(WARNING, bar) == 0)
 

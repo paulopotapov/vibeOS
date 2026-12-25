@@ -52,6 +52,7 @@ mod screen;
 mod settings;
 mod shell;
 mod sound;
+mod picture;
 #[path = "picture/write.rs"]
 mod picture_writer;
 mod sync;

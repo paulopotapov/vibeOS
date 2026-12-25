@@ -34,7 +34,7 @@ use html::Document;
 use http::{Response, Session, Stream, Url};
 use keys::Key;
 use line::Line;
-use page::{colors, Field, Item, Kind, Layout, Sizes, Value, Values};
+use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Value, Values};
 use picture::Picture;
 use system::{abi, Connection, Window};
 
@@ -73,6 +73,7 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <h3>Teclas</h3><table>
 <tr><td><code>Ctrl+L</code><td>escrever um endereço
 <tr><td><code>Ctrl+R</code><td>pedir a página outra vez
+<tr><td><code>Ctrl+F</code><td>procurar na página; as setas ou Enter saltam para o seguinte
 <tr><td><code>Backspace</code><td>voltar atrás
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
@@ -138,6 +139,25 @@ enum Focus {
     Address,
     /// O nó do campo onde se está a escrever.
     Field(usize),
+    /// O que se procura na página.
+    Find,
+}
+
+/// O que se anda a procurar na página.
+#[derive(Default)]
+struct Search {
+    wanted: String,
+    marks: Vec<Mark>,
+    /// Em qual se vai.
+    current: usize,
+    /// A arrumação da página em que isto foi procurado: se mudar, procura-se outra vez.
+    seen: (i32, i32, usize),
+}
+
+impl Search {
+    fn count(&self) -> usize {
+        self.marks.last().map_or(0, |mark| mark.number + 1)
+    }
 }
 
 struct Browser {
@@ -145,6 +165,7 @@ struct Browser {
     page: Page,
     back: Vec<Page>,
     forward: Vec<Page>,
+    search: Search,
     session: Session<Connection>,
     focus: Focus,
     /// O que se está a escrever, na barra ou num campo.
@@ -298,15 +319,26 @@ struct Painter<'a> {
     focus: Focus,
     line: &'a Line<'static>,
     size: i32,
+    search: &'a Search,
 }
 
 impl Painter<'_> {
     fn page(&self) {
         let window = self.window;
         window.fill(0, BAR, window.width, window.height - BAR, colors::PAPER);
-        for item in &self.page.layout.items {
+        // Os bocados encontrados vêm pela mesma ordem do que está na página.
+        let mut marks = self.search.marks.iter().peekable();
+        for (index, item) in self.page.layout.items.iter().enumerate() {
             let y = item.y - self.page.scroll + BAR;
-            if y + item.h.max(4) < BAR || y > window.height {
+            let is_visible = y + item.h.max(4) >= BAR && y <= window.height;
+            while let Some(mark) = marks.next_if(|mark| mark.item <= index) {
+                if let (Kind::Text { size, .. }, true) = (&item.kind, is_visible) {
+                    let width = |letters: usize| letters as i32 * size / 2;
+                    let color = if mark.number == self.search.current { 0xffb84d } else { 0xffe9a8 };
+                    window.fill(item.x + width(mark.from), y - 1, width(mark.to - mark.from), size + 3, color);
+                }
+            }
+            if !is_visible {
                 continue;
             }
             match &item.kind {
@@ -456,6 +488,7 @@ impl Browser {
             },
             back: Vec::new(),
             forward: Vec::new(),
+            search: Search::default(),
             session: Session::new(CONNECTIONS),
             focus: Focus::Address,
             line: Line::with_text(""),
@@ -569,9 +602,67 @@ impl Browser {
         self.page.scroll = self.page.scroll.saturating_add(amount).clamp(0, last);
     }
 
-    fn draw(&self) {
+    /// Procura outra vez se a página ou o que se quer mudou.
+    fn update_search(&mut self) {
+        let layout = &self.page.layout;
+        let now = (layout.width, layout.height, layout.items.len());
+        let search = &mut self.search;
+        if search.seen != now {
+            search.seen = now;
+            search.marks = page::find(layout, &search.wanted);
+            search.current = search.current.min(search.count().saturating_sub(1));
+        }
+    }
+
+    /// Procura `wanted` a partir do que se está a ver.
+    fn look_for(&mut self, wanted: String) {
+        self.search = Search { wanted, ..Search::default() };
+        self.update_search();
+        let items = &self.page.layout.items;
+        let ahead = self.search.marks.iter().find(|mark| items[mark.item].y >= self.page.scroll);
+        self.search.current = ahead.map_or(0, |mark| mark.number);
+        self.show_found();
+    }
+
+    /// Passa à vez seguinte, ou à anterior.
+    fn next_found(&mut self, forward: bool) {
+        let count = self.search.count();
+        if count > 0 {
+            self.search.current = (self.search.current + if forward { 1 } else { count - 1 }) % count;
+            self.show_found();
+        }
+    }
+
+    /// Anda com a página até se ver o que se encontrou.
+    fn show_found(&mut self) {
+        let Some(mark) = self.search.marks.iter().find(|mark| mark.number == self.search.current) else { return };
+        let y = self.page.layout.items[mark.item].y;
+        let view = self.window.height - BAR;
+        if !(self.page.scroll + 20..self.page.scroll + view - 60).contains(&y) {
+            self.page.scroll = y - view / 3;
+            self.scroll_by(0);
+        }
+    }
+
+    fn draw_search(&self) {
         let window = &self.window;
-        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size }.page();
+        const WIDTH: i32 = 420;
+        let (x, y) = (window.width - SCROLL - WIDTH - 8, BAR + 8);
+        window.rounded(x, y, WIDTH, 36, PANEL);
+        window.rounded(x + 6, y + 5, 270, 26, DARK);
+        draw_line(window, (x + 14, y + 10), 31, 16, LIGHT, self.line.text(), Some(self.line.after_cursor()));
+        let (text, color) = match self.search.count() {
+            0 if self.search.wanted.trim().is_empty() => (String::from("Procurar"), DIM),
+            0 => (String::from("não encontrei"), WARNING),
+            count => (format!("{} de {count}", self.search.current + 1), LIGHT),
+        };
+        window.text(x + 286, y + 10, 16, color, &text);
+    }
+
+    fn draw(&mut self) {
+        self.update_search();
+        let window = &self.window;
+        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size, search: &self.search }.page();
         window.fill(0, 0, window.width, BAR, PANEL);
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
@@ -603,6 +694,9 @@ impl Browser {
                 window.text(FIELD_X + 12, 15, 16, color, &text[..scheme]);
             }
         }
+        if self.focus == Focus::Find {
+            self.draw_search();
+        }
         if !self.status.is_empty() {
             draw_status(window, &self.status);
         }
@@ -615,12 +709,14 @@ impl Browser {
             Focus::Address => self.page.place.show(),
             Focus::Field(node) => self.page.values.get(&node).map_or(String::new(), |value| value.text.clone()),
             Focus::Page => String::new(),
+            Focus::Find => self.search.wanted.clone(),
         });
     }
 
     /// Vai buscar e mostra uma página nova, a partir do sítio com este nome.
     fn open(&mut self, place: Place, form: Option<String>, fragment: &str) {
         self.focus = Focus::Page;
+        self.search = Search::default();
         self.status = match &place {
             Place::Web(url) => format!("A abrir {}. Escape para desistir.", url.host),
             _ => String::new(),
@@ -718,6 +814,7 @@ impl Browser {
         let Some(page) = from.pop() else { return };
         to.push(core::mem::replace(&mut self.page, page));
         self.focus = Focus::Page;
+        self.search = Search::default();
         self.status.clear();
         self.window.set_title(&title_of(&self.page));
         // A janela pode ter mudado de tamanho entretanto.
@@ -883,8 +980,13 @@ impl Browser {
         match key {
             Key::Ctrl('l') => self.focus_on(Focus::Address),
             Key::Ctrl('r') => return self.reload(),
+            Key::Ctrl('f') => self.focus_on(Focus::Find),
+            Key::Ctrl('g') | Key::Down | Key::Enter if self.focus == Focus::Find => self.next_found(true),
+            Key::Ctrl('g') => self.next_found(true),
+            Key::Up if self.focus == Focus::Find => self.next_found(false),
             Key::Tab => self.next_field(),
             Key::Escape => {
+                self.search = Search::default();
                 self.focus = Focus::Page;
                 self.status.clear();
             }
@@ -948,6 +1050,9 @@ impl Browser {
             return;
         }
         self.line.press(key);
+        if self.focus == Focus::Find && self.line.text() != self.search.wanted {
+            self.look_for(self.line.text().to_string());
+        }
         if let Focus::Field(node) = self.focus {
             let on = self.page.values.get(&node).is_some_and(|value| value.on);
             self.page.values.insert(node, Value { text: self.line.text().to_string(), on });

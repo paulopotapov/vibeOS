@@ -801,3 +801,57 @@ pub fn button_label(document: &Document, index: usize) -> String {
     let usual = if field(document, index) == Some(Field::Submit) { "Enviar" } else { "" };
     node.attribute("value").or(node.attribute("alt")).unwrap_or(usual).trim().to_string()
 }
+
+/// Um bocado de texto encontrado: o item da página onde está, de que letra a que letra, e
+/// que número tem esta vez. Um que apanhe várias palavras tem vários bocados.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub item: usize,
+    pub from: usize,
+    pub to: usize,
+    pub number: usize,
+}
+
+/// Procura na página, sem ligar a maiúsculas nem a mudanças de linha.
+pub fn find(layout: &Layout, wanted: &str) -> Vec<Mark> {
+    let small = |letter: char| letter.to_lowercase().next().unwrap_or(letter);
+    let wanted: Vec<char> = wanted.split_whitespace().collect::<Vec<_>>().join(" ").chars().map(small).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    // Todas as letras da página, cada uma com o sítio de onde veio.
+    let mut letters: Vec<(char, usize, usize)> = Vec::new();
+    let mut last: Option<&Item> = None;
+    for (index, item) in layout.items.iter().enumerate() {
+        let Kind::Text { text, .. } = &item.kind else { continue };
+        // Duas palavras que não se tocam têm um espaço no meio.
+        let touches = last.is_some_and(|last| last.y < item.y + item.h && item.y < last.y + last.h && last.x + last.w == item.x);
+        let space = (' ', index, 0);
+        if !touches {
+            letters.push(space);
+        }
+        letters.extend(text.chars().enumerate().map(|(at, letter)| (if letter.is_whitespace() { ' ' } else { small(letter) }, index, at)));
+        last = Some(item);
+    }
+    letters.dedup_by(|next, letter| next.0 == ' ' && letter.0 == ' ');
+    let mut marks: Vec<Mark> = Vec::new();
+    let (mut at, mut number) = (0, 0);
+    while at + wanted.len() <= letters.len() {
+        let part = &letters[at..at + wanted.len()];
+        if !part.iter().zip(&wanted).all(|(letter, wanted)| letter.0 == *wanted) {
+            at += 1;
+            continue;
+        }
+        for (letter, item, place) in part {
+            match marks.last_mut().filter(|mark| mark.number == number && mark.item == *item) {
+                Some(mark) => mark.to = place + 1,
+                // O espaço entre dois itens não está em lado nenhum.
+                None if *letter == ' ' => {}
+                None => marks.push(Mark { item: *item, from: *place, to: place + 1, number }),
+            }
+        }
+        number += 1;
+        at += wanted.len();
+    }
+    marks
+}
