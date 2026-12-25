@@ -35,7 +35,7 @@ Rede
   net                    endereco e o que ja passou pela rede
   dns <endereco ou auto> quem traduz nomes em enderecos
   ping <nome>            ve se outro computador responde
-  fetch <endereco> [ficheiro]   mostra ou guarda uma pagina http
+  fetch <endereco> [ficheiro]   mostra ou guarda uma pagina da internet
 Voltar atras
   save [nome]            guarda o disco como esta agora
   versions               versoes guardadas

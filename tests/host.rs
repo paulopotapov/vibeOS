@@ -6,6 +6,8 @@
 mod dtb;
 #[path = "../src/bitmap.rs"]
 mod bitmap;
+#[path = "../src/crypto/mod.rs"]
+mod crypto;
 #[path = "../src/editor.rs"]
 mod editor;
 #[path = "../src/elf.rs"]
@@ -16,6 +18,10 @@ mod heap;
 mod http;
 #[path = "../src/net/mod.rs"]
 mod net;
+#[path = "secure.rs"]
+mod secure;
+#[path = "../src/tls/mod.rs"]
+mod tls;
 /// O compilador da linguagem, sem a parte que só corre dentro do vibeOS.
 mod vibe {
     #[path = "../../programs/vibe/arm.rs"]

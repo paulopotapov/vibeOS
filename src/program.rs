@@ -12,7 +12,7 @@ use core::mem::ManuallyDrop;
 use crate::arch::IrqGuard;
 use crate::desktop::Window;
 use crate::elf;
-use crate::network::{Connection, Server};
+use crate::network::{Line, Server};
 use crate::paging::{Access, Pages, Space, PAGE, PROGRAMS};
 use crate::scheduler::{self, Id};
 use crate::text::Text;
@@ -75,7 +75,7 @@ pub struct Program {
     pub directory: String,
     pub window: Option<ManuallyDrop<Window>>,
     /// Quem trata da rede repara que o programa acabou e fecha-as.
-    pub connections: [Option<ManuallyDrop<Connection>>; 8],
+    pub connections: [Option<ManuallyDrop<Line>>; 8],
     pub server: Option<ManuallyDrop<Server>>,
     entry: usize,
     heap_end: usize,

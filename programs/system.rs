@@ -148,8 +148,8 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<(), i64> {
 pub struct Connection(u64);
 
 impl Connection {
-    pub fn open(name: &str, port: u16) -> Result<Self, i64> {
-        check(call(NET_OPEN, [name.as_ptr() as u64, name.len() as u64, port.into(), 0, 0, 0])).map(Self)
+    pub fn open(name: &str, port: u16, secure: bool) -> Result<Self, i64> {
+        check(call(NET_OPEN, [name.as_ptr() as u64, name.len() as u64, port.into(), secure.into(), 0, 0])).map(Self)
     }
 
     /// Espera no máximo este tempo por alguém que ligue para a porta de `listen`.

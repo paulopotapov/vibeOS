@@ -2,15 +2,21 @@
 
 import hashlib
 import http.server
+import pathlib
 import socket
+import ssl
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 
+from certificates import AUTHORITY, P256, RSA, SITE, Certificates
 from vm import VM, check
 
 BIG = b"".join(hashlib.sha256(str(number).encode()).digest() for number in range(100_000))  # 3,2 MB
+ROOT = b""
+SECURE_PORT = 0
 NETWORK = "user,id=net,hostfwd=tcp:127.0.0.1:{port}-:8000"
 
 
@@ -21,6 +27,12 @@ class Pages(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
+        if self.path == "/para-o-seguro":
+            self.send_response(302)
+            self.send_header("Location", f"https://casa.teste:{SECURE_PORT}/ola")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/aos-bocados":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -39,7 +51,7 @@ class Pages(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/calado":
             time.sleep(30)
-        body = {"/grande": BIG, "/ola": "Olá da rede!\n".encode(), "/ola?x=1": b"cheguei\n"}.get(self.path)
+        body = {"/grande": BIG, "/ola": "Olá da rede!\n".encode(), "/ola?x=1": b"cheguei\n", "/raiz.pem": ROOT}.get(self.path)
         self.send_response(200 if body else 404)
         self.send_header("Content-Length", str(len(body or b"")))
         self.end_headers()
@@ -56,7 +68,41 @@ def names(server: socket.socket) -> None:
         server.sendto(head + data[12:] + answer, client)
 
 
+def visit(door: int, patient: bool) -> str:
+    """Pede uma página ao vibeOS. A porta só abre um instante depois de ele o dizer,
+    por isso a primeira vez pode ter de esperar."""
+    for _ in range(50):
+        try:
+            return urllib.request.urlopen(f"http://127.0.0.1:{door}/", timeout=10).read().decode()
+        except ConnectionResetError:
+            if not patient:
+                raise
+            time.sleep(0.05)
+    raise SystemExit("FALHOU: a porta nunca abriu")
+
+
+def secure_pages(folder: str) -> int:
+    """As mesmas páginas em https, com um certificado que só vale para casa.teste."""
+    global ROOT
+    make = Certificates(folder)
+    make.make("raiz", RSA, AUTHORITY)
+    make.make("meio", P256, AUTHORITY, "raiz")
+    make.make("casa", P256, SITE + "DNS:casa.teste", "meio")
+    ROOT = pathlib.Path(make.path("raiz.pem")).read_bytes()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*make.chain("casa", "meio"))
+    pages = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    pages.socket = context.wrap_socket(pages.socket, server_side=True)
+    # O aperto de mão falha de propósito em alguns testes.
+    pages.handle_error = lambda *_: None
+    threading.Thread(target=pages.serve_forever, daemon=True).start()
+    return pages.server_port
+
+
 def main(qemu: str, image: str) -> None:
+    global SECURE_PORT
+    with tempfile.TemporaryDirectory() as folder:
+        SECURE_PORT = secure_pages(folder)
     pages = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=pages.serve_forever, daemon=True).start()
     dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -67,7 +113,7 @@ def main(qemu: str, image: str) -> None:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         door = free.getsockname()[1]
-    extra = ("-netdev", NETWORK.format(port=door), "-device", "virtio-net-device,netdev=net", "-global", "virtio-mmio.force-legacy=false")
+    extra = ("-netdev", NETWORK.format(port=door), "-device", "virtio-net-device,netdev=net", "-device", "virtio-rng-device", "-global", "virtio-mmio.force-legacy=false")
     with VM(qemu, image, extra=extra) as vm:
         check("encontra a placa", "\nREDE OK\n" in vm.boot())
         check("ping", vm.run("ping 10.0.2.2").count("respondeu em") == 4)
@@ -84,17 +130,28 @@ def main(qemu: str, image: str) -> None:
         check("um nome", vm.run(f"fetch casa.teste:{pages.server_port}/ola") == "Olá da rede!\n")
         check("um nome que não existe", "esse nome nao existe" in vm.run("ping outra.teste"))
         check("uma porta onde ninguém atende", "ninguem atende" in vm.run("fetch 10.0.2.2:1/"))
-        check("https ainda não", "https" in vm.run("fetch https://casa.teste/"))
+
+        safe = f"https://casa.teste:{SECURE_PORT}"
+        check("https de um desconhecido", "ninguem de confianca" in vm.run(f"fetch {safe}/ola", timeout=20))
+        vm.run("mkdir /certificados")
+        vm.run(f"fetch {home}/raiz.pem /certificados/teste.pem")
+        check("https", vm.run(f"fetch {safe}/ola") == "Olá da rede!\n")
+        check("https para onde http manda", vm.run(f"fetch {home}/para-o-seguro") == "Olá da rede!\n")
+        check("https de outro site", "outro site" in vm.run(f"fetch https://10.0.2.2:{SECURE_PORT}/ola"))
+        check("https onde não há", "ligacao segura" in vm.run(f"fetch https://{home}/ola"))
+        start = time.monotonic()
+        check("uma página grande em https", f"{len(BIG)} bytes" in vm.run(f"fetch {safe}/grande grande.bin", timeout=60))
+        print(f"    {len(BIG) / 1e6 / (time.monotonic() - start):.1f} MB/s")
         check("um endereço mal escrito", "bem escrito" in vm.run("fetch ftp://a/"))
-        vm.save("rede.vibe", f'print(fetch("{home}/ola"), len(fetch("{home}/grande")))\nprint(fetch("{home}/nada", "nada feito"))\nfetch("{home}/nada")')
+        vm.save("rede.vibe", f'print(fetch("{home}/ola"), len(fetch("{home}/grande")))\nprint(fetch("{home}/nada", "nada feito"), fetch("{safe}/ola"))\nfetch("{home}/nada")')
         shown = vm.run("rede.vibe", timeout=60)
         # Não é texto UTF-8, por isso cada byte passa a uma letra.
-        check("fetch num programa", shown.startswith(f"Olá da rede!\n {len(BIG)}\nnada feito\nrede.vibe, linha 3: "), shown)
+        check("fetch num programa", shown.startswith(f"Olá da rede!\n {len(BIG)}\nnada feito Olá da rede!\n\nrede.vibe, linha 3: "), shown)
 
         vm.send("exemplos/servidor.vibe\r")
         vm.until("porta 8000")
         for number in range(1, 30):
-            page = urllib.request.urlopen(f"http://127.0.0.1:{door}/", timeout=10).read().decode()
+            page = visit(door, patient=number == 1)
             assert f"visita número {number}" in page, page
         check("serve páginas", "Olá" in page)
         vm.send("\x03")

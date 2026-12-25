@@ -816,7 +816,7 @@ impl http::Stream for Connection {
 }
 
 fn get(url: &str) -> Result<String, String> {
-    let open = |url: &Url| if url.secure { Err(abi::NOT_SECURE) } else { Connection::open(&url.host, url.port) };
+    let open = |url: &Url| Connection::open(&url.host, url.port, url.secure);
     let reason = match http::get(url, open) {
         Ok((_, response)) if response.status == 200 => return Ok(response.text()),
         Ok((_, response)) => return Err(alloc::format!("o servidor respondeu {}", response.status)),
@@ -836,7 +836,11 @@ fn explain_network(error: i64) -> &'static str {
         abi::NO_ANSWER => "não respondeu",
         abi::NOBODY_THERE => "ninguém atende",
         abi::CUT => "a ligação foi cortada",
-        abi::NOT_SECURE => "o vibeOS ainda não sabe https",
+        abi::NOT_SECURE => "não foi possível fazer uma ligação segura",
+        abi::DAMAGED => "algo estragou a ligação segura",
+        abi::UNTRUSTED => "ninguém de confiança garante que o site é mesmo esse",
+        abi::WRONG_NAME => "quem respondeu foi outro site",
+        abi::EXPIRED => "o certificado do site está fora do prazo",
         abi::NO_ROOM => "há ligações a mais, ou a porta já está a uso",
         _ => "a porta tem de ser de 1 a 65535",
     }

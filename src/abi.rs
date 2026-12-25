@@ -40,7 +40,8 @@ pub const CODE: u64 = 15;
 /// stack_limit(): o endereço mais baixo da pilha.
 pub const STACK_LIMIT: u64 = 16;
 
-/// net_open(nome, tamanho, porta): liga a outro computador. Devolve o número da ligação.
+/// net_open(nome, tamanho, porta, segura): liga a outro computador, com a ligação cifrada se
+/// `segura` não for zero. Devolve o número da ligação.
 pub const NET_OPEN: u64 = 17;
 /// net_read(ligação, destino, espaço): espera por dados. Zero é o fim.
 pub const NET_READ: u64 = 18;
@@ -79,6 +80,10 @@ pub const NO_ANSWER: i64 = -12;
 pub const NOBODY_THERE: i64 = -13;
 pub const CUT: i64 = -14;
 pub const NOT_SECURE: i64 = -15;
+pub const DAMAGED: i64 = -16;
+pub const UNTRUSTED: i64 = -17;
+pub const WRONG_NAME: i64 = -18;
+pub const EXPIRED: i64 = -19;
 
 /// Um acontecimento é `tipo << 56 | a << 28 | b`, com 28 bits cada.
 pub const EVENT_KEY: u64 = 1; // a: letra ou tecla especial; b: 1 com shift

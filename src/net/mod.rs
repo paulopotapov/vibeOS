@@ -44,8 +44,18 @@ pub enum Error {
     TooMany,
     Refused,
     Reset,
-    /// Pediram uma ligação cifrada, que ainda não há.
+    /// O outro lado não sabe a mesma forma de cifrar.
     NotSecure,
+    /// Esta máquina não tem de onde tirar números secretos.
+    NoSecrets,
+    /// Alguém mexeu numa ligação segura, ou ela não faz sentido.
+    Damaged,
+    /// Ninguém de confiança diz que o site é mesmo ele.
+    Untrusted,
+    /// Provou quem é, mas é outro site.
+    WrongName,
+    /// A prova já não está no prazo, ou o relógio está errado.
+    Expired,
 }
 
 impl From<tcp::Error> for Error {

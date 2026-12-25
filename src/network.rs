@@ -1,6 +1,7 @@
 //! A rede do kernel: uma tarefa trata da placa, e as outras pedem-lhe coisas e
 //! esperam pela resposta.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -12,7 +13,9 @@ use crate::net::{self, Address, Error, Net};
 use crate::nic::Nic;
 use crate::scheduler::{self, Id};
 use crate::sync::Mutex;
-use crate::{clock, settings, virtio};
+use crate::tls::x509::{self, Doubt, Root};
+use crate::tls::{self, Secure};
+use crate::{clock, files, random, settings, virtio};
 
 const CONNECT_MS: u64 = 15_000;
 /// Quanto se espera por um servidor que não diz nada.
@@ -328,10 +331,79 @@ impl Stream for Connection {
     }
 }
 
+/// Uma ligação a um servidor, às claras ou cifrada.
+pub enum Line {
+    Open(Connection),
+    Secure(Box<Secure<Connection>>),
+}
+
+/// Quem quiser confiar em mais alguém põe aqui o certificado.
+const CERTIFICATES: &str = "/certificados";
+
+impl Line {
+    pub fn open(host: &str, port: u16, secure: bool) -> Result<Self, Error> {
+        if !secure {
+            return Connection::open(host, port).map(Self::Open);
+        }
+        let mut secrets = [0; 96];
+        if !random::fill(&mut secrets) {
+            return Err(Error::NoSecrets);
+        }
+        let connection = Connection::open(host, port)?;
+        let extra: Vec<Vec<u8>> = files::with(|fs| {
+            let names = fs.list(CERTIFICATES)?;
+            Ok(names.iter().filter_map(|entry| fs.read(&alloc::format!("{CERTIFICATES}/{}", entry.name)).ok()).collect())
+        })
+        .unwrap_or_default();
+        let extra: Vec<Vec<u8>> = extra.into_iter().map(x509::from_text).collect();
+        let mut roots = x509::read_roots(include_bytes!("tls/roots.bin"));
+        roots.extend(extra.iter().filter_map(|data| Root::from_certificate(data)));
+        let line = Secure::open(connection, host, &roots, clock::date(), &secrets).map_err(secure_error)?;
+        Ok(Self::Secure(Box::new(line)))
+    }
+}
+
+fn secure_error(error: tls::Error<Error>) -> Error {
+    match error {
+        tls::Error::Stream(error) => error,
+        tls::Error::NoAgreement => Error::NotSecure,
+        tls::Error::Broken => Error::Damaged,
+        tls::Error::Cut => Error::Reset,
+        tls::Error::Certificate(Doubt::Untrusted) => Error::Untrusted,
+        tls::Error::Certificate(Doubt::WrongName) => Error::WrongName,
+        tls::Error::Certificate(Doubt::Expired) => Error::Expired,
+    }
+}
+
+impl Stream for Line {
+    type Error = Error;
+
+    fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
+        match self {
+            Line::Open(connection) => connection.read(data),
+            Line::Secure(line) => line.read(data).map_err(secure_error),
+        }
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        match self {
+            Line::Open(connection) => connection.write(data),
+            Line::Secure(line) => line.write(data).map_err(secure_error),
+        }
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        if let Line::Secure(line) = self {
+            line.say_goodbye();
+        }
+    }
+}
+
 /// Vai buscar uma página. Se correr mal, diz porquê.
 pub fn fetch(url: &str) -> Result<(Url, Response), String> {
-    let open = |url: &Url| if url.secure { Err(Error::NotSecure) } else { Connection::open(&url.host, url.port) };
-    http::get(url, open).map_err(|error| {
+    http::get(url, |url| Line::open(&url.host, url.port, url.secure)).map_err(|error| {
         String::from(match error {
             http::Error::BadUrl => "esse endereco nao esta bem escrito",
             http::Error::BadAnswer => "o servidor respondeu algo que nao se percebe",
@@ -349,7 +421,12 @@ pub fn explain(error: Error) -> &'static str {
         Error::NoAnswer => "nao respondeu",
         Error::TooMany => "ha ligacoes a mais, ou a porta ja esta a uso",
         Error::Refused => "ninguem atende nessa porta",
-        Error::NotSecure => "o vibeOS ainda nao sabe https",
+        Error::NotSecure => "esse site nao sabe a mesma forma de cifrar que o vibeOS",
+        Error::NoSecrets => "esta maquina nao tem de onde tirar numeros secretos, e sem isso nao ha https",
+        Error::Damaged => "algo estragou a ligacao segura",
+        Error::Untrusted => "ninguem de confianca garante que o site e mesmo esse",
+        Error::WrongName => "quem respondeu foi outro site",
+        Error::Expired => "o certificado do site esta fora do prazo, ou o relogio esta errado",
         Error::Reset => "o outro lado cortou a ligacao",
     }
 }

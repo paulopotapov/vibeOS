@@ -12,6 +12,7 @@ mod calendar;
 mod canvas;
 mod clipboard;
 mod clock;
+mod crypto;
 #[cfg(crash_test)]
 mod crash_test;
 mod desktop;
@@ -40,6 +41,7 @@ mod network;
 mod nic;
 mod paging;
 mod program;
+mod random;
 mod scheduler;
 mod screen;
 mod settings;
@@ -48,6 +50,7 @@ mod sync;
 mod syscalls;
 mod terminal;
 mod text;
+mod tls;
 mod uart;
 mod virtio;
 
@@ -93,6 +96,7 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
     files::init();
+    random::init();
     if network::init() {
         terminal::write_str("REDE OK\n");
     }
