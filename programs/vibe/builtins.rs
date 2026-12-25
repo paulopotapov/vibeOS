@@ -61,6 +61,12 @@ macro_rules! all_builtins {
             "request" = request(Int) -> Text;
             "reply" = reply(Any) -> Nothing;
 
+            "sound" = sound(Float, Int) -> Nothing;
+            "play" = play(Text) -> Nothing;
+            "play" = play_at(Text, Int) -> Nothing;
+            "playing" = playing() -> Bool;
+            "silence" = silence() -> Nothing;
+
             "int" = int_same(Int) -> Int;
             "int" = int_from_float(Float) -> Int;
             "int" = int_from_text(Text) -> Int;

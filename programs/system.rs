@@ -156,6 +156,32 @@ pub fn clipboard() -> String {
     String::from_utf8_lossy(&data).into_owned()
 }
 
+/// Toca estas notas, sem esperar que acabem.
+pub fn play_tones(tones: &[abi::Tone]) -> Result<(), i64> {
+    check(call(SOUND_TONES, [tones.as_ptr() as u64, tones.len() as u64, 0, 0, 0, 0])).map(drop)
+}
+
+/// Toca som gravado, pares de esquerda e direita. Espera até caber.
+pub fn play_samples(samples: &[[i16; 2]]) -> Result<(), i64> {
+    check(call(SOUND_SAMPLES, [samples.as_ptr() as u64, samples.len() as u64, 0, 0, 0, 0])).map(drop)
+}
+
+/// Milissegundos até acabar o que este programa está a tocar.
+pub fn sound_left() -> u64 {
+    call(SOUND_LEFT, [0; 6]).max(0) as u64
+}
+
+pub fn stop_sound() {
+    call(SOUND_STOP, [0; 6]);
+}
+
+/// Espera que se ouça tudo: o que um programa toca acaba com ele.
+pub fn finish_sound() {
+    while sound_left() > 0 {
+        sleep(sound_left().clamp(10, 100));
+    }
+}
+
 /// Uma ligação a outro computador.
 pub struct Connection {
     number: u64,

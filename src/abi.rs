@@ -63,6 +63,43 @@ pub const PASTE: u64 = 24;
 /// folder(nome, tamanho): cria uma pasta.
 pub const FOLDER: u64 = 25;
 
+/// sound_tones(notas, quantas): toca-as sem esperar que acabem. `NOT_FOUND` se não
+/// houver placa de som.
+pub const SOUND_TONES: u64 = 26;
+/// sound_samples(som, quantos): som já gravado, `SOUND_RATE` pares de 16 bits por
+/// segundo. Espera até caber.
+pub const SOUND_SAMPLES: u64 = 27;
+/// sound_left(): milissegundos até acabar tudo o que este programa pediu.
+pub const SOUND_LEFT: u64 = 28;
+/// sound_stop(): cala o que este programa ainda tinha para tocar.
+pub const SOUND_STOP: u64 = 29;
+
+pub const SOUND_RATE: u32 = 48_000;
+/// Quantas notas podem ir num pedido.
+pub const MAX_TONES: usize = 2_000;
+
+/// Uma nota para `SOUND_TONES`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    pub wave: u32,
+    /// De 0 a 100.
+    pub volume: u32,
+    /// Em milésimos de hertz.
+    pub frequency: u32,
+    /// Milissegundos até começar, e quantos dura.
+    pub delay: u32,
+    pub duration: u32,
+}
+
+pub const WAVE_SINE: u32 = 0;
+pub const WAVE_SQUARE: u32 = 1;
+pub const WAVE_TRIANGLE: u32 = 2;
+pub const WAVE_SAW: u32 = 3;
+pub const WAVE_NOISE: u32 = 4;
+/// Começa no tom pedido e desce depressa, como um bombo.
+pub const WAVE_DRUM: u32 = 5;
+
 /// Formas para `DRAW`.
 pub const FILL: u64 = 0;
 /// A mesma coisa, com cantos redondos.

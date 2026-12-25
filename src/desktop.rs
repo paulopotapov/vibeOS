@@ -8,6 +8,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::abi::WAVE_SINE;
 use crate::apps::{self, APPS};
 use crate::arch::IrqGuard;
 use crate::calendar::Date;
@@ -19,7 +20,7 @@ use crate::keys::Key;
 use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
-use crate::{clock, memory, settings, virtio};
+use crate::{clock, memory, settings, sound, virtio};
 
 /// As cores de tudo o que o sistema desenha.
 pub mod theme {
@@ -399,6 +400,9 @@ impl Desktop {
         if new.is_some() || over {
             self.damage(self.notice_area());
             self.notice = new;
+            if new.is_some() {
+                sound::chirp(WAVE_SINE, &[(880, 0, 120), (660, 120, 200)]);
+            }
             self.damage(self.notice_area());
         }
     }
@@ -445,6 +449,10 @@ impl Desktop {
             Input::MoveBy(x, y) => self.move_pointer((self.pointer.0 + x, self.pointer.1 + y)),
             Input::Left(true) => return self.press(),
             Input::Left(false) => self.release(),
+            Input::Wheel(steps) if self.volume_area().contains(self.pointer.0, self.pointer.1) => {
+                let (volume, _) = sound::volume();
+                self.set_volume(volume.saturating_add_signed(steps * 5), false);
+            }
             Input::Wheel(steps) => {
                 let (x, y) = self.pointer;
                 if let Some(window) = self.windows.iter_mut().rev().find(|window| window.frame().contains(x, y)) {
@@ -533,6 +541,11 @@ impl Desktop {
 
     fn press(&mut self) -> Option<usize> {
         let (x, y) = self.pointer;
+        if self.volume_area().contains(x, y) {
+            let (volume, muted) = sound::volume();
+            self.set_volume(volume, !muted);
+            return None;
+        }
         if self.dock().contains(x, y) {
             return (0..APPS.len()).find(|index| self.dock_icon(*index).grow(DOCK_GAP / 2).contains(x, y));
         }
@@ -618,6 +631,45 @@ impl Desktop {
         draw_pointer(front, self.pointer);
     }
 
+    /// O altifalante na barra. Vazio se não houver som.
+    fn volume_area(&self) -> Rect {
+        let width = if sound::is_working() { 66 } else { 0 };
+        Rect::new(self.bounds.w - 390, 0, width, BAR)
+    }
+
+    fn set_volume(&mut self, volume: u32, muted: bool) {
+        sound::set_volume(volume, muted);
+        self.damage(self.volume_area());
+        if !muted {
+            // Para se ouvir como ficou.
+            sound::chirp(WAVE_SINE, &[(660, 0, 80)]);
+        }
+    }
+
+    fn draw_volume(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
+        let area = self.volume_area();
+        if area.w == 0 {
+            return;
+        }
+        let (volume, muted) = sound::volume();
+        let color = if muted { theme::DIM } else { theme::TEXT };
+        let (x, y) = (area.x + 6, area.y + BAR / 2);
+        front.fill(Rect::new(x, y - 2, 4, 5), color);
+        for step in 0..5 {
+            front.fill(Rect::new(x + 4 + step, y - 2 - step, 1, 5 + 2 * step), color);
+        }
+        if muted {
+            front.line((x + 12, y - 3), (x + 18, y + 3), theme::BAD);
+            front.line((x + 12, y + 3), (x + 18, y - 3), theme::BAD);
+        } else {
+            for wave in 0..(volume.div_ceil(34) as i32) {
+                let half = 2 + 2 * wave;
+                front.fill(Rect::new(x + 12 + 3 * wave, y - half, 1, 2 * half + 1), color);
+            }
+        }
+        front.text(glyphs, x + 24, 6, &alloc::format!("{volume}"), Style::new(16, color));
+    }
+
     fn draw_bar(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
         front.rounded(Rect { h: BAR, ..self.bounds }, 0, 0x10121c, 190);
         let style = Style::new(16, theme::TEXT);
@@ -629,6 +681,7 @@ impl Desktop {
         let usage = memory::usage();
         let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::date()));
         front.text(glyphs, self.bounds.w - style.width(&right) - 14, 6, &right, style);
+        self.draw_volume(front, glyphs);
     }
 
     fn draw_dock(&self, front: &mut Canvas, glyphs: &mut Glyphs) {

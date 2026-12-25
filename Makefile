@@ -3,11 +3,11 @@ RUSTC := rustc
 RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
-RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs src/tls/* programs/exemplos/*)
+RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs src/tls/* src/sound/*.rs programs/exemplos/*)
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-programs smoke-vibe smoke-network smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-programs smoke-vibe smoke-network smoke-sound smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -28,6 +28,9 @@ build/irq.o: irq.s | build
 build/cpus.o: cpus.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
+build/sound.o: sound.s | build
+	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
+
 build/mmu.o: mmu.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
@@ -35,9 +38,9 @@ build/context_switch.o: context_switch.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
 # Os programas que correm em cima do kernel. Vão dentro da imagem dele.
-PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/system.rs,$(wildcard programs/*.rs)))
+PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/system.rs programs/music.rs programs/wav.rs,$(wildcard programs/*.rs)))
 
-build/programs/%: programs/%.rs programs/system.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/navegador/*.rs src/picture/*.rs) src/abi.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
+build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/navegador/*.rs src/picture/*.rs) src/abi.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
 	mkdir -p build/programs
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
@@ -48,11 +51,11 @@ build/libvibeos.a: $(RUST_SOURCES) $(PROGRAMS) | build
 build/libvibeos-crash.a: $(RUST_SOURCES) $(PROGRAMS) | build
 	$(RUSTC) $(RUST_FLAGS) --cfg crash_test -o $@ src/main.rs
 
-build/vibeos.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/libvibeos.a linker.ld
-	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/libvibeos.a
+build/vibeos.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/libvibeos.a linker.ld
+	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/libvibeos.a
 
-build/vibeos-crash.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/libvibeos-crash.a linker.ld
-	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/libvibeos-crash.a
+build/vibeos-crash.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/libvibeos-crash.a linker.ld
+	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/libvibeos-crash.a
 
 build/vibeos-asm.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o linker.ld
 	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o
@@ -65,16 +68,21 @@ FREE_PORT = import socket; s = socket.socket(); s.bind(("127.0.0.1", 8000)); pri
 NETWORK = -netdev user,id=net$(shell python3 -c '$(FREE_PORT)' 2>/dev/null) -device virtio-net-device,netdev=net
 # De onde vêm os números secretos do https.
 LUCK := -device virtio-rng-device
+# Só com saída: com entrada, o macOS perguntava se a QEMU pode usar o microfone. As
+# versões da QEMU antes da 8.2 não têm esta placa, e então fica tudo calado.
+AUDIO ?= $(if $(filter Darwin,$(shell uname)),coreaudio,none)
+SOUND = $(if $(shell $(QEMU) -device help 2>/dev/null | grep virtio-sound-device),-audiodev $(AUDIO)$(comma)id=som -device virtio-sound-device$(comma)audiodev=som$(comma)streams=1)
+comma := ,
 DISK := -drive file=disk.img,if=none,format=raw,id=disk -device virtio-blk-device,drive=disk
 
 run: build/vibeos.elf disk.img
-	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) -display none -serial stdio -monitor none -kernel $<
+	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SOUND) -display none -serial stdio -monitor none -kernel $<
 
 # Com ecrã, teclado e rato, numa janela da QEMU. O terminal continua aqui.
 SCREEN := -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device
 
 desktop: build/vibeos.elf disk.img
-	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SCREEN) -serial stdio -monitor none -kernel $<
+	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(LUCK) $(SOUND) $(SCREEN) -serial stdio -monitor none -kernel $<
 
 # O disco da VM: 64 MiB, que só ocupam espaço à medida que se usam. Fica fora de
 # build/ para `make clean` não apagar os ficheiros de ninguém.
@@ -83,7 +91,7 @@ disk.img:
 
 
 # Tudo: primeiro sem VM, depois cada parte numa VM.
-check: test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-programs smoke-vibe smoke-network smoke-log smoke-asm
+check: test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-programs smoke-vibe smoke-network smoke-sound smoke-log smoke-asm
 
 # A parte do kernel que não precisa de VM, testada no computador.
 test: | build
@@ -115,6 +123,9 @@ smoke-vibe: build/vibeos.elf
 
 smoke-network: build/vibeos.elf
 	python3 tests/smoke_network.py $(QEMU) $<
+
+smoke-sound: build/vibeos.elf
+	python3 tests/smoke_sound.py $(QEMU) $<
 
 smoke-log: build/vibeos.elf build/vibeos-crash.elf
 	python3 tests/smoke_log.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf

@@ -21,6 +21,7 @@ mod lexer;
 #[path = "../src/maths.rs"]
 #[allow(dead_code)]
 mod maths;
+mod music;
 #[path = "vibe/parser.rs"]
 mod parser;
 #[path = "vibe/runtime.rs"]

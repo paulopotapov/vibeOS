@@ -27,6 +27,10 @@ mod page;
 mod picture;
 mod pictures;
 mod secure;
+#[path = "../src/abi.rs"]
+#[allow(dead_code)]
+mod abi;
+mod sound;
 #[path = "../src/tls/mod.rs"]
 mod tls;
 /// O compilador da linguagem, sem a parte que só corre dentro do vibeOS.
@@ -942,6 +946,8 @@ fn vibe_compiles_or_explains() {
         include_str!("../programs/exemplos/tijolos.vibe"),
         include_str!("../programs/exemplos/fractal.vibe"),
         include_str!("../programs/exemplos/servidor.vibe"),
+        include_str!("../programs/exemplos/musica.vibe"),
+        include_str!("../programs/exemplos/piano.vibe"),
     ];
     let mut random = Random(11);
     let odd = ["(", ")", "{", "}", "[", "]", "\"", "\n", "=", "==", "-", "..", ".", ",", ":", " fn ", " let ", " if ", " in ", " 1.5 ", "é", "#", " return "];

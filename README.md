@@ -19,11 +19,12 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 ## O que já faz
 
 - **Ambiente de trabalho**: janelas que se arrastam, mudam de tamanho e ocupam o ecrã, doca, `Alt+Tab`, `Alt+F4`. Teclado português ou americano (`keyboard pt`, `keyboard us`).
-- **Apps**: Ficheiros, Navegador, Editor, Terminal, Calculadora, Desenho, Cobra e Tarefas.
+- **Apps**: Ficheiros, Navegador, Editor, Terminal, Calculadora, Desenho, Música, Cobra e Tarefas.
 - **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
 - **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
 - **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr, abre `http://localhost:8000` no teu computador.
 - **Navegador**: páginas da internet ou do disco, com imagens (PNG, JPEG e GIF parado), ligações, tabelas, formulários e procura. Não corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.
+- **Som**: a app Música faz batidas e melodias em quadrados. No terminal, `play do re mi:2` toca notas e `play musica.wav` um ficheiro; os programas `.vibe` também podem tocar. O volume está na barra de cima. Precisa da QEMU 8.2 ou mais nova.
 - **Ficheiros com versões**: o disco guarda versões inteiras e volta a qualquer uma, com `save`, `versions` e `restore` ou no botão Versões. Apagar uma pasta guarda uma versão antes. Desligar a meio de uma escrita não estraga nada.
 - **Terminal**: histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
 - **Crashes à vista**: se o kernel parar, o motivo e os últimos acontecimentos aparecem no ecrã e na porta série.
@@ -32,16 +33,17 @@ As outras apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, 
 
 O https usa TLS 1.3 escrito de raiz aqui, e ninguém de fora o reviu: serve para aprender e para ler páginas, não para palavras-passe a sério. Confia nas autoridades da lista da Mozilla e nas que puseres em `/certificados`. Não sabe se um certificado foi cancelado, nem fala com sites que só tenham TLS 1.2.
 
-Ainda não tem: som, contas e permissões.
+Ainda não tem: contas e permissões.
 
 ## Como está feito
 
-Assembly, só onde o processador obriga ([porquê](ASSEMBLY_SCOPE.md)):
+Assembly, onde o processador obriga ou onde compensa ([porquê](ASSEMBLY_SCOPE.md)):
 
 - `boot.s` deixa só o primeiro CPU continuar (os outros entram por `cpus.s`), entra em EL1, limpa `.bss`, prepara a pilha e chama `kernel_main`.
 - `mmu.s` liga a memória virtual.
 - `exceptions.s` trata `svc` e manda os erros do processador para uma pilha própria, onde o kernel ainda consegue explicar o que aconteceu.
 - `irq.s` guarda o estado completo da tarefa interrompida e faz a entrada e a saída dos programas em EL0; `context_switch.s` troca de tarefa.
+- `sound.s` mistura os sons, oito amostras de cada vez.
 - `demo_kernel.s` é a demonstração antiga, só em Assembly.
 
 Rust, em `src/`:
@@ -53,6 +55,7 @@ Rust, em `src/`:
 - **Rede**: `net/` são os protocolos, do ARP ao TCP, sem saber nada da placa: os testes ligam dois por um cabo simulado que perde pacotes. `nic` é o driver, `network` a tarefa que trata de tudo e `http` pede as páginas.
 - **https**: `crypto/` são as contas (SHA-2, ChaCha20-Poly1305, X25519, e confirmar assinaturas RSA e ECDSA), `tls/` a conversa e os certificados. `random` faz números secretos a partir do acaso que a VM dá. `tools/roots.py` renova a lista de autoridades.
 - **Ecrã**: `gpu` e `input` são os drivers; `canvas` desenha; `font` são letras próprias, feitas de traços; `desktop` junta as janelas. Cada app em `src/apps/` corre na sua tarefa e pinta a sua janela: se encravar, o resto continua e o segundo clique em fechar acaba com ela.
+- **Som**: em `sound/`, `mixer` faz as notas e junta tudo o que está a tocar, e `card` é o driver. As notas escritas em texto são lidas do lado dos programas, em `programs/music.rs`.
 - **Texto**: `editor` é o núcleo comum ao editor da janela e ao do terminal. `screen` é o ecrã de um terminal. `keyboard` e `keys` transformam teclas em letras.
 
 ## Testar
@@ -68,6 +71,7 @@ make smoke-browser  # o navegador, contra um site a correr aqui
 make smoke-programs # programas isolados, e tudo o que não conseguem estragar
 make smoke-vibe     # a linguagem e os seus erros
 make smoke-network  # páginas, nomes e um servidor
+make smoke-sound   # grava o que sai pelas colunas e confirma as notas
 make smoke-log      # erros com nome e o que aparece em cada tipo de crash
 make smoke-asm      # a demonstração antiga
 ```

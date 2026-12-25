@@ -9,7 +9,7 @@ import time
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
-APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, PAINT, SNAKE, TASKS = range(8)
+APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, PAINT, MUSIC, SNAKE, TASKS = range(9)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -170,6 +170,19 @@ def paint(vm: Desktop) -> None:
     close(vm, "Desenho")
 
 
+def music(vm: Desktop) -> None:
+    x, y = open_app(vm, MUSIC, "Música")
+    vm.click(x + 81, y + 66)  # A nota mais aguda, no primeiro tempo.
+    close(vm, "Música")
+    written = vm.run("cat /batida.musica")
+    check("a batida fica escrita em notas", "\n@110bpm\n" in written, written)
+    check("com a nota que se marcou", re.search(r"@:0\.25 mi5 ", written), written)
+    x, y = opening(vm, "Música", lambda: vm.run("open /batida.musica"))
+    vm.click(x + 81, y + 66)
+    close(vm, "Música")
+    check("e volta a abrir como estava", vm.run("cat /batida.musica") == written.replace("mi5", "-  ", 1))
+
+
 def snake(vm: Desktop) -> None:
     open_app(vm, SNAKE, "Cobra")
     before = vm.picture().pixels
@@ -194,7 +207,7 @@ def crashes(qemu: str, image: str, folder: str) -> None:
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
-    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Desenho", "Cobra", "Tarefas"]):
+    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Desenho", "Música", "Cobra", "Tarefas"]):
         open_app(vm, index, name)
         close(vm, name)
     check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)
@@ -231,6 +244,7 @@ def main() -> None:
         programs(vm)
         browser(vm)
         paint(vm)
+        music(vm)
         snake(vm)
         memory(vm)
         windows(vm)

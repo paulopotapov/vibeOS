@@ -2,10 +2,11 @@
 
 use alloc::collections::VecDeque;
 
+use crate::abi::WAVE_SQUARE;
 use crate::canvas::{Canvas, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
 use crate::keys::Key;
-use crate::{clock, settings};
+use crate::{clock, settings, sound};
 
 const COLUMNS: i32 = 24;
 const ROWS: i32 = 18;
@@ -103,10 +104,12 @@ impl Game {
         let body = self.snake.len() - usize::from(!eats);
         if !inside || self.snake.iter().take(body).any(|place| *place == head) {
             self.state = State::Over;
+            sound::chirp(WAVE_SQUARE, &[(330, 0, 130), (247, 130, 130), (165, 260, 350)]);
             return;
         }
         self.snake.push_front(head);
         if eats {
+            sound::chirp(WAVE_SQUARE, &[(660, 0, 60), (990, 60, 90)]);
             self.place_apple();
         } else {
             self.snake.pop_back();

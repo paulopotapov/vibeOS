@@ -7,6 +7,7 @@ mod editor;
 mod field;
 mod internet;
 mod monitor;
+mod music;
 mod paint;
 mod snake;
 mod terminal;
@@ -35,13 +36,14 @@ pub struct App {
     symbol: Symbol,
 }
 
-pub const APPS: [App; 8] = [
+pub const APPS: [App; 9] = [
     App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
     App { name: "Navegador", run: internet::run, colors: (0x63d8e8, 0x1f7fc4), symbol: Symbol::Drawing(internet::draw_icon) },
     App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
     App { name: "Terminal", run: terminal::run, colors: (0x454b66, 0x1c1f2d), symbol: Symbol::Letters(">_") },
     App { name: "Calculadora", run: calculator::run, colors: (0xffab5c, 0xe5632b), symbol: Symbol::Letters("+=") },
     App { name: "Desenho", run: paint::run, colors: (0xfdfdff, 0xc3cae0), symbol: Symbol::Drawing(paint::draw_icon) },
+    App { name: "Música", run: music::run, colors: (0xff7eb6, 0xb8327f), symbol: Symbol::Drawing(music::draw_icon) },
     App { name: "Cobra", run: snake::run, colors: (0x3aa66c, 0x14532f), symbol: Symbol::Drawing(snake::draw_icon) },
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
 ];
@@ -49,6 +51,7 @@ const INTERNET: usize = 1;
 const EDITOR: usize = 2;
 const TERMINAL: usize = 3;
 const PAINT: usize = 5;
+const MUSIC: usize = 6;
 
 impl App {
     pub fn draw_icon(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect) {
@@ -70,7 +73,7 @@ pub fn launch(index: usize) {
 
 /// Abre a app com este nome, sem ligar a maiúsculas. Falso se não houver.
 pub fn launch_named(name: &str) -> bool {
-    let index = APPS.iter().position(|app| app.name.eq_ignore_ascii_case(name));
+    let index = APPS.iter().position(|app| app.name.to_lowercase() == name.to_lowercase());
     index.map(launch).is_some()
 }
 
@@ -80,6 +83,8 @@ pub fn open_file(path: &str) {
     let app = match name.rsplit_once('.') {
         Some((_, "bmp")) => PAINT,
         Some((_, "html" | "htm" | "png" | "jpg" | "jpeg" | "gif")) => INTERNET,
+        Some((_, "musica")) => MUSIC,
+        Some((_, "wav")) => TERMINAL,
         _ => EDITOR,
     };
     start(app, Some(path));

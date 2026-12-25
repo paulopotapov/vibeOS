@@ -16,7 +16,7 @@ use crate::net;
 use crate::network::{Line, Server};
 use crate::program::{self, Frame, Program};
 use crate::terminal::{self, Keyboard};
-use crate::{clipboard, clock, files, random, scheduler};
+use crate::{clipboard, clock, files, random, scheduler, sound};
 
 /// O maior texto, nome ou bocado de ficheiro que se aceita de uma vez.
 const MAX_TEXT: usize = 64 << 10;
@@ -31,6 +31,30 @@ fn code(error: fs::Error) -> i64 {
         fs::Error::Full | fs::Error::TooBig => NO_ROOM,
         _ => REFUSED,
     }
+}
+
+fn sound_code(error: sound::Error) -> i64 {
+    match error {
+        sound::Error::NoCard => NOT_FOUND,
+        sound::Error::NoRoom => NO_ROOM,
+    }
+}
+
+fn sound_tones(program: &Program, address: u64, count: usize) -> Answer {
+    if count > MAX_TONES {
+        return Err(NO_ROOM);
+    }
+    let bytes = program.copy(address, (count * size_of::<Tone>()) as u64, MAX_FILE)?;
+    let words: Vec<u32> = bytes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect();
+    let (tones, _) = words.as_chunks::<5>();
+    let tones: Vec<Tone> = tones.iter().map(|&[wave, volume, frequency, delay, duration]| Tone { wave, volume, frequency, delay, duration }).collect();
+    sound::play(scheduler::current_id(), None, &tones).map_err(sound_code).map(|()| 0)
+}
+
+fn sound_samples(program: &Program, address: u64, count: usize) -> Answer {
+    let bytes = program.copy(address, count.checked_mul(4).ok_or(BAD_ARGUMENT)? as u64, MAX_FILE)?;
+    let samples: Vec<[i16; 2]> = bytes.chunks_exact(4).map(|pair| [i16::from_le_bytes([pair[0], pair[1]]), i16::from_le_bytes([pair[2], pair[3]])]).collect();
+    sound::write(scheduler::current_id(), &samples).map_err(sound_code).map(|()| 0)
 }
 
 fn network_code(error: net::Error) -> i64 {
@@ -127,6 +151,13 @@ pub fn answer(frame: &mut Frame) -> i64 {
             Some(server) => server.accept(a.min(1 << 40)).ok_or(NOT_FOUND).and_then(|connection| program.keep(Line::Open(connection))),
             None => Err(REFUSED),
         },
+        SOUND_TONES => sound_tones(program, a, b as usize),
+        SOUND_SAMPLES => sound_samples(program, a, b as usize),
+        SOUND_LEFT => Ok(sound::left(scheduler::current_id()) as i64),
+        SOUND_STOP => {
+            sound::silence(scheduler::current_id());
+            Ok(0)
+        }
         DATE => Ok(clock::date() as i64),
         WINDOW_TITLE => program.text(a, b).and_then(|title| {
             program.window()?.set_title(&clean_title(&title));

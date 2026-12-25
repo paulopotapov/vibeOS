@@ -16,7 +16,7 @@ use crate::line::History;
 use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, scheduler, settings, show};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, scheduler, settings, show, sound};
 
 const HELP: &str = "\
 Ficheiros
@@ -36,6 +36,9 @@ Rede
   dns <endereco ou auto> quem traduz nomes em enderecos
   ping <nome>            ve se outro computador responde
   fetch <endereco> [ficheiro]   mostra ou guarda uma pagina da internet
+Som
+  play <ficheiro ou notas>   toca um .wav, uma .musica, ou: play do re mi:2
+  volume [0 a 100]       mostra ou muda o volume
 Voltar atras
   save [nome]            guarda o disco como esta agora
   versions               versoes guardadas
@@ -90,7 +93,8 @@ pub fn run(program: Option<String>) -> ! {
     let mut shell = Shell { directory: String::from("/") };
     if let Some((directory, name)) = program.as_deref().and_then(|path| path.rsplit_once('/')) {
         shell.directory = fs::clean(directory);
-        let command = alloc::format!("vibe \"{name}\"");
+        let player = if name.to_lowercase().ends_with(".wav") { "play" } else { "vibe" };
+        let command = alloc::format!("{player} \"{name}\"");
         show!("{name}\n");
         record(&command, || run_in_task(&mut shell, &command));
     }
@@ -264,6 +268,11 @@ impl Shell {
                 }
                 Ok(_) => return Err(invalid("essa tarefa nao existe ou o kernel precisa dela")),
                 Err(_) => return Err(invalid("usa kill <id>; ve os numeros com tasks")),
+            },
+            "volume" => match argument.parse() {
+                Ok(volume) if volume <= 100 => sound::set_volume(volume, false),
+                _ if argument.is_empty() => show!("{}\n", sound::volume().0),
+                _ => return Err(invalid("usa volume <0 a 100>")),
             },
             "programs" if argument.is_empty() => built_in::PROGRAMS.iter().for_each(|(name, _)| show!("{name}\n")),
             _ if self.is_program(name) => self.run_program(name, argument)?,

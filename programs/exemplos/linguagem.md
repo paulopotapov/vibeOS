@@ -51,6 +51,14 @@ Ficheiros: read(nome) save(nome, texto) exists(nome)
 Rede: fetch(endereço) traz uma página http; fetch(endereço, "outra coisa") não para
   o programa se correr mal. request(porta) espera que alguém peça uma página e
   diz qual; reply(texto) responde-lhe.
+Som: play("do re mi:2") toca notas sem parar o programa; play(notas, 90) é a outra
+  velocidade. Cada linha é uma voz, e tocam juntas:
+    @square do mi sol - do5:2        # nota, oitava, e :2 são dois tempos
+    bum ts tac ts                    # a bateria
+  fa+la+do5 é um acorde, # e b sobem e descem meio tom, - é silêncio. @ muda o som
+  (sine square triangle saw), o volume (@50) ou quanto dura cada nota (@:0.5).
+  sound(440, 200) apita: hertz e milissegundos. playing() diz se ainda se ouve
+  algo; silence() cala tudo.
 Tempo: time() em milissegundos, date() em segundos desde 1970, sleep(ms), exit()
 
 ## Janelas

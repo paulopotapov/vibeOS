@@ -44,6 +44,7 @@ pub enum Kind {
     Entropy = 4,
     Graphics = 16,
     Input = 18,
+    Sound = 25,
 }
 
 /// Um dispositivo encontrado na máquina.

@@ -61,13 +61,15 @@ macro_rules! example {
     };
 }
 
-const EXAMPLES: [(&str, &str); 7] = [
+const EXAMPLES: [(&str, &str); 9] = [
     example!("linguagem.md"),
     example!("ola.vibe"),
     example!("adivinha.vibe"),
     example!("bolas.vibe"),
     example!("tijolos.vibe"),
     example!("fractal.vibe"),
+    example!("musica.vibe"),
+    example!("piano.vibe"),
     example!("servidor.vibe"),
 ];
 

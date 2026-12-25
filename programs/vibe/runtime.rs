@@ -10,7 +10,7 @@ use core::ptr::null_mut;
 use super::builtins::{self, all_builtins};
 use super::compiler::{Compiled, Structure, Type};
 use super::http::{self, Url};
-use super::maths;
+use super::{maths, music};
 use super::system::{self, abi, Connection, Window};
 
 /// Um texto, uma lista ou uma estrutura. O código compilado conta com os dois
@@ -122,6 +122,14 @@ pub fn run(name: &str, program: Compiled, arguments: Vec<String>) {
     }
     let start: extern "C" fn(*mut u64) = unsafe { core::mem::transmute(code as usize) };
     start(runtime().table.as_mut_ptr());
+    finish();
+}
+
+/// Ouve-se até ao fim o que ficou a tocar, a não ser que já tenham fechado a janela.
+fn finish() {
+    if !runtime().closed {
+        system::finish_sound();
+    }
 }
 
 /// Diz o que correu mal e em que linha, e acaba.
@@ -763,11 +771,44 @@ extern "C" fn arguments() -> *mut Object {
 }
 
 extern "C" fn exit() {
+    finish();
     system::exit(0)
 }
 
 extern "C" fn sleep(milliseconds: i64) {
     system::sleep(milliseconds.max(0) as u64);
+}
+
+/// Um computador sem som corre os programas na mesma, só que calados.
+fn play_tones(tones: &[abi::Tone]) {
+    if tones.len() > abi::MAX_TONES || system::play_tones(tones) == Err(abi::NO_ROOM) {
+        fail("são notas a mais ao mesmo tempo");
+    }
+}
+
+extern "C" fn sound(frequency: u64, milliseconds: i64) {
+    let frequency = (f64::from_bits(frequency) * 1_000.0) as u32;
+    let duration = milliseconds.clamp(0, 60_000) as u32;
+    play_tones(&[abi::Tone { wave: abi::WAVE_SQUARE, volume: 60, frequency, delay: 0, duration }]);
+}
+
+extern "C" fn play(text: &Object) {
+    play_at(text, 120);
+}
+
+extern "C" fn play_at(text: &Object, speed: i64) {
+    match music::read(text.text(), speed.clamp(10, 1_000) as u32) {
+        Ok(tones) => play_tones(&tones),
+        Err(reason) => fail(&reason),
+    }
+}
+
+extern "C" fn playing() -> bool {
+    system::sound_left() > 0
+}
+
+extern "C" fn silence() {
+    system::stop_sound();
 }
 
 extern "C" fn time() -> i64 {
