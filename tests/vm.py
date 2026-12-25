@@ -128,6 +128,11 @@ class Desktop(VM):
         self.button(True)
         self.button(False)
 
+    def right(self, x: int, y: int) -> None:
+        self.move(x, y)
+        self.button(True, "right")
+        self.button(False, "right")
+
     def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
         self.move(*start)
         self.button(True)

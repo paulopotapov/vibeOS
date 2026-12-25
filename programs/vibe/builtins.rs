@@ -153,6 +153,7 @@ macro_rules! all_builtins {
             "key" = key() -> Text;
             "clicked" = clicked() -> Bool;
             "mouse_down" = mouse_down() -> Bool;
+            "right_clicked" = right_clicked() -> Bool;
             "mouse_x" = mouse_x() -> Int;
             "mouse_y" = mouse_y() -> Int;
             "wheel" = wheel() -> Int;

@@ -21,6 +21,8 @@ const COMPUTER_BUTTONS: [&str; 4] = ["Ficheiros", "↑", "Trazer", "Mandar"];
 const VERSION_BUTTONS: [&str; 3] = ["Ficheiros", "Guardar agora", "Voltar a esta"];
 /// Só aparece um destes, conforme o que está escolhido.
 const ZIP: &str = "Fazer .zip";
+const RUN: &str = "Correr";
+const EDIT: &str = "Mudar o programa";
 const PIN: &str = "Pôr na barra";
 const UNPIN: &str = "Tirar da barra";
 const ROW: i32 = 28;
@@ -118,6 +120,21 @@ impl State {
             buttons.push(ZIP);
         }
         buttons
+    }
+
+    /// O que se pode fazer ao que está debaixo do rato.
+    fn menu(&self) -> Vec<(&'static str, Event)> {
+        let mut names = Vec::new();
+        if let Some(path) = self.program() {
+            names.extend([RUN, EDIT, if pinned::is_pinned(&path) { UNPIN } else { PIN }, ""]);
+        } else if self.name().is_some() {
+            names.extend(["Abrir", ""]);
+        }
+        if self.name().is_some() {
+            names.extend(["Mudar nome", ZIP, "Apagar", ""]);
+        }
+        names.extend(["Nova pasta", "Novo ficheiro"]);
+        names.into_iter().map(|name| (name, Event::Chosen(name))).collect()
     }
 
     /// O caminho do que está escolhido, se for um programa.
@@ -560,6 +577,25 @@ pub extern "C" fn run(argument: usize) {
                     state.open();
                 }
             }
+            Some(Event::Menu(x, y)) if y >= TOOLBAR && y < bounds.h - STATUS && state.place == Place::Files => {
+                let index = state.top + ((y - TOOLBAR - 4).max(0) / ROW) as usize;
+                state.selected = (index < state.count()).then_some(index);
+                state.message = None;
+                state.draw(&mut window);
+                window.menu(x, y, &state.menu());
+            }
+            Some(Event::Chosen("Abrir")) => state.open(),
+            Some(Event::Chosen(EDIT)) => {
+                if let Some(path) = state.program() {
+                    open_file(&path);
+                }
+            }
+            Some(Event::Chosen(RUN)) => {
+                if let Some(path) = state.program() {
+                    pinned::launch(&path);
+                }
+            }
+            Some(Event::Chosen(label)) => state.button(label),
             Some(Event::Wheel(steps)) => state.top = state.top.saturating_add_signed(steps as isize * -2),
             _ => {}
         }

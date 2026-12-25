@@ -331,7 +331,9 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
     program.can_paste |= matches!(happened, Some(Event::Key(Key::Ctrl('v'), _)));
     let window = program.window()?;
     let event = match happened {
-        None => 0,
+        // Os programas não abrem menus.
+        None | Some(Event::Chosen(_)) => 0,
+        Some(Event::Menu(x, y)) => event(EVENT_MENU, x, y),
         Some(Event::Key(key, shift)) => event(EVENT_KEY, key_number(key) as i32, shift.into()),
         Some(Event::Lift(key)) => event(EVENT_LIFT, key_number(key) as i32, 0),
         Some(Event::Press(x, y)) => event(EVENT_PRESS, x, y),

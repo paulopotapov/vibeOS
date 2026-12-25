@@ -40,6 +40,7 @@ mod log;
 mod machine;
 mod maths;
 mod memory;
+mod menu;
 mod net;
 mod network;
 mod nic;

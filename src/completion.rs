@@ -78,6 +78,7 @@ pub const FUNCTIONS: &[(&str, &str)] = &[
     ("request", "(porta)"),
     ("reverse", "(lista)"),
     ("rgb", "(vermelho, verde, azul)"),
+    ("right_clicked", "()"),
     ("round", "(número)"),
     ("row", "(quantas)"),
     ("save", "(ficheiro, texto)"),

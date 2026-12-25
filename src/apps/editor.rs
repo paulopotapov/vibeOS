@@ -534,6 +534,7 @@ pub extern "C" fn run(argument: usize) {
                 state.key(key, shift, rows);
                 state.editor.follow(columns, rows);
             }
+            Some(Event::Menu(x, y)) => window.text_menu(x, y),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
                 if let Some(label) = toolbar_hit(&BUTTONS, x, y) {
                     state.button(label, rows);

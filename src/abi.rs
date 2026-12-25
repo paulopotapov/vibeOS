@@ -162,6 +162,7 @@ pub const EVENT_WHEEL: u64 = 5;
 pub const EVENT_RESIZED: u64 = 6; // a: largura; b: altura
 pub const EVENT_CLOSE: u64 = 7;
 pub const EVENT_LIFT: u64 = 8; // a: a tecla que se largou
+pub const EVENT_MENU: u64 = 9; // o botão direito; a: x; b: y
 
 pub const fn event(kind: u64, a: i32, b: i32) -> u64 {
     const MASK: u64 = (1 << 28) - 1;

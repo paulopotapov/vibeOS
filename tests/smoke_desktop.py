@@ -648,6 +648,34 @@ def windows(vm: Desktop) -> None:
     check("a janela de uma tarefa morta desaparece", 0xFF6B6B not in (picture.at(px, py) for px in range(0, 1280, 3) for py in range(30, 700, 3)))
 
 
+def menus(vm: Desktop) -> None:
+    """O botão direito."""
+    vm.right(100, 600)
+    x, y = opening(vm, "Ficheiros", lambda: vm.keys("down", "down", "ret"))
+    vm.right(x + 200, y + 400)
+    vm.keys("up", "ret")
+    vm.type("menu.vibe\n")
+    eventually("nos Ficheiros faz um novo", lambda: "menu.vibe" in vm.run("ls"))
+    vm.keys("esc", "home", "m")
+    vm.right(x + 200, y + 400)
+    vm.keys("esc")
+    check("Escape não faz nada", "menu.vibe" in vm.run("ls"))
+    vm.click(1280 // 2 - len(APPS) * 60 // 2 + 30, 40)
+    vm.right(1280 // 2 - len(APPS) * 60 // 2 + 30, 756)
+    vm.keys("up", "ret")
+    eventually("na barra de baixo, fecha", lambda: "Ficheiros" not in vm.run("tasks"))
+    vm.run("write menu.txt abc")
+    x, y = opening(vm, "Editor", lambda: vm.run("open menu.txt"))
+    vm.keys("ctrl-a")
+    vm.right(x + 300, y + 200)
+    vm.keys("down", "down", "ret", "end", "ctrl-v", "ctrl-s")
+    eventually("no Editor, copia", lambda: vm.run("cat menu.txt") == "abc\nabc\n")
+    vm.right(x + 300, y - 16)
+    vm.keys("down", "ret")
+    eventually("no título, ocupa o ecrã", lambda: corner(vm) == (0, 60))
+    close(vm, "Editor")
+
+
 def tables(vm: Desktop) -> None:
     """Três mesas, cada uma com as suas janelas."""
     open_app(vm, CALCULATOR, "Calculadora")
@@ -694,6 +722,7 @@ def main() -> None:
         preferences(vm)
         memory(vm)
         tables(vm)
+        menus(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
     with tempfile.TemporaryDirectory() as folder:

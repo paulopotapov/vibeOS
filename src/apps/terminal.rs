@@ -68,6 +68,7 @@ pub extern "C" fn run(argument: usize) {
                     key => key.encode(&mut [0; 4]).iter().for_each(|byte| terminal::receive(number, *byte)),
                 }
             }
+            Some(Event::Menu(x, y)) => window.menu(x, y, &[("Colar", Event::Key(Key::Ctrl('v'), false)), ("Parar o que está a correr", Event::Key(Key::Ctrl('c'), false))]),
             Some(Event::Wheel(steps)) => view.back = view.back.saturating_add_signed(steps as isize * 3),
             Some(Event::Resized) => {
                 let (columns, rows) = size(&window);

@@ -17,6 +17,7 @@ use crate::gpu::Screen;
 use crate::input::{self, Input};
 use crate::keyboard::{self, Keyboard, Layout};
 use crate::keys::Key;
+use crate::menu::Menu;
 use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
@@ -66,6 +67,10 @@ pub enum Event {
     /// Largaram a tecla. Vai sempre para a janela onde se carregou nela.
     Lift(Key),
     Press(i32, i32),
+    /// O botão direito: quem tiver um menu mostra-o com `Window::menu`.
+    Menu(i32, i32),
+    /// O que se escolheu num menu.
+    Chosen(&'static str),
     Drag(i32, i32),
     Release(i32, i32),
     /// Para cima é positivo.
@@ -100,6 +105,23 @@ enum Order {
     /// Um programa da barra, pelo caminho.
     Pin(String),
     Search,
+    /// Uma app, pelo nome.
+    Named(&'static str),
+    Edit(String),
+    Unpin(String),
+    Photograph,
+}
+
+/// O que faz uma linha de um menu.
+enum Action {
+    Order(Order),
+    Send(WindowId, Event),
+    Lean(WindowId, Side),
+    Stand(WindowId),
+    Close(WindowId),
+    /// Leva a janela da frente para outra mesa.
+    Carry(usize),
+    Nothing,
 }
 
 impl WindowState {
@@ -190,6 +212,8 @@ struct Desktop {
     /// O que se escreveu desde que se pediu a janela de procurar, se ela ainda não abriu, e
     /// até quando se espera por ela.
     early: Option<(Vec<Event>, u64)>,
+    /// O menu aberto.
+    menu: Option<Menu<Action>>,
 }
 
 static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
@@ -391,6 +415,7 @@ pub fn init() -> bool {
         notice: None,
         pins: Vec::new(),
         early: None,
+        menu: None,
     });
     front.fill(bounds, 0);
     // A placa lê estes pontos para sempre: nunca podem ser libertados.
@@ -472,6 +497,14 @@ extern "C" fn run(parts: usize) {
                 Order::App(index) => apps::launch(index),
                 Order::Pin(path) => apps::pinned::launch(&path),
                 Order::Search => apps::search(),
+                Order::Named(name) => drop(apps::launch_named(name)),
+                Order::Edit(path) => apps::open_file(&path),
+                Order::Unpin(path) => {
+                    if let Err(reason) = apps::pinned::unpin(&path) {
+                        notify(format_args!("{reason}"));
+                    }
+                }
+                Order::Photograph => drop(scheduler::spawn("fotografia", photographer, 0)),
             }
         }
         if let Some(new) = NEW_WALLPAPER.lock().take() {
@@ -545,6 +578,7 @@ impl Desktop {
         }
         self.grab = Grab::Nothing;
         self.landing = None;
+        self.menu = None;
         self.table = table;
         // Sem trocar a ordem das que ficam juntas; a que se trouxe já era a última.
         self.windows.sort_by_key(|window| window.table == table);
@@ -652,6 +686,7 @@ impl Desktop {
     /// Devolve o que se pediu e que não é para nenhuma janela.
     fn handle(&mut self, input: Input) -> Option<Order> {
         match input {
+            Input::Key(code, true) if self.menu.is_some() => return self.menu_key(code),
             Input::Key(SPACE, true) if self.keyboard.ctrl => return self.search(),
             Input::Key(code, down) => self.key(code, down),
             Input::MoveTo(x, y) => {
@@ -662,7 +697,9 @@ impl Desktop {
                 self.move_pointer(place);
             }
             Input::MoveBy(x, y) => self.move_pointer((self.pointer.0 + x, self.pointer.1 + y)),
+            Input::Left(true) if self.menu.is_some() => return self.choose(),
             Input::Left(true) => return self.press(),
+            Input::Right => self.press_right(),
             Input::Left(false) => self.release(),
             Input::Wheel(steps) if self.volume_area().contains(self.pointer.0, self.pointer.1) => {
                 let (volume, _) = sound::volume();
@@ -753,6 +790,126 @@ impl Desktop {
         }
     }
 
+    fn damage_menu(&mut self) {
+        if let Some(menu) = &self.menu {
+            let area = menu.area.grow(SHADOW);
+            self.damage(area);
+        }
+    }
+
+    fn open_menu(&mut self, (x, y): (i32, i32), limits: Rect, items: Vec<(&'static str, Action)>) {
+        self.damage_menu();
+        self.menu = Some(Menu::new(x, y, limits, items));
+        self.damage_menu();
+    }
+
+    /// Fecha o menu e faz o que estiver escolhido, se estiver alguma coisa.
+    fn choose(&mut self) -> Option<Order> {
+        self.damage_menu();
+        match self.menu.take()?.take()? {
+            Action::Order(Order::Search) => return self.search(),
+            Action::Order(order) => return Some(order),
+            Action::Carry(table) => self.go_to_table(table, true),
+            Action::Nothing => {}
+            Action::Send(id, event) => {
+                let index = self.position(id)?;
+                self.windows[index].send(event);
+            }
+            Action::Lean(id, side) => {
+                let index = self.position(id)?;
+                self.lean(index, side, self.windows[index].area);
+            }
+            Action::Stand(id) => {
+                let index = self.position(id)?;
+                self.stand(index);
+            }
+            Action::Close(id) => {
+                let index = self.position(id)?;
+                self.ask_to_close(index);
+            }
+        }
+        None
+    }
+
+    fn menu_key(&mut self, code: u16) -> Option<Order> {
+        const ENTER: [u16; 2] = [28, 96];
+        // Os shifts, o ctrl e o alt não contam.
+        const QUIET: [u16; 6] = [42, 54, 29, 97, 56, 100];
+        let menu = self.menu.as_mut()?;
+        match code {
+            103 | 108 => menu.step(code == 108),
+            code if ENTER.contains(&code) => return self.choose(),
+            code if QUIET.contains(&code) => {
+                self.key(code, true);
+                return None;
+            }
+            _ => {
+                self.damage_menu();
+                self.menu = None;
+            }
+        }
+        self.damage_menu();
+        None
+    }
+
+    /// O botão direito: cada sítio tem o seu menu.
+    fn press_right(&mut self) {
+        let (x, y) = self.pointer;
+        if self.menu.is_some() {
+            self.damage_menu();
+            self.menu = None;
+        }
+        if !matches!(self.grab, Grab::Nothing) || self.bare().is_some() {
+            return;
+        }
+        let (free, dock) = (self.free_area(), self.dock());
+        if dock.contains(x, y) {
+            let Some(index) = self.pointed_icon() else { return };
+            let items = match index.checked_sub(APPS.len()) {
+                Some(pin) => {
+                    let path = || self.pins[pin].path.clone();
+                    let edit = [("Abrir", Order::Pin(path())), ("Mudar o programa", Order::Edit(path())), ("Tirar da barra", Order::Unpin(path()))];
+                    edit.into_iter().map(|(name, order)| (name, Action::Order(order))).collect()
+                }
+                None => {
+                    let name = APPS[index].name;
+                    let mut items = alloc::vec![("Abrir", Action::Order(Order::App(index)))];
+                    if let Some(window) = self.windows.iter().rev().find(|window| window.title.starts_with(name)) {
+                        items.push(("Fechar", Action::Close(window.id)));
+                    }
+                    items
+                }
+            };
+            return self.open_menu((x, dock.y), Rect { h: dock.y - 8 - free.y, ..free }, items);
+        }
+        if !free.contains(x, y) {
+            return;
+        }
+        let Some(index) = self.windows.iter().rposition(|window| window.table == self.table && window.frame().contains(x, y)) else {
+            let items = alloc::vec![
+                ("Procurar", Action::Order(Order::Search)),
+                ("Ficheiros", Action::Order(Order::Named("Ficheiros"))),
+                ("Terminal", Action::Order(Order::Named("Terminal"))),
+                ("", Action::Nothing),
+                ("Mudar o fundo", Action::Order(Order::Named("Definições"))),
+                ("Fotografar o ecrã", Action::Order(Order::Photograph)),
+            ];
+            return self.open_menu((x, y), free, items);
+        };
+        self.raise(index);
+        let window = self.windows.last_mut().expect("acabou de ir para a frente");
+        let (id, area) = (window.id, window.area);
+        if !window.title_bar().contains(x, y) {
+            return window.send(Event::Menu(x - area.x, y - area.y));
+        }
+        let size = if window.small.is_some() { ("Voltar ao tamanho dela", Action::Stand(id)) } else { ("Ocupar o ecrã", Action::Lean(id, Side::Everything)) };
+        let mut items = alloc::vec![size, ("Encostar à esquerda", Action::Lean(id, Side::Left)), ("Encostar à direita", Action::Lean(id, Side::Right)), ("", Action::Nothing)];
+        let names = ["Levar para a mesa 1", "Levar para a mesa 2", "Levar para a mesa 3"];
+        items.extend(names.into_iter().enumerate().filter(|(table, _)| *table != self.table).map(|(table, name)| (name, Action::Carry(table))));
+        items.extend([("", Action::Nothing), ("Fechar", Action::Close(id))]);
+        self.open_menu((x, y), free, items);
+    }
+
     fn move_pointer(&mut self, (x, y): (i32, i32)) {
         let place = (x.clamp(0, self.bounds.w - 1), y.clamp(0, self.bounds.h - 1));
         if place == self.pointer {
@@ -766,6 +923,9 @@ impl Desktop {
         if dock.contains(x, y) || self.hover {
             self.hover = dock.contains(x, y);
             self.damage(self.dock_and_label());
+        }
+        if self.menu.as_mut().is_some_and(|menu| menu.point(place.0, place.1)) {
+            self.damage_menu();
         }
         let (x, y) = place;
         match self.grab {
@@ -961,6 +1121,9 @@ impl Desktop {
             front.rounded(Rect { w: 6, ..area }, 3, theme::WARNING, 255);
             front.text(glyphs, area.x + 20, area.y + 12, text.as_str(), Style::new(16, theme::TEXT));
         }
+        if let Some(menu) = &self.menu {
+            menu.draw(front, glyphs);
+        }
         if !self.posing {
             draw_pointer(front, self.pointer);
         }
@@ -1054,7 +1217,7 @@ impl Desktop {
             if is_open {
                 front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, theme::TEXT);
             }
-            if self.pointed_icon() == Some(index) && !self.posing {
+            if self.pointed_icon() == Some(index) && !self.posing && self.menu.is_none() {
                 front.rounded(icon, 12, 0xffffff, 35);
                 let style = Style::new(16, theme::TEXT);
                 let width = style.width(name) + 20;
@@ -1186,6 +1349,26 @@ impl Window {
 
     fn with<T>(&self, action: impl FnOnce(&mut Desktop, usize) -> T) -> Option<T> {
         with(|desktop| desktop.position(self.id).map(|index| action(desktop, index)))?
+    }
+
+    /// Abre um menu com o canto neste sítio da janela. Cada linha diz o que a janela recebe se
+    /// a escolherem; um nome vazio é um risco.
+    pub fn menu(&self, x: i32, y: i32, items: &[(&'static str, Event)]) {
+        self.with(|desktop, index| {
+            let window = &desktop.windows[index];
+            // Enquanto a app pensava, pode ter-se passado para outra.
+            if index + 1 == desktop.windows.len() && window.table == desktop.table {
+                let place = (window.area.x + x, window.area.y + y);
+                let items = items.iter().map(|(name, event)| (*name, Action::Send(self.id, *event))).collect();
+                desktop.open_menu(place, desktop.free_area(), items);
+            }
+        });
+        signal();
+    }
+
+    /// O menu de quem tem texto: faz o mesmo que as teclas.
+    pub fn text_menu(&self, x: i32, y: i32) {
+        self.menu(x, y, &[("Cortar", 'x'), ("Copiar", 'c'), ("Colar", 'v'), ("Escolher tudo", 'a')].map(|(name, key)| (name, Event::Key(Key::Ctrl(key), false))));
     }
 
     /// Muda o tamanho. Fica tudo por pintar.

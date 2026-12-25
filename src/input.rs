@@ -15,6 +15,7 @@ const RELATIVE: u16 = 2;
 const ABSOLUTE: u16 = 3;
 const FIRST_BUTTON: u16 = 0x100;
 const LEFT_BUTTON: u16 = 0x110;
+const RIGHT_BUTTON: u16 = 0x111;
 const WHEEL: u16 = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +27,8 @@ pub enum Input {
     /// O rato andou isto, em pontos.
     MoveBy(i32, i32),
     Left(bool),
+    /// Carregaram no botão direito.
+    Right,
     /// Para cima é positivo.
     Wheel(i32),
 }
@@ -92,6 +95,7 @@ impl Source {
             let scaled = |axis: usize| Some((i64::from(value) * 1_000_000 / self.limits[axis]) as i32);
             match (kind, code) {
                 (KEY, LEFT_BUTTON) => deliver(Input::Left(value != 0)),
+                (KEY, RIGHT_BUTTON) if value != 0 => deliver(Input::Right),
                 (KEY, code) if code < FIRST_BUTTON => deliver(Input::Key(code, value != 0)),
                 (RELATIVE, 0) => deliver(Input::MoveBy(value, 0)),
                 (RELATIVE, 1) => deliver(Input::MoveBy(0, value)),

@@ -53,6 +53,7 @@ struct Mouse {
     y: i32,
     down: bool,
     clicked: bool,
+    right: bool,
     wheel: i64,
 }
 
@@ -1352,6 +1353,7 @@ extern "C" fn frame(milliseconds: i64) -> bool {
     state.gui.new_frame(state.mouse.down, &mut state.keys);
     state.mouse.clicked = false;
     state.mouse.wheel = 0;
+    state.mouse.right = false;
     let now = system::time();
     let end = (state.last_frame + milliseconds.clamp(0, 60_000) as u64).max(now);
     state.last_frame = end;
@@ -1381,6 +1383,10 @@ extern "C" fn frame(milliseconds: i64) -> bool {
             abi::EVENT_PRESS => {
                 (mouse.x, mouse.y, mouse.down, mouse.clicked) = (a, b, true, true);
                 // O que vier depois já é para o sítio onde se carregou: fica para a próxima.
+                break;
+            }
+            abi::EVENT_MENU => {
+                (mouse.x, mouse.y, mouse.right) = (a, b, true);
                 break;
             }
             abi::EVENT_DRAG => (mouse.x, mouse.y) = (a, b),
@@ -1421,6 +1427,11 @@ extern "C" fn clicked() -> bool {
 
 extern "C" fn mouse_down() -> bool {
     runtime().mouse.down
+}
+
+/// Se carregaram no botão direito desde a última imagem.
+extern "C" fn right_clicked() -> bool {
+    runtime().mouse.right
 }
 
 extern "C" fn mouse_x() -> i64 {
