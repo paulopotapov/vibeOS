@@ -1631,6 +1631,27 @@ fn programs_ask_before_leaving_home() {
 }
 
 #[test]
+fn names_lead_to_where_they_were_written() {
+    let text = "use \"sons.vibe\"\nstruct Bola { x: int }\nlet n = 1\nfn anda(b: Bola, n: int) -> int {\n    let m = n\n    for i, x in lista { m += i }\n    return m + total\n}\nlet total = anda(b, n)\nif n == 1 { let dentro = 2 }\nprint(dentro, len(b), toca)";
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let find = |line: usize, column: usize| match completion::definition(&lines, line, column) {
+        Some(completion::Definition::Here(line, column)) => format!("{line}:{column}"),
+        Some(completion::Definition::Elsewhere(name, files)) => format!("{name} {files:?}"),
+        None => "nada".to_string(),
+    };
+    assert_eq!(find(4, 12), "3:17"); // O n que a função recebe esconde o de fora.
+    assert_eq!(find(5, 24), "4:8");
+    assert_eq!(find(5, 29), "5:8");
+    assert_eq!(find(6, 17), "8:4");
+    assert_eq!(find(8, 14), "3:3");
+    assert_eq!(find(8, 20), "2:4");
+    assert_eq!(find(3, 12), "1:7");
+    assert_eq!(find(10, 8), "9:16");
+    assert_eq!(find(10, 24), "toca [\"sons.vibe\"]");
+    assert_eq!(find(1, 12), "nada");
+}
+
+#[test]
 fn the_editor_guesses() {
     // Todas as funções da linguagem têm uma explicação, e não há explicações a mais.
     let mut known: Vec<&str> = vibe::builtins::BUILTINS.iter().map(|function| function.name).filter(|name| !name.starts_with('@')).collect();

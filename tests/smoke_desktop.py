@@ -247,6 +247,12 @@ def guesses(vm: Desktop) -> None:
     vm.type(" la")
     vm.keys("tab", "ret", "ctrl-s")
     eventually("Tab completa os nomes", lambda: vm.run("cat adivinha.vibe") == "let largura = 5\nrect largura\n")
+    vm.keys("up", "end", "ctrl-b", "end")
+    vm.type("0")
+    vm.keys("ctrl-shift-b", "end")
+    vm.type("s")
+    vm.keys("ctrl-s")
+    eventually("Ctrl+B vai ao sítio de um nome e volta", lambda: vm.run("cat adivinha.vibe") == "let largura = 50\nrect larguras\n", 5)
     close(vm, "Editor")
 
 

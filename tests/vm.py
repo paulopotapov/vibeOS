@@ -154,9 +154,15 @@ class Desktop(VM):
 
     def window(self) -> tuple[int, int]:
         """O canto do conteúdo da janela da frente, pelo botão de fechar dela."""
-        x, y = self.picture().find(0xFF6B6B)
-        # O centro do botão está a (18, -16) do canto.
-        return x + 3 - 18, y + 5 + 16
+        picture = self.picture()
+        at = (0, 0)
+        while True:
+            x, y = at = picture.find(0xFF6B6B, at)
+            # Há mais coisas vermelhas, mas só esta tem o botão verde ao lado.
+            if picture.at(min(x + 3 + 22, picture.width - 1), y + 5) == 0x4FD18B:
+                # O centro do botão está a (18, -16) do canto.
+                return x + 3 - 18, y + 5 + 16
+            at = (x + 1, y)
 
     def picture(self, name: str = "ecra.ppm") -> "Picture":
         path = self.folder / name
@@ -175,10 +181,10 @@ class Picture:
         start = (y * self.width + x) * 3
         return int.from_bytes(self.pixels[start:start + 3], "big")
 
-    def find(self, color: int) -> tuple[int, int]:
-        """O primeiro ponto desta cor, linha a linha."""
+    def find(self, color: int, start: tuple[int, int] = (0, 0)) -> tuple[int, int]:
+        """O primeiro ponto desta cor a partir de `start`, linha a linha."""
         wanted = color.to_bytes(3, "big")
-        at = -1
+        at = (start[1] * self.width + start[0]) * 3 - 1
         while (at := self.pixels.find(wanted, at + 1)) >= 0:
             if at % 3 == 0:
                 return at // 3 % self.width, at // 3 // self.width

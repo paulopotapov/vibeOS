@@ -236,3 +236,65 @@ pub fn enclosing(lines: &[String], line: usize, column: usize) -> Option<String>
     let name = open.into_iter().rev().flatten().next()?;
     usage(lines, name).map(|usage| alloc::format!("{name}{usage}"))
 }
+
+/// O nome em que o cursor está, ou a que está encostado.
+fn word_at(line: &str, column: usize) -> Option<String> {
+    let start = column - prefix(line, column).min(column);
+    let word: String = line.chars().skip(start).take_while(|letter| is_word(*letter)).collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// Esta linha dá este nome a alguma coisa? E em que coluna?
+fn gives_name(line: &str, name: &str, wanted: &[&str]) -> Option<usize> {
+    let pieces = pieces(line);
+    let first = pieces.iter().position(|piece| matches!(piece, Piece::Name(word) if wanted.contains(word)))?;
+    // Depois de fn vêm o nome e o que ela recebe; depois de let, só um; de for, um ou dois.
+    let stop = pieces[first..].iter().position(|piece| matches!(piece, Piece::Symbol('=' | '{') | Piece::Name("in"))).map_or(pieces.len(), |at| first + at);
+    // O que vem a seguir a dois pontos é um tipo, não um nome novo.
+    let is_new = |pair: &[Piece<'_>]| pair[1] == Piece::Name(name) && !matches!(pair[0], Piece::Symbol(':' | '[' | '>'));
+    pieces[first..stop].windows(2).any(is_new).then(|| {
+        let mut column = 0;
+        while word_at(line, column).as_deref() != Some(name) || prefix(line, column) > 0 {
+            column += 1;
+        }
+        column
+    })
+}
+
+/// Onde está escrito pela primeira vez o nome debaixo do cursor.
+pub enum Definition {
+    Here(usize, usize),
+    /// Não é deste ficheiro: o nome, e os ficheiros que este usa.
+    Elsewhere(String, Vec<String>),
+}
+
+pub fn definition(lines: &[String], line: usize, column: usize) -> Option<Definition> {
+    let name = word_at(lines.get(line)?, column)?;
+    // Primeiro dentro da função, a subir a partir do cursor.
+    for at in (0..=line).rev() {
+        let starts_function = lines[at].starts_with("fn ");
+        if lines[at].starts_with(' ') || starts_function {
+            if let Some(column) = gives_name(&lines[at], &name, &["let", "for", "fn"]) {
+                return Some(Definition::Here(at, column));
+            }
+        }
+        if starts_function || lines[at].starts_with('}') && at < line {
+            break;
+        }
+    }
+    if let Some((line, column)) = find_global(lines, &name) {
+        return Some(Definition::Here(line, column));
+    }
+    let used = lines.iter().filter_map(|line| line.trim_start().strip_prefix("use ")?.trim_start().strip_prefix('"')?.split('"').next());
+    Some(Definition::Elsewhere(name, used.map(String::from).collect()))
+}
+
+/// Onde se escreveu uma função, uma estrutura ou uma variável de fora das funções.
+pub fn find_global(lines: &[String], name: &str) -> Option<(usize, usize)> {
+    let mut found = lines.iter().enumerate().filter_map(|(at, line)| {
+        let own = line.split('(').next().unwrap_or(line);
+        let column = if own.starts_with("fn ") { gives_name(own, name, &["fn"]) } else { gives_name(line, name, &["struct", "let", "for"]) };
+        Some((at, column?))
+    });
+    found.clone().find(|(at, _)| !lines[*at].starts_with(' ')).or_else(|| found.next())
+}

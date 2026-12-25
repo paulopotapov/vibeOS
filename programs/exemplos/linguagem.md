@@ -4,8 +4,11 @@ Escreve-se num ficheiro acabado em .vibe. No editor corre-se com Ctrl+R; no
 terminal, pelo nome do ficheiro. O programa é passado a código de máquina e corre
 separado do resto do sistema: se correr mal, acaba só ele. O editor vai mostrando a
 vermelho a linha onde há um erro, e Ctrl+E leva até lá. Também sugere nomes: Tab aceita
-uma sugestão, as setas escolhem outra. Ctrl+T mostra quanto tempo gasta cada linha, mesmo
-com o programa a correr; no terminal, profile diz o mesmo do último que correu.
+uma sugestão, as setas escolhem outra.
+
+Ctrl+B vai ter com o sítio onde se escreveu o nome debaixo do cursor, e Ctrl+Shift+B
+volta. Ctrl+T mostra quanto tempo gasta cada linha, mesmo com o programa a correr; no
+terminal, profile diz o mesmo do último que correu.
 
 Um programa que para com um erro diz a linha, quanto valia cada variável dela e que funções
 estavam a meio:

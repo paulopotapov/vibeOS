@@ -12,7 +12,7 @@ use crate::desktop::{self, theme, Event, Window};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::{Error, Node};
 use crate::keys::Key;
-use crate::completion::{self, Suggestion};
+use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
 use crate::{clipboard, clock, files, scheduler};
 
@@ -40,6 +40,8 @@ struct State {
     wanted: String,
     /// Um aviso para a faixa do fundo, e se é mau.
     message: Option<(String, bool)>,
+    /// De onde se saltou para outros sítios, para se poder voltar.
+    trail: Vec<Place>,
     /// Já se avisou que se ia perder algo; à segunda faz-se mesmo.
     warned: bool,
     checker: Checker,
@@ -82,6 +84,7 @@ impl State {
             asking: None,
             wanted: String::new(),
             message: None,
+            trail: Vec::new(),
             warned: false,
             checker: Checker::default(),
             suggestions: Vec::new(),
@@ -91,10 +94,16 @@ impl State {
             failure: None,
             closing: false,
         };
+        // Pode vir com uma linha, a contar do zero, a seguir ao nome.
+        let (path, line) = match path {
+            Some(path) => path.split_once('\n').map_or((Some(path.clone()), 0), |(path, line)| (Some(path.to_string()), line.parse().unwrap_or(0))),
+            None => (None, 0),
+        };
         if let Some(path) = path {
             match files::with(|fs| Ok((fs.read(&path)?, fs.stat(&path)?))).map(|(data, node)| (String::from_utf8(data), node)) {
                 Ok((Ok(text), node)) => {
                     state.editor = Editor::new(&text);
+                    state.editor.point(line, 0, false);
                     (state.path, state.known) = (Some(path), Some(node));
                 }
                 Ok((Err(_), _)) => state.complain("Este ficheiro não é texto."),
@@ -364,6 +373,32 @@ impl State {
         true
     }
 
+    /// Vai ter com o sítio onde se escreveu o que está debaixo do cursor.
+    fn go_to_definition(&mut self) {
+        let here = self.editor.cursor();
+        let (name, others) = match completion::definition(self.editor.lines(), here.line, here.column) {
+            Some(Definition::Here(line, column)) => {
+                self.trail.push(here);
+                return self.editor.point(line, column, false);
+            }
+            Some(Definition::Elsewhere(name, others)) => (name, others),
+            None => return self.complain("Põe o cursor em cima de um nome."),
+        };
+        let folder = self.path.as_deref().and_then(|path| path.rsplit_once('/')).map_or("", |(folder, _)| folder);
+        for other in others {
+            let path = crate::fs::clean(&if other.starts_with('/') { other } else { alloc::format!("{folder}/{other}") });
+            let text = files::with(|fs| fs.read(&path)).map(|data| String::from_utf8_lossy(&data).into_owned()).unwrap_or_default();
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            if let Some((line, _)) = completion::find_global(&lines, &name) {
+                return super::start(super::EDITOR, Some(&alloc::format!("{path}\n{line}")));
+            }
+        }
+        self.message = Some(match completion::FUNCTIONS.iter().find(|(other, _)| *other == name) {
+            Some((name, usage)) => (alloc::format!("{name}{usage} já vem com a linguagem."), false),
+            None => (alloc::format!("Não encontrei onde se escreveu {name}."), true),
+        });
+    }
+
     fn find(&mut self) {
         if !self.editor.find(&self.wanted) {
             self.complain("Não encontrei.");
@@ -409,6 +444,12 @@ impl State {
             Key::Ctrl('g') => self.find(),
             Key::Ctrl('r') => self.run(),
             Key::Ctrl('e') => drop(self.go_to_mistake()),
+            Key::Ctrl('b') if shift => {
+                if let Some(place) = self.trail.pop() {
+                    self.editor.point(place.line, place.column, false);
+                }
+            }
+            Key::Ctrl('b') => self.go_to_definition(),
             Key::Ctrl('t') => self.timing = !self.timing,
             Key::Ctrl('n') => super::launch(super::EDITOR),
             key => {
