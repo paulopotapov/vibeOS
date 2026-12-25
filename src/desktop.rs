@@ -45,6 +45,8 @@ const TITLE_HEIGHT: i32 = 32;
 const SHADOW: i32 = 22;
 const ICON: i32 = 48;
 const DOCK_GAP: i32 = 12;
+/// Quantas mesas de trabalho há, cada uma com as suas janelas.
+const TABLES: usize = 3;
 /// Altura do nome por cima de um ícone da barra.
 const LABEL: i32 = 28;
 const MIN_WIDTH: i32 = 220;
@@ -88,6 +90,8 @@ struct WindowState {
     small: Option<Rect>,
     /// Sem barra do título, e fecha-se assim que se carrega fora dela.
     bare: bool,
+    /// A mesa onde está.
+    table: usize,
 }
 
 /// O que o rato ou o teclado pedem e que não é para uma janela.
@@ -160,7 +164,10 @@ enum Side {
 struct Desktop {
     bounds: Rect,
     /// De trás para a frente: a última é a que recebe o teclado.
+    /// As das outras mesas, que não se veem, estão antes das desta. A última é a da frente.
     windows: Vec<WindowState>,
+    /// A mesa que se está a ver.
+    table: usize,
     next_id: WindowId,
     dirty: Rect,
     pointer: (i32, i32),
@@ -370,6 +377,7 @@ pub fn init() -> bool {
     *DESKTOP.lock() = Some(Desktop {
         bounds,
         windows: Vec::new(),
+        table: 0,
         next_id: 1,
         dirty: bounds,
         pointer: (bounds.w / 2, bounds.h / 2),
@@ -510,7 +518,43 @@ impl Desktop {
     }
 
     fn damage_window(&mut self, index: usize) {
-        self.damage(self.windows[index].frame().grow(SHADOW));
+        if self.windows[index].table == self.table {
+            self.damage(self.windows[index].frame().grow(SHADOW));
+        }
+    }
+
+    /// O número da primeira janela desta mesa.
+    fn first(&self) -> usize {
+        self.windows.iter().take_while(|window| window.table != self.table).count()
+    }
+
+    /// A janela da frente.
+    fn front(&mut self) -> Option<&mut WindowState> {
+        self.windows.last_mut().filter(|window| window.table == self.table)
+    }
+
+    /// Passa para outra mesa, com a janela da frente atrás se `carry`.
+    fn go_to_table(&mut self, table: usize, carry: bool) {
+        if table >= TABLES || table == self.table {
+            return;
+        }
+        if let Some(window) = self.bare() {
+            window.send(Event::Close);
+        } else if let Some(window) = self.front().filter(|_| carry) {
+            window.table = table;
+        }
+        self.grab = Grab::Nothing;
+        self.landing = None;
+        self.table = table;
+        // Sem trocar a ordem das que ficam juntas; a que se trouxe já era a última.
+        self.windows.sort_by_key(|window| window.table == table);
+        self.damage(self.bounds);
+    }
+
+    /// Os botões das mesas, ao meio da barra de cima.
+    fn table_button(&self, table: usize) -> Rect {
+        const WIDTH: i32 = 26;
+        Rect::new(self.bounds.w / 2 + (2 * table as i32 - TABLES as i32) * WIDTH / 2, 0, WIDTH, BAR)
     }
 
     /// Onde se diz que janelas há: a barra de cima e os pontos da doca.
@@ -602,7 +646,7 @@ impl Desktop {
 
     /// A janela da frente, se for das que não têm barra.
     fn bare(&mut self) -> Option<&mut WindowState> {
-        self.windows.last_mut().filter(|window| window.bare)
+        self.front().filter(|window| window.bare)
     }
 
     /// Devolve o que se pediu e que não é para nenhuma janela.
@@ -626,7 +670,7 @@ impl Desktop {
             }
             Input::Wheel(steps) => {
                 let (x, y) = self.pointer;
-                if let Some(window) = self.windows.iter_mut().rev().find(|window| window.frame().contains(x, y)) {
+                if let Some(window) = self.windows.iter_mut().rev().find(|window| window.table == self.table && window.frame().contains(x, y)) {
                     window.send(Event::Wheel(steps));
                 }
             }
@@ -658,8 +702,13 @@ impl Desktop {
             }
             return;
         }
-        if let (true, true, Some(last)) = (down, self.keyboard.alt, self.windows.iter().rposition(|window| !window.bare)) {
-            let (up, left, right, below) = (103, 105, 106, 108);
+        let (up, left, right, below) = (103, 105, 106, 108);
+        if down && self.keyboard.alt && self.keyboard.ctrl && matches!(code, 105 | 106) {
+            let table = if code == left { self.table.wrapping_sub(1) } else { self.table + 1 };
+            return self.go_to_table(table, self.keyboard.shift);
+        }
+        let last = self.windows.iter().rposition(|window| !window.bare && window.table == self.table);
+        if let (true, true, Some(last)) = (down, self.keyboard.alt, last) {
             let side = [(up, Side::Everything), (left, Side::Left), (right, Side::Right)].into_iter().find(|(key, _)| *key == code);
             if let Some((_, side)) = side {
                 return self.lean(last, side, self.windows[last].area);
@@ -679,13 +728,14 @@ impl Desktop {
         if down && self.keyboard.alt && code == keyboard::TAB {
             if let Some(window) = self.bare() {
                 window.send(Event::Close);
-            } else if self.windows.len() > 1 {
-                self.raise(0);
+            } else if self.first() < self.windows.len() {
+                self.raise(self.first());
             }
             return;
         }
         if down && self.keyboard.alt && code == F4 {
-            if let Some(last) = self.windows.len().checked_sub(1) {
+            if self.front().is_some() {
+                let last = self.windows.len() - 1;
                 self.ask_to_close(last);
             }
             return;
@@ -694,8 +744,9 @@ impl Desktop {
             early.extend(keys.into_iter().flatten().map(|key| Event::Key(key, shift)));
             return;
         }
-        if let Some(window) = self.windows.last_mut() {
-            if let (Some(key), true) = (keys[0], self.held.iter().all(|(other, ..)| *other != code)) {
+        let is_new = self.held.iter().all(|(other, ..)| *other != code);
+        if let Some(window) = self.windows.last_mut().filter(|window| window.table == self.table) {
+            if let (Some(key), true) = (keys[0], is_new) {
                 self.held.push((code, window.id, key));
             }
             keys.into_iter().flatten().for_each(|key| window.send(Event::Key(key, shift)));
@@ -787,6 +838,10 @@ impl Desktop {
         if let Some(window) = self.bare().filter(|window| !window.area.contains(x, y)) {
             window.send(Event::Close);
         }
+        if let Some(table) = (0..TABLES).find(|table| self.table_button(*table).contains(x, y)) {
+            self.go_to_table(table, false);
+            return None;
+        }
         if self.volume_area().contains(x, y) {
             let (volume, muted) = sound::volume();
             self.set_volume(volume, !muted);
@@ -796,7 +851,7 @@ impl Desktop {
             let index = self.pointed_icon()?;
             return Some(index.checked_sub(APPS.len()).map_or(Order::App(index), |pin| Order::Pin(self.pins[pin].path.clone())));
         }
-        let hit = |window: &WindowState| window.frame().contains(x, y) || window.grip().contains(x, y);
+        let hit = |window: &WindowState| window.table == self.table && (window.frame().contains(x, y) || window.grip().contains(x, y));
         let index = self.windows.iter().rposition(hit)?;
         self.raise(index);
         let index = self.windows.len() - 1;
@@ -890,7 +945,7 @@ impl Desktop {
     /// Pinta o que está dentro do recorte de `front`, de trás para a frente.
     fn compose(&self, front: &mut Canvas, wallpaper: &Canvas, glyphs: &mut Glyphs) {
         front.copy(wallpaper, 0, 0);
-        for (index, window) in self.windows.iter().enumerate() {
+        for (index, window) in self.windows.iter().enumerate().skip(self.first()) {
             draw_window(front, glyphs, window, index + 1 == self.windows.len());
         }
         if let Some(side) = self.landing {
@@ -959,8 +1014,17 @@ impl Desktop {
         front.rounded(Rect { h: BAR, ..self.bounds }, 0, 0x10121c, 190);
         let style = Style::new(16, theme::TEXT);
         let x = front.text(glyphs, 14, 6, "vibeOS", style.bold());
-        if let Some(window) = self.windows.last() {
-            let title: String = window.title.chars().take(60).collect();
+        for table in 0..TABLES {
+            let Rect { x, w, .. } = self.table_button(table);
+            let (width, color) = if table == self.table { (20, theme::ACCENT) } else { (10, 0x6b7290) };
+            front.rounded(Rect::new(x + (w - width) / 2, BAR / 2 - 5, width, 10), 5, color, 255);
+            // Um ponto diz que há lá janelas.
+            if table != self.table && self.windows.iter().any(|window| window.table == table) {
+                front.circle(x + w / 2, BAR / 2, 2, theme::TEXT);
+            }
+        }
+        if let Some(window) = self.windows.last().filter(|window| window.table == self.table) {
+            let title: String = window.title.chars().take(54).collect();
             front.text(glyphs, x + 18, 6, &title, Style::new(16, theme::DIM));
         }
         let usage = memory::usage();
@@ -1100,6 +1164,7 @@ impl Window {
                 closing: false,
                 small: None,
                 bare,
+                table: desktop.table,
             });
             if let (true, Some((early, _)), Some(window)) = (bare, desktop.early.take(), desktop.windows.last_mut()) {
                 early.into_iter().for_each(|event| window.send(event));
@@ -1198,7 +1263,9 @@ impl Window {
             } else {
                 window.canvas.copy_part(&self.canvas, 0, 0, part);
                 let area = part.moved(window.area.x, window.area.y).meet(&window.area);
-                desktop.damage(area);
+                if window.table == desktop.table {
+                    desktop.damage(area);
+                }
             }
         });
         signal();

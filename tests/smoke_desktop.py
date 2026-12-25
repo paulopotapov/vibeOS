@@ -623,7 +623,7 @@ def windows(vm: Desktop) -> None:
     time.sleep(0.2)
     check("arrastar pelo título", vm.window() == (x + 100, y + 50))
     x, y = vm.window()
-    vm.drag((x + 520 - 5, y + 460 - 5), (x + 420, y + 300))
+    vm.drag((x + 640 - 5, y + 500 - 5), (x + 420, y + 300))
     time.sleep(0.4)
     check("mudar o tamanho pelo canto", vm.picture().count(0x1E212C, (x + 430, y + 100, 60, 100)) == 0)
     x, y = open_app(vm, CALCULATOR, "Calculadora")
@@ -646,6 +646,23 @@ def windows(vm: Desktop) -> None:
     time.sleep(0.8)
     picture = vm.picture()
     check("a janela de uma tarefa morta desaparece", 0xFF6B6B not in (picture.at(px, py) for px in range(0, 1280, 3) for py in range(30, 700, 3)))
+
+
+def tables(vm: Desktop) -> None:
+    """Três mesas, cada uma com as suas janelas."""
+    open_app(vm, CALCULATOR, "Calculadora")
+    vm.keys("ctrl-alt-right")
+    eventually("outra mesa está vazia", lambda: corner(vm) is None and "Calculadora" in vm.run("tasks"))
+    open_app(vm, FILES, "Ficheiros")
+    vm.keys("ctrl-alt-shift-left")
+    eventually("traz-se a janela da frente", lambda: corner(vm) is not None)
+    close(vm, "Ficheiros")
+    eventually("e por baixo está a que lá ficou", lambda: corner(vm) is not None)
+    vm.click(1280 // 2 + 26, 14)
+    eventually("a barra de cima também muda", lambda: corner(vm) is None)
+    vm.click(1280 // 2 - 26, 14)
+    eventually("e volta", lambda: corner(vm) is not None)
+    close(vm, "Calculadora")
 
 
 def main() -> None:
@@ -676,6 +693,7 @@ def main() -> None:
         snake(vm)
         preferences(vm)
         memory(vm)
+        tables(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
     with tempfile.TemporaryDirectory() as folder:
