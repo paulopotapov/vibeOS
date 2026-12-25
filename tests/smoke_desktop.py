@@ -458,7 +458,7 @@ def notes(vm: Desktop) -> None:
     shopping = name()
     vm.save("notas/Casa.md", "ver [[Compras]]\n```vibe\nfor i in 0..3 { print(i * 111) }\nprint(1 / 0)\n```")
     time.sleep(1.3)  # Vai espreitando o disco de segundo a segundo.
-    vm.click(x + 60, y + 129)
+    vm.click(x + 60, y + 155)
     eventually("a coluna da esquerda muda de nota", lambda: name() != shopping)
     house = name()
     vm.click(x + left + 5 * 8, y + 68)
@@ -477,7 +477,7 @@ def notes(vm: Desktop) -> None:
     vm.click(x + place("Apagar"), y + 20)
     eventually("apagar", lambda: "Casa.md" not in vm.run("ls notas"))
     vm.keys("ctrl-f")
-    vm.type("ovos\n")
+    vm.type("sal\n")
     eventually("procura em todas as notas", lambda: vm.picture().count(0x3F3A78, (x + left, y + 60, 600, 100)) > 100)
     vm.type("x")
     close(vm, "Notas")

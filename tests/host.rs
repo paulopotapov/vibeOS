@@ -1689,6 +1689,22 @@ fn names_lead_to_where_they_were_written() {
     assert_eq!(find(1, 12), "nada");
 }
 
+/// O código que está dentro das notas que vêm com o sistema, para carregar em Correr.
+#[test]
+fn notes_have_programs_that_work() {
+    let mut count = 0;
+    for note in [include_str!("../programs/exemplos/bem-vindo.md"), include_str!("../programs/exemplos/aprender.md")] {
+        for code in note.split("```vibe\n").skip(1) {
+            let (code, _) = code.split_once("```").unwrap();
+            if let Err(mistake) = vibe::compile(code) {
+                panic!("linha {}: {}\n{code}", mistake.line, mistake.text);
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 9);
+}
+
 #[test]
 fn the_editor_guesses() {
     // Todas as funções da linguagem têm uma explicação, e não há explicações a mais.

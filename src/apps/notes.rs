@@ -27,8 +27,11 @@ const BUTTONS: [&str; 10] = ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Tí
 /// A pasta das notas, e onde ficam os programas que se correm a partir delas.
 const HOME: &str = "/notas";
 const PROGRAMS: &str = "codigo";
-/// Por onde se começa, quando ainda não há nenhuma.
-const WELCOME: (&str, &[u8]) = ("Bem-vindo", include_bytes!("../../programs/exemplos/bem-vindo.md"));
+/// Por onde se começa, quando ainda não há nenhuma. Abre-se a última.
+const FIRST: [(&str, &[u8]); 2] = [
+    ("Aprender a programar", include_bytes!("../../programs/exemplos/aprender.md")),
+    ("Bem-vindo", include_bytes!("../../programs/exemplos/bem-vindo.md")),
+];
 /// A coluna da esquerda, com as notas todas.
 const PANEL: i32 = 216;
 const ENTRY: i32 = 26;
@@ -234,7 +237,9 @@ impl State {
             let ready = files::with(|fs| {
                 if fs.stat(HOME).is_err() {
                     fs.make_directory(HOME)?;
-                    fs.write(&alloc::format!("{HOME}/{}", file_name(WELCOME.0)), WELCOME.1)?;
+                    for (name, text) in FIRST {
+                        fs.write(&alloc::format!("{HOME}/{}", file_name(name)), text)?;
+                    }
                 }
                 Ok(())
             });

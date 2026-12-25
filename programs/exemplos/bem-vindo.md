@@ -24,6 +24,8 @@ for i in 1..6 {
 }
 ```
 
+Se nunca programaste, começa por [[Aprender a programar]].
+
 ## As marcas
 
 - `# Título`, `## Mais pequeno`
