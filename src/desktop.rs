@@ -180,6 +180,9 @@ struct Desktop {
     notice: Option<(Text<120>, u64)>,
     /// Os programas do utilizador na barra de baixo.
     pins: Vec<Pin>,
+    /// O que se escreveu desde que se pediu a janela de procurar, se ela ainda não abriu, e
+    /// até quando se espera por ela.
+    early: Option<(Vec<Event>, u64)>,
 }
 
 static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
@@ -379,6 +382,7 @@ pub fn init() -> bool {
         posing: false,
         notice: None,
         pins: Vec::new(),
+        early: None,
     });
     front.fill(bounds, 0);
     // A placa lê estes pontos para sempre: nunca podem ser libertados.
@@ -637,7 +641,10 @@ impl Desktop {
                 window.send(Event::Close);
                 None
             }
-            None => Some(Order::Search),
+            None => {
+                self.early = Some((Vec::new(), clock::milliseconds() + 1_000));
+                Some(Order::Search)
+            }
         }
     }
 
@@ -681,6 +688,10 @@ impl Desktop {
             if let Some(last) = self.windows.len().checked_sub(1) {
                 self.ask_to_close(last);
             }
+            return;
+        }
+        if let Some((early, _)) = self.early.as_mut().filter(|(_, end)| clock::milliseconds() < *end) {
+            early.extend(keys.into_iter().flatten().map(|key| Event::Key(key, shift)));
             return;
         }
         if let Some(window) = self.windows.last_mut() {
@@ -1090,6 +1101,9 @@ impl Window {
                 small: None,
                 bare,
             });
+            if let (true, Some((early, _)), Some(window)) = (bare, desktop.early.take(), desktop.windows.last_mut()) {
+                early.into_iter().for_each(|event| window.send(event));
+            }
             desktop.damage_window(desktop.windows.len() - 1);
             desktop.damage_names();
             if let Some(previous) = desktop.windows.len().checked_sub(2) {

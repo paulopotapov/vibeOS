@@ -493,7 +493,11 @@ def search(vm: Desktop) -> None:
         vm.type(text)
         time.sleep(0.5)
     vm.save("receita.txt", "Bolo da avó: quatro ovos e chocolate")
-    look("calcul\n")
+    # Quem já sabe o que quer não espera que a janela abra.
+    vm.keys("ctrl-spc")
+    vm.type("calcul")
+    time.sleep(0.5)
+    vm.keys("ret")
     eventually("Enter abre uma app", lambda: "Calculadora" in vm.run("tasks") and not looking())
     look("6-48")
     vm.keys("ret")

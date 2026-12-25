@@ -11,16 +11,28 @@ use crate::scheduler::{self, Info};
 use crate::{clock, memory};
 
 const PERIOD_MS: u64 = 1_000;
-const GRAPH: i32 = 96;
+const GRAPH: i32 = 120;
 const ROW: i32 = 24;
-const HEADER: i32 = 176;
+const HEADER: i32 = 200;
 const SAMPLES: usize = 60;
+/// Uma por CPU.
+const CPU_COLORS: [Color; 4] = [theme::GOOD, 0x5fd0d8, theme::WARNING, 0xff7eb6];
+
+/// O que se mediu num segundo, em percentagem.
+struct Sample {
+    cpus: Vec<i32>,
+    memory: i32,
+}
+
+impl Sample {
+    fn busy(&self) -> i32 {
+        self.cpus.iter().sum::<i32>() / self.cpus.len().max(1) as i32
+    }
+}
 
 struct State {
-    /// Percentagem de CPU e de memória, um valor por segundo.
-    history: VecDeque<(i32, i32)>,
-    /// Quanto trabalhou cada CPU no último segundo.
-    cpus: Vec<i32>,
+    /// Um por segundo.
+    history: VecDeque<Sample>,
     before: Vec<Info>,
     time: u64,
     /// Tarefa, e quantos por cento do CPU gastou no último segundo.
@@ -44,25 +56,37 @@ impl State {
         // O que cada CPU não passou a dormir.
         let mut idle: Vec<_> = self.tasks.extract_if(.., |(task, _)| task.is_idle).collect();
         idle.sort_by_key(|(task, _)| task.id);
-        self.cpus = idle.iter().map(|(_, share)| 100 - share).collect();
-        let busy = self.cpus.iter().sum::<i32>() / self.cpus.len().max(1) as i32;
+        let cpus = idle.iter().map(|(_, share)| 100 - share).collect();
         let usage = memory::usage();
         if self.history.len() == SAMPLES {
             self.history.pop_front();
         }
-        self.history.push_back((busy, (usage.used * 100 / usage.capacity.max(1)) as i32));
+        self.history.push_back(Sample { cpus, memory: (usage.used * 100 / usage.capacity.max(1)) as i32 });
         (self.before, self.time) = (tasks, now);
     }
 
-    fn graph(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect, name: &str, color: Color, value: impl Fn(&(i32, i32)) -> i32) {
+    /// Um quadro com o que se passou no último minuto, o mais novo à direita. `bars` é o total
+    /// e `lines` são as partes dele, cada uma da sua cor.
+    fn graph(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect, name: &str, color: Color, bars: impl Fn(&Sample) -> i32, lines: impl Fn(&Sample, usize) -> Option<i32>) {
         canvas.rounded(area, 10, theme::PAPER, 255);
         let step = (area.w - 16) / SAMPLES as i32;
+        let place = |index: usize, value: i32| (area.right() - 8 - index as i32 * step - step / 2, area.bottom() - 8 - value * (area.h - 38) / 100);
         for (index, sample) in self.history.iter().rev().enumerate() {
-            let height = (value(sample) * (area.h - 34) / 100).max(1);
-            let x = area.right() - 8 - (index as i32 + 1) * step;
-            canvas.fill(Rect::new(x, area.bottom() - 8 - height, (step - 1).max(1), height), color);
+            let (x, y) = place(index, bars(sample).max(1));
+            canvas.fill(Rect::new(x - step / 2, y, (step - 1).max(1), area.bottom() - 8 - y), color);
         }
-        let last = self.history.back().map_or(0, &value);
+        for (line, color) in CPU_COLORS.into_iter().enumerate() {
+            let mut before = None;
+            for (index, sample) in self.history.iter().rev().enumerate() {
+                let Some(value) = lines(sample, line) else { break };
+                let here = place(index, value);
+                if let Some((x, y)) = before.replace(here) {
+                    canvas.line((x, y), here, color);
+                    canvas.line((x, y + 1), (here.0, here.1 + 1), color);
+                }
+            }
+        }
+        let last = self.history.back().map_or(0, &bars);
         canvas.text(glyphs, area.x + 10, area.y + 6, &alloc::format!("{name} {last}%"), Style::new(16, theme::TEXT));
     }
 
@@ -73,20 +97,18 @@ impl State {
             let canvas = &mut window.canvas;
             canvas.fill(bounds, theme::WINDOW);
             let half = (bounds.w - 36) / 2;
-            self.graph(canvas, &mut glyphs, Rect::new(12, 12, half, GRAPH), "CPU", theme::GOOD, |sample| sample.0);
-            self.graph(canvas, &mut glyphs, Rect::new(24 + half, 12, half, GRAPH), "Memória", theme::ACCENT, |sample| sample.1);
-            // Uma barra por CPU, no canto do gráfico deles.
-            for (index, busy) in self.cpus.iter().rev().enumerate() {
-                let bar = Rect::new(half - 14 - index as i32 * 22, 20, 16, 14);
-                let height = busy * bar.h / 100;
-                canvas.fill(bar, theme::WINDOW);
-                canvas.fill(Rect { y: bar.bottom() - height, h: height, ..bar }, theme::GOOD);
+            self.graph(canvas, &mut glyphs, Rect::new(12, 12, half, GRAPH), "CPU", 0x2f3448, Sample::busy, |sample, cpu| sample.cpus.get(cpu).copied());
+            self.graph(canvas, &mut glyphs, Rect::new(24 + half, 12, half, GRAPH), "Memória", theme::ACCENT, |sample| sample.memory, |_, _| None);
+            // Quanto vai agora cada um, na cor da linha dele.
+            let cpus = self.history.back().map_or(&[][..], |sample| &sample.cpus);
+            for (index, (busy, color)) in cpus.iter().zip(CPU_COLORS).rev().enumerate() {
+                canvas.text(&mut glyphs, half - 24 - index as i32 * 32, 18, &alloc::format!("{busy:>3}"), Style::new(16, color));
             }
             let usage = memory::usage();
             let summary = alloc::format!(
                 "{} tarefas · {} CPUs · {} de {} MiB · ligado há {} s",
                 self.tasks.len(),
-                self.cpus.len(),
+                cpus.len(),
                 usage.used >> 20,
                 usage.capacity >> 20,
                 clock::milliseconds() / 1_000,
@@ -120,9 +142,9 @@ fn end_button(bounds: Rect) -> Rect {
 }
 
 pub extern "C" fn run(_: usize) {
-    let Some(mut window) = Window::open("Tarefas", 520, 460) else { return };
+    let Some(mut window) = Window::open("Tarefas", 640, 500) else { return };
     let mut state =
-        State { history: VecDeque::new(), cpus: Vec::new(), before: scheduler::list().collect(), time: clock::milliseconds(), tasks: Vec::new(), selected: None };
+        State { history: VecDeque::new(), before: scheduler::list().collect(), time: clock::milliseconds(), tasks: Vec::new(), selected: None };
     scheduler::sleep_ms(100);
     state.measure();
     loop {
