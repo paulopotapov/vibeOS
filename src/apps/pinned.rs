@@ -118,6 +118,11 @@ pub fn unpin(path: &str) -> Result<(), &'static str> {
     keep(&paths)
 }
 
+/// Guarda os programas pela ordem em que estão agora na barra.
+pub fn arrange() -> Result<(), &'static str> {
+    settings::set(SETTING, &pins::written(&desktop::pins())).map_err(files::explain)
+}
+
 /// Um ficheiro ou uma pasta mudou de nome: quem está na barra vai atrás.
 pub fn renamed(from: &str, to: &str) {
     let old = desktop::pins();

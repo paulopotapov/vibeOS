@@ -109,6 +109,8 @@ enum Order {
     Named(&'static str),
     Edit(String),
     Unpin(String),
+    /// Guarda a ordem nova dos programas da barra.
+    Arrange,
     Photograph,
 }
 
@@ -173,6 +175,8 @@ enum Grab {
     Move { window: WindowId, dx: i32, dy: i32, from: Rect },
     Resize { window: WindowId, dx: i32, dy: i32 },
     Content { window: WindowId },
+    /// Um programa da barra. Só sai do sítio se o rato andar; senão é um clique.
+    Pin { index: usize, dx: i32, dy: i32, lifted: bool },
 }
 
 /// Um lado do ecrã a que se encosta uma janela.
@@ -350,6 +354,10 @@ pub fn set_pins(mut new: Vec<Pin>) {
             }
         }
         desktop.pins = new;
+        if let Grab::Pin { .. } = desktop.grab {
+            desktop.grab = Grab::Nothing;
+            desktop.damage(desktop.bounds);
+        }
         desktop.damage(desktop.dock_and_label());
     });
     signal();
@@ -501,6 +509,11 @@ extern "C" fn run(parts: usize) {
                 Order::Edit(path) => apps::open_file(&path),
                 Order::Unpin(path) => {
                     if let Err(reason) = apps::pinned::unpin(&path) {
+                        notify(format_args!("{reason}"));
+                    }
+                }
+                Order::Arrange => {
+                    if let Err(reason) = apps::pinned::arrange() {
                         notify(format_args!("{reason}"));
                     }
                 }
@@ -700,7 +713,7 @@ impl Desktop {
             Input::Left(true) if self.menu.is_some() => return self.choose(),
             Input::Left(true) => return self.press(),
             Input::Right => self.press_right(),
-            Input::Left(false) => self.release(),
+            Input::Left(false) => return self.release(),
             Input::Wheel(steps) if self.volume_area().contains(self.pointer.0, self.pointer.1) => {
                 let (volume, _) = sound::volume();
                 self.set_volume(volume.saturating_add_signed(steps * 5), false);
@@ -915,8 +928,8 @@ impl Desktop {
         if place == self.pointer {
             return;
         }
-        self.damage(pointer_area(self.pointer));
-        self.pointer = place;
+        let old = core::mem::replace(&mut self.pointer, place);
+        self.damage(pointer_area(old));
         self.damage(pointer_area(place));
         // Um ícone da doca acende-se quando o rato lhe passa por cima.
         let dock = self.dock();
@@ -976,6 +989,20 @@ impl Desktop {
                     window.send(Event::Drag(x - window.area.x, y - window.area.y));
                 }
             }
+            Grab::Pin { index, dx, dy, lifted } => {
+                let icon = self.dock_icon(APPS.len() + index);
+                if !lifted && (x - dx - icon.x).abs().max((y - dy - icon.y).abs()) < 6 {
+                    return;
+                }
+                self.damage(floating(old, dx, dy));
+                self.damage(floating(place, dx, dy));
+                self.damage(self.dock_and_label());
+                // Por cima de outro programa, trocam de lugar.
+                let over = self.pointed_icon().and_then(|icon| icon.checked_sub(APPS.len())).unwrap_or(index);
+                let pin = self.pins.remove(index);
+                self.pins.insert(over, pin);
+                self.grab = Grab::Pin { index: over, dx, dy, lifted: true };
+            }
         }
     }
 
@@ -1009,7 +1036,10 @@ impl Desktop {
         }
         if self.dock().contains(x, y) {
             let index = self.pointed_icon()?;
-            return Some(index.checked_sub(APPS.len()).map_or(Order::App(index), |pin| Order::Pin(self.pins[pin].path.clone())));
+            let icon = self.dock_icon(index);
+            let Some(pin) = index.checked_sub(APPS.len()) else { return Some(Order::App(index)) };
+            self.grab = Grab::Pin { index: pin, dx: x - icon.x, dy: y - icon.y, lifted: false };
+            return None;
         }
         let hit = |window: &WindowState| window.table == self.table && (window.frame().contains(x, y) || window.grip().contains(x, y));
         let index = self.windows.iter().rposition(hit)?;
@@ -1040,7 +1070,20 @@ impl Desktop {
         None
     }
 
-    fn release(&mut self) {
+    /// O programa da barra que se está a arrastar.
+    fn lifted(&self) -> Option<usize> {
+        match self.grab {
+            Grab::Pin { index, lifted: true, .. } => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Se o que se tirou da barra já está longe dela.
+    fn is_far(&self) -> bool {
+        self.pointer.1 < self.dock().y - LABEL
+    }
+
+    fn release(&mut self) -> Option<Order> {
         if let (Some(side), Grab::Move { window, from, .. }) = (self.landing.take(), self.grab) {
             self.damage(self.free_area());
             if let Some(index) = self.position(window) {
@@ -1054,7 +1097,15 @@ impl Desktop {
                 window.send(Event::Release(x - window.area.x, y - window.area.y));
             }
         }
-        self.grab = Grab::Nothing;
+        match core::mem::replace(&mut self.grab, Grab::Nothing) {
+            Grab::Pin { index, lifted: false, .. } => Some(Order::Pin(self.pins[index].path.clone())),
+            Grab::Pin { index, dx, dy, .. } => {
+                self.damage(floating(self.pointer, dx, dy));
+                self.damage(self.dock_and_label());
+                Some(if self.is_far() { Order::Unpin(self.pins[index].path.clone()) } else { Order::Arrange })
+            }
+            _ => None,
+        }
     }
 
     /// O conteúdo de uma janela encostada a este lado.
@@ -1203,7 +1254,8 @@ impl Desktop {
         for (index, app) in APPS.iter().enumerate() {
             app.draw_icon(front, glyphs, self.dock_icon(index));
         }
-        for (index, pin) in self.pins.iter().enumerate() {
+        let lifted = self.lifted();
+        for (index, pin) in self.pins.iter().enumerate().filter(|(index, _)| Some(*index) != lifted) {
             pin.draw_icon(front, glyphs, self.dock_icon(APPS.len() + index));
         }
         if !self.pins.is_empty() {
@@ -1217,16 +1269,34 @@ impl Desktop {
             if is_open {
                 front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, theme::TEXT);
             }
-            if self.pointed_icon() == Some(index) && !self.posing && self.menu.is_none() {
+            if self.pointed_icon() == Some(index) && lifted.is_none() && !self.posing && self.menu.is_none() {
                 front.rounded(icon, 12, 0xffffff, 35);
-                let style = Style::new(16, theme::TEXT);
-                let width = style.width(name) + 20;
-                let label = Rect::new(icon.x + (ICON - width) / 2, dock.y - LABEL - 8, width, LABEL);
-                front.rounded(label, 8, 0x2b2f42, 240);
-                front.centered(glyphs, label, name, style);
+                draw_label(front, glyphs, Rect { y: dock.y, ..icon }, name);
+            }
+        }
+        if let Grab::Pin { index, dx, dy, lifted: true } = self.grab {
+            let icon = Rect::new(self.pointer.0 - dx, self.pointer.1 - dy, ICON, ICON);
+            front.shadow(icon, SHADOW, 90);
+            self.pins[index].draw_icon(front, glyphs, icon);
+            if self.is_far() {
+                draw_label(front, glyphs, icon, "Tirar da barra");
             }
         }
     }
+}
+
+/// Um nome por cima de um ícone.
+fn draw_label(front: &mut Canvas, glyphs: &mut Glyphs, icon: Rect, name: &str) {
+    let style = Style::new(16, theme::TEXT);
+    let width = style.width(name) + 20;
+    let label = Rect::new(icon.x + (ICON - width) / 2, icon.y - LABEL - 8, width, LABEL);
+    front.rounded(label, 8, 0x2b2f42, 240);
+    front.centered(glyphs, label, name, style);
+}
+
+/// O que ocupa um ícone agarrado, com a sombra e o letreiro por cima.
+fn floating((x, y): (i32, i32), dx: i32, dy: i32) -> Rect {
+    Rect::new(x - dx - ICON, y - dy - LABEL - 8, 3 * ICON, ICON + LABEL + 8).grow(SHADOW)
 }
 
 fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, active: bool) {

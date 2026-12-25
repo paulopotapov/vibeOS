@@ -604,6 +604,13 @@ def pinned(vm: Desktop) -> None:
     check("abre sem terminal", "Terminal" not in vm.run("tasks"))
     vm.click(x + 40, y + 30)
     eventually("um erro fecha-o", lambda: "programa da barra" not in vm.run("tasks"))
+    vm.run("pin exemplos/minas.vibe")
+    icon = lambda index: (1280 // 2 + len(APPS) * 60 // 2 - 24 + index * 60, 756)
+    vm.drag(icon(0), icon(1))
+    eventually("arrastar na barra troca a ordem", lambda: "barra = /exemplos/minas.vibe | /exemplos/teu.vibe" in vm.run("cat definicoes.txt"))
+    vm.drag(icon(0), (700, 400))
+    eventually("arrastar para fora tira da barra", lambda: "barra = /exemplos/teu.vibe\n" in vm.run("cat definicoes.txt"))
+    check("sem o abrir", "programa da barra" not in vm.run("tasks"))
     vm.run("unpin exemplos/teu.vibe")
     check("e sai da barra", vm.run("cat definicoes.txt").endswith("barra = \n"))
 
