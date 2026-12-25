@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use super::editor::draw_scroll_bar;
 use super::field::{Answer, Field};
+use super::peek::Peek;
 use super::{draw_status, draw_toolbar, open_file, pinned, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Glyphs, Rect, Style};
@@ -22,6 +23,7 @@ const VERSION_BUTTONS: [&str; 3] = ["Ficheiros", "Guardar agora", "Voltar a esta
 /// Só aparece um destes, conforme o que está escolhido.
 const ZIP: &str = "Fazer .zip";
 const RUN: &str = "Correr";
+const PEEK: &str = "Espreitar";
 const EDIT: &str = "Mudar o programa";
 const PIN: &str = "Pôr na barra";
 const UNPIN: &str = "Tirar da barra";
@@ -58,6 +60,9 @@ struct State {
     top: usize,
     /// O que se escolheu é novo: tem de ficar à vista.
     reveal: bool,
+    /// O ficheiro escolhido está a ser mostrado por cima da lista.
+    peeking: bool,
+    peek: Option<Peek>,
     asking: Option<(Asking, Field)>,
     /// Um aviso para a faixa do fundo, e se é mau.
     message: Option<(String, bool)>,
@@ -126,12 +131,12 @@ impl State {
     fn menu(&self) -> Vec<(&'static str, Event)> {
         let mut names = Vec::new();
         if let Some(path) = self.program() {
-            names.extend([RUN, EDIT, if pinned::is_pinned(&path) { UNPIN } else { PIN }, ""]);
+            names.extend([RUN, EDIT, if pinned::is_pinned(&path) { UNPIN } else { PIN }]);
         } else if self.name().is_some() {
-            names.extend(["Abrir", ""]);
+            names.push("Abrir");
         }
         if self.name().is_some() {
-            names.extend(["Mudar nome", ZIP, "Apagar", ""]);
+            names.extend([PEEK, "", "Mudar nome", ZIP, "Apagar", ""]);
         }
         names.extend(["Nova pasta", "Novo ficheiro"]);
         names.into_iter().map(|name| (name, Event::Chosen(name))).collect()
@@ -216,7 +221,7 @@ impl State {
 
     fn go_to(&mut self, directory: String) {
         self.directory = directory;
-        (self.selected, self.top, self.message) = (None, 0, None);
+        (self.selected, self.top, self.message, self.peeking) = (None, 0, None, false);
         self.reload();
     }
 
@@ -236,6 +241,7 @@ impl State {
     }
 
     fn open(&mut self) {
+        self.peeking = false;
         if self.place == Place::Computer {
             match self.selected.and_then(|index| self.items.get(index)) {
                 Some(item) if item.is_directory => {
@@ -315,8 +321,7 @@ impl State {
     }
 
     fn button(&mut self, label: &str) {
-        self.asking = None;
-        self.message = None;
+        (self.asking, self.message, self.peeking) = (None, None, label == PEEK);
         match label {
             "↑" => self.go_up(),
             "Nova pasta" => self.asking = Some((Asking::NewDirectory, Field::new("Nome da pasta", ""))),
@@ -421,6 +426,8 @@ impl State {
             Some(index) => Some(index.saturating_add_signed(by).min(count - 1)),
         };
         match key {
+            Key::Char(' ') if self.name().is_some() => (self.peeking, self.message) = (!self.peeking, None),
+            Key::Escape if self.peeking => self.peeking = false,
             Key::Up => self.selected = step(self.selected, -1, self.count()),
             Key::Down => self.selected = step(self.selected, 1, self.count()),
             Key::PageUp => self.selected = step(self.selected, -(page as isize), self.count()),
@@ -480,16 +487,30 @@ impl State {
                     }
                 }
             }
+            let area = Rect::new(0, TOOLBAR, bounds.w, bounds.h - TOOLBAR - STATUS);
+            let peeked = self.name().filter(|_| self.peeking).map(|name| self.path(&name));
+            self.peeking = peeked.is_some();
+            self.peek = peeked.map(|path| match self.peek.take() {
+                Some(peek) if peek.is_fresh(&path, area) => peek,
+                _ => Peek::new(&path, area),
+            });
             if self.count() == 0 {
-                let middle = Rect::new(0, TOOLBAR, bounds.w, bounds.h - TOOLBAR - STATUS);
-                canvas.centered(&mut glyphs, middle, "Não há nada nesta pasta.", Style::new(16, theme::DIM));
+                canvas.centered(&mut glyphs, area, "Não há nada nesta pasta.", Style::new(16, theme::DIM));
             }
-            draw_scroll_bar(canvas, self.top, rows, self.count());
+            match &self.peek {
+                Some(peek) => peek.draw(canvas, &mut glyphs, area),
+                None => draw_scroll_bar(canvas, self.top, rows, self.count()),
+            }
             draw_toolbar(canvas, &mut glyphs, &self.buttons());
             let space = files::with(|fs| Ok(fs.usage())).map_or(String::new(), |(used, total)| alloc::format!("{} livres", size(total - used)));
             match (&self.asking, &self.message) {
                 (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
                 (None, Some((text, bad))) => draw_status(canvas, &mut glyphs, text, "", if *bad { theme::WARNING } else { theme::GOOD }),
+                (None, None) if self.peeking => {
+                    let name = self.name().unwrap_or_default();
+                    let details = self.peek.as_ref().map_or("", Peek::details);
+                    draw_status(canvas, &mut glyphs, &alloc::format!("{name}   {details}"), "Espaço fecha, Enter abre", theme::TEXT);
+                }
                 (None, None) => {
                     let what = match (self.place, self.count()) {
                         (Place::Versions, 1) => "versão guardada",
@@ -544,6 +565,8 @@ pub extern "C" fn run(argument: usize) {
         selected: None,
         top: 0,
         reveal: false,
+        peeking: false,
+        peek: None,
         asking: None,
         message: None,
         generation: 0,
@@ -569,6 +592,7 @@ pub extern "C" fn run(argument: usize) {
                     state.button(label);
                 }
             }
+            Some(Event::Press(_, y)) if state.peeking && y < bounds.h - STATUS => state.peeking = false,
             Some(Event::Press(x, y)) if y < bounds.h - STATUS => {
                 let index = state.top + ((y - TOOLBAR - 4).max(0) / ROW) as usize;
                 state.selected = (index < state.count()).then_some(index);
@@ -577,7 +601,7 @@ pub extern "C" fn run(argument: usize) {
                     state.open();
                 }
             }
-            Some(Event::Menu(x, y)) if y >= TOOLBAR && y < bounds.h - STATUS && state.place == Place::Files => {
+            Some(Event::Menu(x, y)) if y >= TOOLBAR && y < bounds.h - STATUS && state.place == Place::Files && !state.peeking => {
                 let index = state.top + ((y - TOOLBAR - 4).max(0) / ROW) as usize;
                 state.selected = (index < state.count()).then_some(index);
                 state.message = None;

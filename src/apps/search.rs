@@ -4,7 +4,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::{app_for, launch, open_address, open_file, pinned, small_icon, start, APPS, CALCULATOR, EDITOR, FILES, INTERNET, TERMINAL};
+use super::{app_for, launch, open_address, open_file, open_folder, pinned, small_icon, start, APPS, CALCULATOR, EDITOR, FILES, INTERNET, TERMINAL};
 use crate::calc::Calculator;
 use crate::canvas::{Canvas, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
@@ -161,7 +161,7 @@ impl State {
             Action::Run(path) if edit => start(EDITOR, Some(path)),
             Action::Run(path) => pinned::launch(path),
             Action::File(path) => open_file(path),
-            Action::Folder(path) => start(FILES, Some(path)),
+            Action::Folder(path) => open_folder(path),
             Action::Address(address) => open_address(address),
             Action::Copy(result) => {
                 clipboard::open().clone_from(result);

@@ -11,6 +11,7 @@ mod monitor;
 mod music;
 mod notes;
 mod paint;
+mod peek;
 pub mod pinned;
 mod preferences;
 pub mod question;
@@ -28,6 +29,7 @@ use alloc::vec::Vec;
 
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::theme;
+use crate::editor::Ink;
 use crate::fs::{Error, Node};
 use crate::picture::Picture;
 use crate::{files, log, scheduler};
@@ -85,6 +87,17 @@ impl App {
     }
 }
 
+/// As cores dos programas, nas apps que os mostram.
+fn ink_color(ink: Ink) -> Color {
+    match ink {
+        Ink::Plain => theme::TEXT,
+        Ink::Comment => 0x727a93,
+        Ink::Text => 0x8fd6a0,
+        Ink::Number => 0xf2b84b,
+        Ink::Word => 0xb7a5ff,
+    }
+}
+
 /// O ícone de uma app noutro tamanho, sobre um fundo desta cor.
 fn small_icon(glyphs: &mut Glyphs, index: usize, size: i32, paper: Color) -> Canvas {
     const FULL: i32 = 48;
@@ -134,6 +147,11 @@ fn app_for(path: &str) -> usize {
 /// Abre um ficheiro na app que o entende.
 pub fn open_file(path: &str) {
     start(app_for(path), Some(path));
+}
+
+/// Mostra uma pasta nos Ficheiros.
+pub fn open_folder(path: &str) {
+    start(FILES, Some(path));
 }
 
 /// Abre um endereço no navegador.

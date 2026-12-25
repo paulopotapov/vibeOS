@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::editor::draw_scroll_bar;
 use super::field::{Answer, Field};
-use super::{draw_button, draw_status, draw_toolbar, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
+use super::{draw_button, draw_status, draw_toolbar, ink_color, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window, WindowId};
@@ -140,16 +140,6 @@ fn letter_height(kind: &Kind) -> usize {
         Kind::Title(2) => 22,
         Kind::Title(_) => 18,
         _ => 16,
-    }
-}
-
-fn color(ink: Ink) -> Color {
-    match ink {
-        Ink::Plain => theme::TEXT,
-        Ink::Comment => 0x727a93,
-        Ink::Text => 0x8fd6a0,
-        Ink::Number => 0xf2b84b,
-        Ink::Word => 0xb7a5ff,
     }
 }
 
@@ -716,7 +706,7 @@ impl State {
             _ if link.is_some() => LINK,
             Kind::Task(true) | Kind::Quote => theme::DIM,
             Kind::Title(_) => 0xffffff,
-            Kind::Code => ink.map_or(theme::TEXT, color),
+            Kind::Code => ink.map_or(theme::TEXT, ink_color),
             _ if look.code => 0x8fd6a0,
             _ => theme::TEXT,
         };
@@ -744,7 +734,7 @@ impl State {
         let here = path.rsplit_once('/').is_some_and(|(folder, _)| fs::clean(folder) == self.folder);
         match files::with(|fs| fs.stat(&path)) {
             Ok(_) if here && path.ends_with(".md") => self.go_to(share::last_name(&path).trim_end_matches(".md")),
-            Ok(node) if node.kind == FileKind::Directory => super::start(super::FILES, Some(&path)),
+            Ok(node) if node.kind == FileKind::Directory => super::open_folder(&path),
             Ok(_) if path.ends_with(".vibe") => super::run_program(&path),
             Ok(_) => super::open_file(&path),
             Err(error) => self.complain(&alloc::format!("{path}: {}", files::explain(error))),

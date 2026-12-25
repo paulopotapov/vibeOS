@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 
 use super::checker::Checker;
 use super::field::{Answer, Field};
-use super::{draw_status, draw_toolbar, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
-use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
+use super::{draw_status, draw_toolbar, ink_color, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
+use crate::canvas::{Canvas, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::Node;
@@ -62,16 +62,6 @@ pub fn draw_icon(canvas: &mut Canvas, area: Rect) {
     canvas.rounded(paper, 4, 0xffffff, 255);
     for (row, width) in [14, 10, 14, 7].into_iter().enumerate() {
         canvas.rounded(Rect::new(paper.x + 5, paper.y + 6 + row as i32 * 6, width, 2), 1, 0x6a4be0, 255);
-    }
-}
-
-fn color(ink: Ink) -> Color {
-    match ink {
-        Ink::Plain => theme::TEXT,
-        Ink::Comment => 0x727a93,
-        Ink::Text => 0x8fd6a0,
-        Ink::Number => 0xf2b84b,
-        Ink::Word => 0xb7a5ff,
     }
 }
 
@@ -205,7 +195,7 @@ impl State {
                 let inks = program.map_or_else(alloc::vec::Vec::new, |path| editor::inks(path, line));
                 for (column, letter) in line.chars().enumerate().skip(self.editor.left).take(columns) {
                     let (letter, replaced) = editor::shown(letter);
-                    let ink = if replaced { 0x3d4359 } else { color(inks.get(column).copied().unwrap_or(Ink::Plain)) };
+                    let ink = if replaced { 0x3d4359 } else { ink_color(inks.get(column).copied().unwrap_or(Ink::Plain)) };
                     canvas.text(&mut glyphs, x(column), y + 1, letter.encode_utf8(&mut [0; 4]), Style::new(16, ink));
                 }
             }

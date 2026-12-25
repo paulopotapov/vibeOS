@@ -676,6 +676,24 @@ def menus(vm: Desktop) -> None:
     close(vm, "Editor")
 
 
+def peek(vm: Desktop) -> None:
+    """Espaço nos Ficheiros mostra o que está escolhido, sem abrir nenhuma app."""
+    x, y = opening(vm, "Ficheiros", lambda: vm.run("open exemplos"))
+    vm.keys("n", "spc")
+    # A nave tem 16 × 13 pontos, e cada um fica com 8 de lado.
+    left, top = x + (730 - 16 * 8) // 2, y + 40 + (392 - 13 * 8) // 2
+    eventually("espreitar uma imagem", lambda: vm.picture().at(left + 7 * 8 + 4, top + 4) == 0xECF0FF)
+    PROGRAM = 0xB7A5FF
+    middle = (x + 10, y + 60, 700, 350)
+    vm.keys("home")
+    eventually("as setas passam ao ficheiro seguinte", lambda: vm.picture().at(left + 7 * 8 + 4, top + 4) != 0xECF0FF)
+    vm.keys("d")
+    eventually("um programa aparece com cores", lambda: vm.picture().count(PROGRAM, middle) > 50)
+    vm.keys("spc")
+    eventually("Espaço fecha", lambda: vm.picture().count(PROGRAM, middle) == 0)
+    close(vm, "Ficheiros")
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -737,6 +755,7 @@ def main() -> None:
         tables(vm)
         menus(vm)
         tidy(vm)
+        peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
     with tempfile.TemporaryDirectory() as folder:

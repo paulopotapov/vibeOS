@@ -65,7 +65,7 @@ Sistema
   permissions            o que deixaste cada programa fazer
   permissions allow <programa>, permissions forget <programa>   tudo; volta a perguntar
   tasks, kill <id>       tarefas; acaba com uma
-  open <app ou ficheiro> abre uma janela, se houver ecra
+  open <o que for>       abre uma app, um ficheiro ou uma pasta numa janela
   pin <ficheiro.vibe>    poe um programa teu na barra de baixo; unpin tira-o
   profile                onde gastou o tempo o ultimo programa .vibe
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
@@ -419,10 +419,10 @@ impl Shell {
             apps::open_address(name);
         } else if !apps::launch_named(name) {
             let path = self.path(&first_word(name).0);
-            if files::with(|fs| fs.stat(&path))?.kind == Kind::Directory {
-                return Err(fs::Error::IsDirectory.into());
+            match files::with(|fs| fs.stat(&path))?.kind {
+                Kind::Directory => apps::open_folder(&path),
+                Kind::File => apps::open_file(&path),
             }
-            apps::open_file(&path);
         }
         Ok(())
     }
