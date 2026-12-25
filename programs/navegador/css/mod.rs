@@ -541,14 +541,25 @@ struct Index {
     by_class: BTreeMap<String, Vec<u32>>,
     by_name: BTreeMap<String, Vec<u32>>,
     others: Vec<u32>,
+    /// As que dependem de onde está o rato ou o cursor.
+    fickle: Vec<u32>,
 }
 
 /// O aspeto de cada nó da página. Os que não se veem não têm nenhum.
 #[derive(Default)]
 pub struct Looks {
+    /// O que está escondido não tem aspeto, a não ser os desenhos.
     pub own: Vec<Option<Rc<Look>>>,
     pub before: BTreeMap<usize, Rc<Look>>,
     pub after: BTreeMap<usize, Rc<Look>>,
+}
+
+/// Se o que se está a percorrer se vê, está escondido, ou é um desenho que está escondido.
+#[derive(Clone, Copy, PartialEq)]
+enum Sight {
+    Seen,
+    Hidden,
+    Drawing,
 }
 
 /// As folhas de estilo de uma página.
@@ -676,6 +687,9 @@ impl Styles {
                 };
                 let entry = index.entries.len() as u32;
                 index.entries.push(Entry { sheet: number as u32, rule: at as u32, rank: (layer, rule.weight, entry) });
+                if rule.path.is_fickle() {
+                    index.fickle.push(entry);
+                }
                 let (id, class, name) = rule.path.key();
                 match (id, class, name) {
                     (Some(id), _, _) => index.by_id.entry(id.to_string()).or_default().push(entry),
@@ -686,6 +700,12 @@ impl Styles {
             }
         }
         self.index = index;
+    }
+
+    /// Se o rato ou o cursor chegarem a um destes nós, ou saírem de lá, o aspeto pode mudar.
+    pub fn minds(&self, document: &Document, nodes: &[usize]) -> bool {
+        let rules = self.index.fickle.iter().map(|entry| &self.index.entries[*entry as usize]);
+        rules.map(|entry| &self.sheets[entry.sheet as usize].rules[entry.rule as usize]).any(|rule| nodes.iter().any(|node| rule.path.minds(document, *node)))
     }
 
     /// As regras que servem a este nó, da menos para a mais importante.
@@ -738,8 +758,10 @@ impl Styles {
         // Muitas etiquetas da mesma página têm exatamente o mesmo aspeto.
         let mut known: BTreeMap<(usize, Vec<u32>), Rc<Look>> = BTreeMap::new();
         let mut root = view.size as f32;
-        let mut waiting: Vec<(usize, Rc<Look>, usize)> = document.nodes[0].children.iter().rev().map(|child| (*child, first.clone(), 0)).collect();
-        while let Some((node, parent, depth)) = waiting.pop() {
+        // De um desenho escondido também se quer saber tudo: pode aparecer noutro sítio.
+        let has_uses = document.nodes.iter().any(|node| node.name == "use");
+        let mut waiting: Vec<(usize, Rc<Look>, usize, Sight)> = document.nodes[0].children.iter().rev().map(|child| (*child, first.clone(), 0, Sight::Seen)).collect();
+        while let Some((node, parent, depth, sight)) = waiting.pop() {
             let element = &document.nodes[node];
             if element.name.is_empty() || element.name.starts_with('#') {
                 continue;
@@ -762,8 +784,15 @@ impl Styles {
             if element.name == "html" && depth == 0 {
                 root = look.letters.size;
             }
-            if look.display == Display::None {
-                looks.own[node] = Some(look);
+            if look.display == Display::None || sight != Sight::Seen {
+                let is_drawing = sight == Sight::Drawing || element.name == "svg";
+                if has_uses {
+                    let sight = if is_drawing { Sight::Drawing } else { Sight::Hidden };
+                    waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), depth + 1, sight)));
+                }
+                if sight == Sight::Seen || is_drawing {
+                    looks.own[node] = Some(look);
+                }
                 continue;
             }
             for (list, all) in [(before, &mut looks.before), (after, &mut looks.after)] {
@@ -774,7 +803,7 @@ impl Styles {
                     }
                 }
             }
-            waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), depth + 1)));
+            waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), depth + 1, sight)));
             looks.own[node] = Some(look);
         }
         looks
@@ -981,6 +1010,12 @@ fn inline_declarations(text: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+/// O que nos desenhos se pode escrever como atributo.
+const DRAWN: [&str; 16] = [
+    "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
+    "stroke-opacity", "fill-opacity", "fill-rule", "stop-color", "stop-opacity", "opacity", "display", "visibility",
+];
+
 /// O que os atributos antigos do HTML pedem, como `bgcolor` e `width`.
 fn hints(document: &Document, node: usize) -> Vec<(&'static str, String)> {
     let element = &document.nodes[node];
@@ -1002,6 +1037,13 @@ fn hints(document: &Document, node: usize) -> Vec<(&'static str, String)> {
             ("width", "table" | "td" | "th" | "img" | "hr" | "col" | "pre") => found.extend(size(value).map(|size| ("width", size))),
             ("height", "table" | "td" | "th" | "tr" | "img") => found.extend(size(value).map(|size| ("height", size))),
             ("bgcolor", _) => found.push(("background-color", shade(value))),
+            ("width" | "height", "svg") => {
+                let name = if key == "width" { "width" } else { "height" };
+                found.push((name, if plain(value).is_some() { format!("{}px", value.trim()) } else { value.clone() }));
+            }
+            (key, _) if look::is_pen(key) => found.extend(DRAWN.iter().find(|name| **name == key).map(|name| (*name, value.clone()))),
+            ("opacity" | "display" | "visibility", _) => found.extend(DRAWN.iter().find(|name| *name == key).map(|name| (*name, value.clone()))),
+            ("color", "svg" | "g" | "use" | "symbol" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") => found.push(("color", value.clone())),
             ("color", "font") | ("text", "body") => found.push(("color", shade(value))),
             ("size", "font") => {
                 let sizes = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];

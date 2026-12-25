@@ -72,6 +72,8 @@ pub struct Dress {
     pub case: Case,
     /// Nada se for um botão a que ninguém deu aspeto.
     pub panel: Option<Panel>,
+    /// O que tem lá dentro já está arrumado à parte: é só o fundo.
+    pub is_full: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -359,6 +361,47 @@ pub const MARGIN: i32 = 20;
 /// As linhas muito compridas cansam a vista.
 pub const MAX_WIDTH: i32 = 860;
 
+/// O que vem escrito dentro de um endereço `data:`.
+pub fn unpack(link: &str) -> Option<Vec<u8>> {
+    let (kind, text) = link.strip_prefix("data:")?.split_once(',')?;
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        let digit = |byte: u8| char::from(byte).to_digit(16).map(|digit| digit as u8);
+        let mut after = rest.clone();
+        match (byte, after.next().and_then(digit), after.next().and_then(digit)) {
+            (b'%', Some(high), Some(low)) => {
+                bytes.push(high << 4 | low);
+                rest = after;
+            }
+            _ => bytes.push(byte),
+        }
+    }
+    if !kind.trim_end().ends_with("base64") {
+        return Some(bytes);
+    }
+    // Cada letra vale seis bits.
+    let (mut out, mut bits, mut count) = (Vec::with_capacity(bytes.len() * 3 / 4), 0u32, 0);
+    for byte in bytes {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ if byte.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        (bits, count) = (bits << 6 | u32::from(value), count + 6);
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub fn is_space(letter: char) -> bool {
     matches!(letter, ' ' | '\n' | '\t' | '\r' | '\u{c}')
 }
@@ -389,15 +432,20 @@ pub fn place(document: &Document, layout: &Layout, node: usize) -> Option<Area> 
     Some(Area { x, y, w: right - x, h: bottom - y })
 }
 
-/// A etiqueta mais de dentro que está neste sítio da folha.
-pub fn at(document: &Document, layout: &Layout, x: i32, y: i32) -> Option<usize> {
+/// O que está desenhado por cima de tudo neste sítio da folha.
+pub fn top(layout: &Layout, x: i32, y: i32) -> Option<&Item> {
     let hit = |item: &&Item| {
         // Nas letras não é preciso acertar tanto.
         let slack = if matches!(item.kind, Kind::Text { .. }) { 3 } else { 0 };
         let is_seen = item.clip.is_none_or(|clip| (clip.x..clip.x + clip.w).contains(&x) && (clip.y..clip.y + clip.h).contains(&y));
         is_seen && (item.x..item.x + item.w).contains(&x) && (item.y - slack..item.y + item.h + slack).contains(&y)
     };
-    let item = layout.order.iter().rev().map(|at| &layout.items[*at as usize]).find(hit);
+    layout.order.iter().rev().map(|at| &layout.items[*at as usize]).find(hit)
+}
+
+/// A etiqueta mais de dentro que está neste sítio da folha.
+pub fn at(document: &Document, layout: &Layout, x: i32, y: i32) -> Option<usize> {
+    let item = top(layout, x, y);
     if let Some(item) = item.filter(|item| !matches!(item.kind, Kind::Fill(_) | Kind::Panel(_))) {
         return if matches!(item.kind, Kind::Field(_)) { item.node } else { Some(item.source) };
     }

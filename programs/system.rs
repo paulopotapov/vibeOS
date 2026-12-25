@@ -335,6 +335,13 @@ impl Window {
         call(WINDOW_SHOW, [0; 6]);
     }
 
+    /// Como se vê o rato por cima da janela, uma de `POINTER_`. A partir daqui chegam os
+    /// `EVENT_POINT`.
+    #[allow(dead_code)]
+    pub fn point(&self, shape: u64) {
+        call(POINTER, [shape, 0, 0, 0, 0, 0]);
+    }
+
     fn draw(&self, shape: u64, from: (i32, i32), to: (i32, i32), color: u32) {
         call(DRAW, [shape, pair(from.0, from.1), pair(to.0, to.1), color.into(), 0, 0]);
     }

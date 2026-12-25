@@ -235,6 +235,10 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
     let mut open: Option<(usize, usize)> = None;
     for item in &layout.items {
         let node = numbers.target(document, item);
+        // O nome de um botão diz-se uma vez só, tenha ele dentro o que tiver.
+        if last.is_some_and(|last| matches!(last.kind, Kind::Field(_)) && last.node == node) && node.is_some_and(|node| document.nodes[node].name == "button") {
+            continue;
+        }
         // Enquanto uma imagem não chega, o que ela diz está lá escrito, talvez em várias linhas.
         let is_picture = |item: &Item| matches!(item.kind, Kind::Text { .. }) && document.nodes[item.source].name == "img";
         if is_picture(item) && last.is_some_and(|last| is_picture(last) && last.source == item.source) {
@@ -257,6 +261,9 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
         };
         let is_list = matches!(item.kind, Kind::Dot(_)) && out.rsplit('\n').next().is_some_and(|line| line.starts_with("- "));
         let gap = if is_list { "\n" } else { last.map_or("", |last| between(last, item)) };
+        // Dois botões encostados não são uma palavra só.
+        let is_apart = |item: &Item| matches!(item.kind, Kind::Field(_));
+        let gap = if gap.is_empty() && last.is_some_and(|last| is_apart(last) || is_apart(item)) { " " } else { gap };
         let is_same = open.is_some_and(|(open, _)| Some(open) == node);
         if let (Some((node, from)), false) = (open, is_same) {
             close(document, &mut out, node, from, !gap.contains('\n'));

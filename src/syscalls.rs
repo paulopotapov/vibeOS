@@ -223,6 +223,13 @@ pub fn answer(frame: &mut Frame) -> i64 {
             orders::answer(window, if a != 0 { Ok(text) } else { Err(text) });
             Ok(0)
         }),
+        POINTER => match a {
+            POINTER_ARROW | POINTER_HAND | POINTER_BEAM => program.window().map(|window| {
+                window.follow_pointer(a as usize);
+                0
+            }),
+            _ => Err(BAD_ARGUMENT),
+        },
         WINDOW_MENU => window_menu(program, a, b, (c, d)),
         FOLDER => program.path(a, b).and_then(|path| {
             permissions::check(program, Wish::Write(&path))?;
@@ -395,6 +402,7 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
             let size = window.canvas.bounds();
             event(EVENT_RESIZED, size.w, size.h)
         }
+        Some(Event::Point(x, y)) => event(EVENT_POINT, x, y),
         Some(Event::Order) => event(EVENT_ORDER, 0, 0),
         Some(Event::Close) => event(EVENT_CLOSE, 0, 0),
     };

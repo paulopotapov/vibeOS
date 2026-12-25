@@ -259,3 +259,19 @@ pub fn sqrt32(x: f32) -> f32 {
         sqrt(f64::from(x)) as f32
     }
 }
+
+#[allow(dead_code)] // Só o navegador a usa.
+pub fn floor32(x: f32) -> f32 {
+    floor(f64::from(x)) as f32
+}
+
+/// O ângulo de quem está em (x, y), visto do centro, de -π a π.
+#[allow(dead_code)] // Só o navegador o usa.
+pub fn atan2(y: f64, x: f64) -> f64 {
+    let half = core::f64::consts::PI;
+    if x == 0.0 {
+        return if y > 0.0 { half / 2.0 } else if y < 0.0 { -half / 2.0 } else { 0.0 };
+    }
+    let angle = atan(y / x);
+    if x > 0.0 { angle } else if y >= 0.0 { angle + half } else { angle - half }
+}

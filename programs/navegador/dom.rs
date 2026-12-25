@@ -63,6 +63,7 @@ pub struct World {
     /// Quantas vezes mudou, para quem guarda listas saber se ainda valem.
     turn: u32,
     pub focus: Option<usize>,
+    pub hover: Option<usize>,
     /// O tamanho da folha e das letras, e o que se vê dela.
     pub width: i32,
     pub height: i32,
@@ -73,6 +74,8 @@ pub struct World {
     pub cookies: Cookies,
     /// O que o site guarda para depois, e o que guarda só enquanto a janela está aberta.
     pub stored: [BTreeMap<String, String>; 2],
+    /// O que é para depois mudou, e ainda não está no disco.
+    pub is_unsaved: bool,
     pub wishes: Vec<Wish>,
     pub random: Option<fn() -> u64>,
     /// Os objetos que já se deram para cada nó, e de quem herdam os de cada etiqueta.
@@ -82,7 +85,7 @@ pub struct World {
 
 impl World {
     fn now(&self) -> Now<'_> {
-        Now { focus: self.focus, values: Some(&self.values) }
+        Now { focus: self.focus, hover: self.hover, values: Some(&self.values) }
     }
 
     pub fn new(document: Document) -> Self {
@@ -101,7 +104,7 @@ impl World {
     }
 
     pub fn arrange(&mut self) {
-        let now = Now { focus: self.focus, values: Some(&self.values) };
+        let now = Now { focus: self.focus, hover: self.hover, values: Some(&self.values) };
         let view = self.view();
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.layout.hold(self.scroll);
@@ -646,17 +649,20 @@ const OUTSIDE: library::Methods<'static> = &[
     }),
     ("store", 3, |machine, call| {
         let (which, key, value) = (machine.argument(call, 0).is_true(), text(machine, call, 1)?, text(machine, call, 2)?);
-        let stored = &mut world(machine).stored[usize::from(which)];
+        let page = world(machine);
+        let stored = &mut page.stored[usize::from(which)];
         let size: usize = stored.iter().map(|(key, value)| key.len() + value.len()).sum();
         let has_room = size + key.len() + value.len() <= MAX_STORED;
-        if has_room {
+        if has_room && stored.get(&key) != Some(&value) {
+            page.is_unsaved |= !which;
             stored.insert(key, value);
         }
         Ok(has_room.into())
     }),
     ("unstore", 2, |machine, call| {
         let (which, key) = (machine.argument(call, 0).is_true(), text(machine, call, 1)?);
-        world(machine).stored[usize::from(which)].remove(&key);
+        let page = world(machine);
+        page.is_unsaved |= page.stored[usize::from(which)].remove(&key).is_some() && !which;
         Ok(Value::Undefined)
     }),
     ("random", 0, |machine, _| {

@@ -21,15 +21,15 @@ Senha: [campo 8]: (escondido)
 
 [campo 12] nota: (vazio)
 
-[botão 13, desligado] Comprar [botão 14] Fechar
+[botão 13, desligado] Comprar [botão 14] Fechar [botão 15]
 Loja	Quantos
 Lisboa	3
-Porto	[link 15] Encomendar
-[botão 16] Ver mais
-[botão 17] Partilhar
+Porto	[link 16] Encomendar
+[botão 17] Ver mais
+[botão 18] Partilhar
 
 ## Ajuda
 
-[botão 18] ▸ Trocas
+[botão 19] ▸ Trocas
 
-### [link 19] Uma novidade / Com duas linhas
+### [link 20] Uma novidade / Com duas linhas

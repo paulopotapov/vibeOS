@@ -265,6 +265,23 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.keys("end")
         eventually("e o que está preso à janela não desce", lambda: size(0x654321) == 0 and size(0x123456) >= 60 * 40 - 200)
 
+        # Um menu que só se abre com o rato por cima, com um desenho que está escondido noutro sítio.
+        PAGES["/desenhada"] = ("text/html", """<style>* { margin: 0; padding: 0 } li { width: 100px; height: 40px; list-style: none } li:hover { background: #135724 }
+            li ul { display: none } li:hover ul { display: block; position: absolute; left: 100px; top: 0 } a { display: block; height: 40px; background: #246813 }</style>
+            <svg style="display: none"><symbol id=q viewBox="0 0 2 2"><path d="M0 0h2v2H0z"/></symbol></svg><ul><li><ul><li><a href=/nunca></a></ul></ul>
+            <button style="color: #975310; margin-top: 80px"><svg width=30 height=30 fill=currentColor><use href="#q"/></svg></button><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Crect width='20' height='20' fill='%23864209'/%3E%3C/svg%3E">""")
+        vm.move(x + 600, y + 400)
+        went("uma página com desenhos", "/desenhada", lambda: address(f"{home}/desenhada"))
+        eventually("veem-se num botão, com a cor dele", lambda: size(0x975310) == 30 * 30)
+        eventually("e os que vêm no endereço", lambda: size(0x864209) == 20 * 20)
+        check("o menu está fechado", size(0x246813) == 0)
+        vm.move(x + 50, y + 46 + 20)
+        eventually("abre-se com o rato por cima", lambda: size(0x246813) == 100 * 40)
+        vm.move(x + 120, y + 46 + 20)
+        time.sleep(0.5)
+        check("e não se fecha quando se vai para dentro dele", size(0x246813) > 100 * 40 - 400, size(0x246813))
+        went("dá para carregar", "/nunca", lambda: vm.click(x + 140, y + 46 + 20))
+
         # Os programas das páginas.
         told = lambda what: lambda: f"/diz?{what}" in asked
         PAGES["/programa"] = ("text/html", PROGRAM.replace("OUTRO", f"https://{secure}"))
@@ -312,6 +329,11 @@ def run(qemu: str, image: str, folder: str) -> None:
         eventually("fecham-se as duas janelas", lambda: "avegador" not in vm.run("tasks"))
         time.sleep(1.2)
         check("e as ligações", "; 0 ligacoes" in vm.run("net"), vm.run("net"))
+
+        # O navegador já é outro, mas os sites sabem o que lá deixaram.
+        check("o que um site guarda fica no disco", f"http+{home.replace(':', '=')}.txt" in vm.run("ls /sites"), vm.run("ls /sites"))
+        went("abre-se outra vez", "/eterno", lambda: vm.run(f"open http://{home}/eterno"))
+        eventually("e ele lembra-se", told("guardado=rui"))
 
 
 if __name__ == "__main__":

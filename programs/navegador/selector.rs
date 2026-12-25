@@ -7,10 +7,12 @@ use alloc::vec::Vec;
 use super::html::Document;
 use super::page::{self, Field, Values};
 
-/// O que não está no texto da página: onde está o cursor e o que os campos têm.
+/// O que não está no texto da página: onde está o cursor, por cima de quê está o rato e o que
+/// os campos têm.
 #[derive(Clone, Copy, Default)]
 pub struct Now<'a> {
     pub focus: Option<usize>,
+    pub hover: Option<usize>,
     pub values: Option<&'a Values>,
 }
 
@@ -62,8 +64,10 @@ enum Part {
     Required,
     Link,
     Focus,
+    FocusWithin,
+    Hover,
     Pseudo(Pseudo),
-    /// Os que nunca acontecem aqui, como `:hover`.
+    /// Os que nunca acontecem aqui, como `:visited`.
     Never,
 }
 
@@ -106,6 +110,17 @@ impl Path {
     /// Falso se pede algo que nunca acontece aqui.
     pub fn can_happen(&self) -> bool {
         !self.0.iter().flat_map(|(_, parts)| parts).any(|part| matches!(part, Part::Never | Part::Pseudo(_)))
+    }
+
+    /// Pode deixar de servir quando o rato ou o cursor mudam de sítio.
+    pub fn is_fickle(&self) -> bool {
+        self.0.iter().flat_map(|(_, parts)| parts).any(Part::is_fickle)
+    }
+
+    /// Se o rato ou o cursor chegarem a este nó, ou saírem dele, pode mudar alguma coisa.
+    pub fn minds(&self, document: &Document, node: usize) -> bool {
+        let rest = |parts: &[Part]| parts.iter().filter(|part| !part.is_fickle()).all(|part| part.is(document, node, 0, Now::default()));
+        self.0.iter().any(|(_, parts)| parts.iter().any(Part::is_fickle) && rest(parts))
     }
 
     /// Qual manda mais: conta os ids, depois as classes, depois os nomes.
@@ -168,6 +183,14 @@ fn before(document: &Document, node: usize) -> Option<usize> {
 }
 
 impl Part {
+    fn is_fickle(&self) -> bool {
+        match self {
+            Part::Hover | Part::Focus | Part::FocusWithin => true,
+            Part::Is(inside) | Part::Where(inside) | Part::Not(inside) | Part::Has(inside) => inside.0.iter().any(Path::is_fickle),
+            _ => false,
+        }
+    }
+
     fn weight(&self) -> u32 {
         match self {
             Part::Any | Part::Where(_) | Part::Pseudo(_) => 0,
@@ -231,6 +254,8 @@ impl Part {
             Part::Required => node.attribute("required").is_some(),
             Part::Link => node.name == "a" && node.attribute("href").is_some(),
             Part::Focus => now.focus == Some(index),
+            Part::FocusWithin => now.focus.is_some_and(|focus| document.is_inside(focus, index)),
+            Part::Hover => now.hover.is_some_and(|hover| document.is_inside(hover, index)),
             Part::Never | Part::Pseudo(_) => false,
         }
     }
@@ -425,7 +450,9 @@ impl Reader<'_> {
             "link" | "any-link" => Part::Link,
             "focus" | "focus-visible" => Part::Focus,
             "defined" => Part::Any,
-            "hover" | "active" | "visited" | "target" | "focus-within" | "first-line" | "first-letter" | "invalid" | "valid"
+            "hover" => Part::Hover,
+            "focus-within" => Part::FocusWithin,
+            "active" | "visited" | "target" | "first-line" | "first-letter" | "invalid" | "valid"
             | "placeholder-shown" | "indeterminate" | "autofill" | "fullscreen" | "modal" | "popover-open" | "host" => Part::Never,
             _ => Part::Empty,
         };

@@ -9,15 +9,19 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--creme); color: #3b2a1e; line-height: 1.5; }
 nav { position: sticky; top: 0; display: flex; gap: 20px; align-items: center; padding: 12px 24px; background: white; box-shadow: 0 2px 10px rgba(0, 0, 0, .2); }
-nav b { margin-right: auto; }
+nav b { display: flex; align-items: center; gap: 10px; margin-right: auto; color: var(--cafe); }
+svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 nav a { color: var(--cafe); text-decoration: none; }
 .capa { padding: 56px 24px; text-align: center; color: white; background: linear-gradient(90deg, #6f4e37, #d9822b); }
 .capa h1 { margin: 0; font-size: 44px; }
-.bebidas { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 20px; padding: 28px 24px; }
+.bebidas { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; padding: 28px 24px; }
 .bebida { padding: 20px; background: white; border-top: 6px solid var(--cor); border-radius: 14px; box-shadow: 0 4px 14px rgba(111, 78, 55, .2); }
-.bebida h3 { margin: 0; color: var(--cor); }
+.bebida h3 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--cor); }
 .bebida.escolhida { background: #ebfbee; }
-button { padding: 8px 16px; font-size: 16px; color: white; background: var(--cafe); border: 0; border-radius: 99px; }
+button { padding: 8px 16px; font-size: 16px; color: white; background: var(--cafe); border: 0; border-radius: 99px; cursor: pointer; }
+.bebida:hover { background: #fff4e6; }
+button:hover { background: #3b2a1e; }
+nav a:hover { text-decoration: underline; }
 .escolhida button { background: var(--folha); }
 .horas { margin: 0 24px 28px; padding: 20px; border: 2px solid var(--cafe); border-radius: 14px; }
 table { width: 100%; border-collapse: collapse; }
@@ -30,7 +34,12 @@ footer { padding: 60px 24px; text-align: center; color: var(--creme); background
 </style>
 </head>
 <body>
-<nav><b>Café da Esquina</b> <a href="#bebidas">Bebidas</a> <a href="#horas">Horas</a></nav>
+<!-- Os desenhos fazem-se uma vez, aqui escondidos, e usam-se onde for preciso, com a cor de cada sítio. -->
+<svg style="display: none">
+<symbol id="chavena" viewBox="0 0 24 24"><path d="M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1a3 3 0 0 1 0 6h-1M8 2v3M13 2v3"/></symbol>
+<symbol id="copo" viewBox="0 0 24 24"><path d="M5 6h14l-2 15H7zM6 11h12M12 6l2-4h3"/></symbol>
+</svg>
+<nav><b><svg><use href="#chavena"/></svg> Café da Esquina</b> <a href="#bebidas">Bebidas</a> <a href="#horas">Horas</a></nav>
 <div class="capa"><h1>Bom dia!</h1><p>Um café a fingir, para experimentar as cores do navegador.</p></div>
 <div class="bebidas" id="bebidas"></div>
 <div class="horas" id="horas"><h3>Quando estamos abertos</h3>
@@ -38,22 +47,33 @@ footer { padding: 60px 24px; text-align: center; color: var(--creme); background
 <footer>Feito em HTML e CSS. ★</footer>
 <div id="conta"></div>
 <script>
-const bebidas = [["Café", 0.9, "#6f4e37"], ["Galão", 1.4, "#d9822b"], ["Chá verde", 1.2, "#2f9e44"], ["Chocolate quente", 2.2, "#a61e4d"], ["Sumo de laranja", 2.5, "#e8590c"], ["Água", 1, "#1c7ed6"]];
+const bebidas = [
+  ["Café", 0.9, "#6f4e37", "chavena"], ["Galão", 1.4, "#d9822b", "chavena"], ["Chá verde", 1.2, "#2f9e44", "chavena"],
+  ["Chocolate quente", 2.2, "#a61e4d", "chavena"], ["Sumo de laranja", 2.5, "#e8590c", "copo"], ["Água", 1, "#1c7ed6", "copo"],
+];
 const euros = valor => valor.toFixed(2).replace(".", ",") + " euros";
-const escolhidas = new Set();
+// O que se escolhe fica guardado: fecha o navegador, abre-o outra vez, e a conta ainda cá está.
+const escolhidas = new Set(JSON.parse(localStorage.getItem("escolhidas") ?? "[]"));
 const lista = document.getElementById("bebidas");
-for (const [nome, preco, cor] of bebidas) {
+for (const [nome, preco, cor, desenho] of bebidas) {
   const caixa = document.createElement("div");
   caixa.className = "bebida";
   caixa.style.setProperty("--cor", cor);
-  caixa.innerHTML = `<h3>${nome}</h3><p>${euros(preco)}</p><button>Quero</button>`;
-  caixa.querySelector("button").onclick = evento => {
-    const quer = caixa.classList.toggle("escolhida");
-    quer ? escolhidas.add(preco) : escolhidas.delete(preco);
-    evento.target.textContent = quer ? "✓ Escolhido" : "Quero";
-    const total = [...escolhidas].reduce((soma, valor) => soma + valor, 0);
+  caixa.innerHTML = `<h3><svg><use href="#${desenho}"/></svg> ${nome}</h3><p>${euros(preco)}</p><button></button>`;
+  const botao = caixa.querySelector("button");
+  const mostra = () => {
+    const quer = escolhidas.has(nome);
+    caixa.classList.toggle("escolhida", quer);
+    botao.textContent = quer ? "✓ Escolhido" : "Quero";
+    const total = bebidas.reduce((soma, [nome, preco]) => soma + (escolhidas.has(nome) ? preco : 0), 0);
     document.getElementById("conta").textContent = total ? `A conta: ${euros(total)}` : "";
   };
+  botao.onclick = () => {
+    escolhidas.has(nome) ? escolhidas.delete(nome) : escolhidas.add(nome);
+    localStorage.setItem("escolhidas", JSON.stringify([...escolhidas]));
+    mostra();
+  };
+  mostra();
   lista.append(caixa);
 }
 </script>

@@ -2,7 +2,7 @@
 address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset, figcaption, figure, footer, form,
 h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, pre, search, section, summary, ul, xmp { display: block }
 [hidden], area, audio, base, canvas, datalist, dialog:not([open]), embed, frame, frameset, head, iframe, link, map, math, meta, noembed, noframes,
-object, param, picture source, rp, script, style, svg, template, title, track, video, input[type=hidden] { display: none }
+object, param, picture source, rp, script, style, template, title, track, video, input[type=hidden] { display: none }
 li { display: list-item }
 input, textarea, select, button { display: inline-block }
 table { display: table; border-spacing: 2px; text-indent: 0; box-sizing: border-box }
@@ -44,9 +44,11 @@ mark { background: yellow; color: black }
 nobr { white-space: nowrap }
 q::before { content: open-quote }
 q::after { content: close-quote }
-a:link { color: #0000ee; text-decoration: underline }
+a:link { color: #0000ee; text-decoration: underline; cursor: pointer }
+label { cursor: default }
 fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
 input, textarea, select, button { font-size: 13.3333px; font-weight: 400; color: black; text-align: start; line-height: normal; text-indent: 0; text-transform: none; box-sizing: border-box; white-space: nowrap }
+button { white-space: normal }
 input, textarea { padding: 1px 2px; border: 1px solid #767676; background-color: white }
 select { padding: 1px 4px; border: 1px solid #767676; background-color: white; border-radius: 3px }
 button, input[type=submit], input[type=button], input[type=reset], input[type=image], input[type=file] { padding: 1px 6px; border: 1px solid #767676; text-align: center; background-color: #efefef; border-radius: 3px }
@@ -54,3 +56,5 @@ input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px
 details > summary:first-of-type::before { content: "▸ " }
 details[open] > summary:first-of-type::before { content: "▾ " }
 details:not([open]) > :not(summary) { display: none }
+input, textarea { cursor: text }
+select, button, input[type=submit], input[type=button], input[type=reset], input[type=image], input[type=file], input[type=checkbox], input[type=radio] { cursor: default }

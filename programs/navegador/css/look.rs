@@ -275,6 +275,133 @@ impl Spread {
 pub type Names = Rc<BTreeMap<Rc<str>, Rc<str>>>;
 
 /// O que passa para o que está dentro.
+/// Com que se pinta uma forma de um desenho.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ink {
+    None,
+    Color(Color),
+    /// A cor das letras.
+    Current,
+    /// Algo que está noutro sítio do desenho, e o que usar se não estiver.
+    Link(Rc<str>, Option<Color>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cap {
+    Flat,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Join {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// Como se pintam as formas de um desenho. O que ninguém disse fica por dizer, porque uma forma
+/// pode ser usada noutro sítio, e aí segue o que lá está.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pen {
+    pub fill: Option<Ink>,
+    pub stroke: Option<Ink>,
+    pub width: Option<f32>,
+    pub cap: Option<Cap>,
+    pub join: Option<Join>,
+    pub miter: Option<f32>,
+    pub is_even_odd: Option<bool>,
+    pub fill_alpha: Option<f32>,
+    pub stroke_alpha: Option<f32>,
+    pub dashes: Option<Rc<[f32]>>,
+    pub dash_start: Option<f32>,
+    /// A cor de um passo de uma mudança de cor.
+    pub stop: Option<Ink>,
+    pub stop_alpha: Option<f32>,
+}
+
+impl Pen {
+    /// O que esta diz, e o resto como na de fora.
+    pub fn over(&self, outer: &Pen) -> Pen {
+        Pen {
+            fill: self.fill.clone().or_else(|| outer.fill.clone()),
+            stroke: self.stroke.clone().or_else(|| outer.stroke.clone()),
+            width: self.width.or(outer.width),
+            cap: self.cap.or(outer.cap),
+            join: self.join.or(outer.join),
+            miter: self.miter.or(outer.miter),
+            is_even_odd: self.is_even_odd.or(outer.is_even_odd),
+            fill_alpha: self.fill_alpha.or(outer.fill_alpha),
+            stroke_alpha: self.stroke_alpha.or(outer.stroke_alpha),
+            dashes: self.dashes.clone().or_else(|| outer.dashes.clone()),
+            dash_start: self.dash_start.or(outer.dash_start),
+            stop: None,
+            stop_alpha: None,
+        }
+    }
+
+    /// Nada se não for daqui, ou se não se perceber.
+    fn set(&mut self, name: &str, value: &str, current: Color) -> Option<()> {
+        let size = || plain(value.trim_end_matches("px")).filter(|size| size.is_finite());
+        let part = || plain(value).map(|part| part.clamp(0.0, 1.0));
+        let ink = || {
+            Some(match value {
+                "none" | "transparent" | "context-fill" | "context-stroke" => Ink::None,
+                _ if value.eq_ignore_ascii_case("currentcolor") => Ink::Current,
+                _ if value.starts_with("url(") => {
+                    let end = value.find(')')? + 1;
+                    Ink::Link(url(&value[..end])?.into(), values::color(value[end..].trim(), current))
+                }
+                _ => Ink::Color(values::color(value, current)?),
+            })
+        };
+        match name {
+            "fill" => self.fill = Some(ink()?),
+            "stroke" => self.stroke = Some(ink()?),
+            "stop-color" => self.stop = Some(ink()?),
+            "stroke-width" => self.width = Some(size()?.max(0.0)),
+            "stroke-miterlimit" => self.miter = Some(size()?),
+            "stroke-dashoffset" => self.dash_start = Some(size()?),
+            "fill-opacity" => self.fill_alpha = Some(part()?),
+            "stroke-opacity" => self.stroke_alpha = Some(part()?),
+            "stop-opacity" => self.stop_alpha = Some(part()?),
+            "fill-rule" => self.is_even_odd = Some(value == "evenodd"),
+            "stroke-linecap" => {
+                self.cap = Some(match value {
+                    "round" => Cap::Round,
+                    "square" => Cap::Square,
+                    _ => Cap::Flat,
+                })
+            }
+            "stroke-linejoin" => {
+                self.join = Some(match value {
+                    "round" => Join::Round,
+                    "bevel" => Join::Bevel,
+                    _ => Join::Miter,
+                })
+            }
+            "stroke-dasharray" => self.dashes = Some(value.split([',', ' ']).filter_map(|part| plain(part.trim_end_matches("px"))).collect()),
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+/// Se isto diz como se pintam os desenhos.
+pub fn is_pen(name: &str) -> bool {
+    name == "fill" || name == "stroke" || ["fill-", "stroke-", "stop-"].iter().any(|start| name.starts_with(start))
+}
+
+/// Como se vê o rato por cima.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cursor {
+    /// O traço por cima do texto, e a seta no resto.
+    Auto,
+    Arrow,
+    Hand,
+    Beam,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Letters {
     pub size: f32,
@@ -297,6 +424,8 @@ pub struct Letters {
     pub spacing: (f32, f32),
     pub is_under: bool,
     pub is_struck: bool,
+    pub cursor: Cursor,
+    pub pen: Rc<Pen>,
     pub names: Names,
 }
 
@@ -390,6 +519,8 @@ impl Letters {
             spacing: (0.0, 0.0),
             is_under: false,
             is_struck: false,
+            cursor: Cursor::Auto,
+            pen: Rc::default(),
             names: Names::default(),
         }
     }
@@ -818,6 +949,15 @@ impl Look {
             }
             "word-break" => self.letters.breaks = value == "break-all",
             "visibility" => self.letters.is_visible = value == "visible",
+            "cursor" => {
+                // Pode trazer desenhos próprios antes: vale o último nome.
+                self.letters.cursor = match value.rsplit(',').next()?.trim() {
+                    "auto" => Cursor::Auto,
+                    "pointer" | "grab" | "-webkit-grab" => Cursor::Hand,
+                    "text" | "vertical-text" => Cursor::Beam,
+                    _ => Cursor::Arrow,
+                }
+            }
             "list-style" | "list-style-type" => {
                 for word in words(value) {
                     self.letters.mark = match word {
@@ -1023,6 +1163,10 @@ impl Look {
             "overflow-y" => self.overflow.1 = overflow(value)?,
             "z-index" => self.level = if value == "auto" { None } else { Some(plain(value)? as i32) },
             "opacity" => self.opacity = plain(value)?.clamp(0.0, 1.0),
+            _ if is_pen(name) => {
+                let color = self.letters.color;
+                return Rc::make_mut(&mut self.letters.pen).set(name, value, color);
+            }
             "flex-direction" | "-webkit-flex-direction" | "-ms-flex-direction" => {
                 (self.is_column, self.is_reversed) = match value {
                     "row" => (false, false),
@@ -1255,6 +1399,8 @@ impl Look {
             "white-space" => (to.keeps_spaces, to.keeps_lines, to.wraps) = (from.keeps_spaces, from.keeps_lines, from.wraps),
             "word-break" => to.breaks = from.breaks,
             "visibility" => to.is_visible = from.is_visible,
+            "cursor" => to.cursor = from.cursor,
+            _ if is_pen(name) => to.pen = from.pen.clone(),
             "list-style" | "list-style-type" => to.mark = from.mark,
             "border-collapse" => to.is_collapsed = from.is_collapsed,
             "border-spacing" => to.spacing = from.spacing,
@@ -1431,6 +1577,12 @@ impl Look {
                 (true, _, false) => "pre",
                 (true, _, true) => "pre-wrap",
                 _ => "pre-line",
+            }),
+            "cursor" => text(match letters.cursor {
+                Cursor::Auto => "auto",
+                Cursor::Arrow => "default",
+                Cursor::Hand => "pointer",
+                Cursor::Beam => "text",
             }),
             "visibility" => text(if letters.is_visible { "visible" } else { "hidden" }),
             "position" => text(match self.position {

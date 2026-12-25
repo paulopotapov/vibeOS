@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="160" viewBox="0 0 120 80" color="#c2185b">
+  <style>.linha { fill: none; stroke: currentColor; stroke-width: 2 } #sol { fill: #fbc02d } .some { display: none }</style>
+  <defs>
+    <symbol id="casa" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></symbol>
+    <g id="cruz"><path class="linha" d="M0 0 L10 10 M10 0 L0 10"/></g>
+    <clipPath id="corte"><circle cx="100" cy="20" r="14"/></clipPath>
+  </defs>
+  <use href="#casa" width="24" height="24" fill="#1976d2"/>
+  <use xlink:href="#casa" x="30" y="4" width="16" height="16" fill="#388e3c"/>
+  <use href="#cruz" x="54" y="6"/>
+  <use href="#cruz" transform="translate(70 6) scale(.8)" color="#000"/>
+  <g clip-path="url(#corte)"><rect x="84" y="4" width="32" height="16" fill="#7b1fa2"/><rect x="84" y="20" width="32" height="16" fill="#ff7043"/></g>
+  <circle id="sol" cx="16" cy="56" r="12"/>
+  <rect class="some" width="120" height="80"/>
+  <svg x="36" y="42" width="40" height="30" viewBox="0 0 10 10" preserveAspectRatio="xMinYMid meet"><rect width="10" height="10" fill="#546e7a"/><circle cx="5" cy="5" r="3" fill="#eceff1"/></svg>
+  <svg x="84" y="42" width="30" height="20" viewBox="0 0 10 10" preserveAspectRatio="none"><path d="M0 10 L5 0 L10 10z" style="fill: rgb(0 121 107 / 60%)"/></svg>
+</svg>

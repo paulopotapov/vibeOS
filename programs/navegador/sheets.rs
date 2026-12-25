@@ -22,14 +22,17 @@ pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>);
 impl Place {
     /// O contrário de `show`.
     fn known(address: &str) -> Option<Self> {
+        if address.starts_with("data:") {
+            return Some(Place::Data(address.to_string()));
+        }
         if address.starts_with('/') { Some(Place::File(address.to_string())) } else { Url::parse(address).filter(|_| address.contains("://")).map(Place::Web) }
     }
 }
 
-/// O navegador não lê desenhos feitos de traços, nem os formatos mais novos.
+/// O navegador não lê os formatos mais novos.
 pub fn is_readable(link: &str) -> bool {
     let name = link.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    !link.starts_with("data:") && ![".svg", ".webp", ".avif", ".ico"].iter().any(|end| name.ends_with(end))
+    link.starts_with("data:") || ![".webp", ".avif", ".ico"].iter().any(|end| name.ends_with(end))
 }
 
 impl Page {
@@ -44,11 +47,29 @@ impl Page {
     }
 
     /// Arruma a página numa janela deste tamanho.
-    pub fn arrange(&mut self, view: View, focus: Option<usize>) {
-        let now = Now { focus, values: Some(&self.values) };
+    pub fn arrange(&mut self, view: View, (focus, hover): (Option<usize>, Option<usize>)) {
+        let now = Now { focus, hover, values: Some(&self.values) };
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.layout.hold(self.scroll);
         self.seek_backdrops();
+        self.draw_shapes();
+    }
+
+    /// Pinta os desenhos que a página traz escritos nela, se mudaram.
+    fn draw_shapes(&mut self) {
+        let layout = &self.layout;
+        for item in &layout.items {
+            let Kind::Picture(node) = item.kind else { continue };
+            if self.document.nodes[node].name != "svg" || item.w <= 0 || item.h <= 0 || item.w as usize * item.h as usize > MAX_DOTS {
+                continue;
+            }
+            let sum = svg::sum(&self.document, &layout.looks, node);
+            if self.drawn.get(&node) == Some(&(sum, item.w, item.h)) && self.pictures.contains_key(&node) {
+                continue;
+            }
+            self.pictures.insert(node, Rc::new(Shown::new(item.w, svg::draw(&self.document, &layout.looks, node, (item.w, item.h)))));
+            self.drawn.insert(node, (sum, item.w, item.h));
+        }
     }
 
     /// As folhas de estilo que a página pede e ainda cá não estão.
@@ -92,13 +113,16 @@ impl Page {
     }
 
     /// Um fundo no tamanho em que se vê, repetido as vezes que for preciso.
-    pub fn shown_backdrop(&self, picture: &Picture, (w, h): (i32, i32), (many_w, many_h): (i32, i32)) -> Rc<Shown> {
-        let key = (picture.pixels.as_ptr() as usize, w, h);
+    pub fn shown_backdrop(&self, picture: &Rc<Image>, (w, h): (i32, i32), (many_w, many_h): (i32, i32)) -> Rc<Shown> {
+        let key = (Rc::as_ptr(picture) as usize, w, h);
         let mut ready = self.ready.0.borrow_mut();
         if let Some(shown) = ready.get(&key) {
             return shown.clone();
         }
-        let one = picture.part((0, 0, picture.width as i32, picture.height as i32), w as usize, h as usize);
+        let one = match &**picture {
+            Image::Dots(picture) => picture.part((0, 0, picture.width as i32, picture.height as i32), w as usize, h as usize),
+            Image::Drawing(drawing) => drawing.draw((w, h)),
+        };
         let pixels = if (many_w, many_h) == (w, h) { one } else { (0..many_h).flat_map(|y| (0..many_w).map(move |x| (x, y))).map(|(x, y)| one[(y % h * w + x % w) as usize]).collect() };
         let shown = Rc::new(Shown::new(many_w, pixels));
         if ready.values().map(|shown| shown.pixels.len()).sum::<usize>() > MAX_READY_DOTS {
@@ -106,6 +130,51 @@ impl Page {
         }
         ready.insert(key, shown.clone());
         shown
+    }
+}
+
+/// Uma imagem que veio de fora: feita de pontos ou de traços.
+pub enum Image {
+    Dots(Picture),
+    Drawing(svg::Drawing),
+}
+
+impl Image {
+    /// Nada se não prestar, ou se tiver pontos a mais.
+    pub fn read(data: &[u8], limit: usize) -> Option<Self> {
+        match picture::decode(data, limit) {
+            Some(picture) => Some(Image::Dots(picture)),
+            None => svg::Drawing::read(data).map(Image::Drawing),
+        }
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        match self {
+            Image::Dots(picture) => (picture.width as i32, picture.height as i32),
+            Image::Drawing(drawing) => drawing.size(),
+        }
+    }
+
+    fn weight(&self) -> usize {
+        match self {
+            Image::Dots(picture) => picture.pixels.len(),
+            Image::Drawing(_) => 0,
+        }
+    }
+
+    /// A imagem no tamanho em que se vê.
+    pub fn fitted(&self, (w, h): (i32, i32), fit: Fit, radius: i32, zoom: f32) -> Shown {
+        let drawing = match self {
+            Image::Dots(picture) => return Shown::fitted(picture, (w, h), fit, radius, zoom),
+            Image::Drawing(drawing) => drawing,
+        };
+        // Um desenho pinta-se logo com os pontos que são precisos.
+        let (real_w, real_h) = drawing.size();
+        let scale = (w as f32 / real_w.max(1) as f32).max(h as f32 / real_h.max(1) as f32);
+        let size = |real: i32| ((real as f32 * scale + 0.5) as i32).clamp(1, 4096);
+        let (wide, tall) = if matches!(fit, Fit::Cover) { (size(real_w), size(real_h)) } else { (w, h) };
+        let picture = Picture { width: wide as usize, height: tall as usize, pixels: drawing.draw((wide, tall)) };
+        Shown::fitted(&picture, (w, h), if matches!(fit, Fit::Cover) { fit } else { Fit::Fill }, radius, zoom)
     }
 }
 
@@ -154,8 +223,8 @@ impl Browser {
 
     /// Arruma a página que se vê.
     pub fn lay(&mut self) {
-        let focus = if let Focus::Field(node) = self.focus { Some(node) } else { None };
-        self.page.arrange(self.view(), focus);
+        self.felt = self.touched();
+        self.page.arrange(self.view(), self.felt);
     }
 
     /// Vai buscar as folhas de estilo que faltam a esta página. Devolve os nós que as pediram.
@@ -208,6 +277,7 @@ impl Browser {
                     return None;
                 }
             },
+            Place::Data(link) => Response { status: 200, body: page::unpack(link)?, ..Response::default() },
             Place::Home => return None,
         };
         if response.status >= 400 {
@@ -248,6 +318,7 @@ impl Browser {
     pub fn load_backdrop(&mut self) {
         let Some(address) = self.page.waiting_backdrops.pop_front() else { return };
         let data = match Place::known(&address) {
+            Some(Place::Data(link)) => page::unpack(&link),
             Some(Place::File(path)) if matches!(self.page.place, Place::File(_)) => system::read_file(&path).ok(),
             Some(Place::Web(url)) => match self.ask(url, None, Errand::Shy) {
                 Err(http::Error::Network(GAVE_UP)) => return self.page.waiting_backdrops.push_front(address),
@@ -255,8 +326,8 @@ impl Browser {
             },
             _ => None,
         };
-        let used: usize = self.page.backdrops.values().flatten().map(|picture| picture.pixels.len()).sum();
-        let picture = data.and_then(|data| picture::decode(&data, MAX_BACKDROP_DOTS.saturating_sub(used).max(1)));
-        self.page.backdrops.insert(address, picture);
+        let used: usize = self.page.backdrops.values().flatten().map(|image| image.weight()).sum();
+        let image = data.and_then(|data| Image::read(&data, MAX_BACKDROP_DOTS.saturating_sub(used).max(1)));
+        self.page.backdrops.insert(address, image.map(Rc::new));
     }
 }

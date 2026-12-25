@@ -103,6 +103,8 @@ struct Reader<'a> {
     /// Do mais de fora para o mais de dentro.
     open: Vec<usize>,
     form: Option<usize>,
+    /// A última etiqueta acabou em `/>`.
+    is_whole: bool,
 }
 
 impl Document {
@@ -115,7 +117,7 @@ impl Document {
 
     /// Lê mais HTML para dentro de um nó.
     pub fn read(&mut self, source: &str, node: usize) {
-        let mut reader = Reader { rest: source, document: core::mem::take(self), open: Vec::from([node]), form: None };
+        let mut reader = Reader { rest: source, document: core::mem::take(self), open: Vec::from([node]), form: None, is_whole: false };
         while !reader.rest.is_empty() && reader.document.has_room() {
             reader.step();
         }
@@ -418,7 +420,9 @@ impl<'a> Reader<'a> {
         if name == "form" {
             self.form = Some(node);
         }
-        if is_empty_element(&name) {
+        // Num desenho, as etiquetas podem fechar-se a si próprias.
+        let is_drawing = matches!(&name[..], "svg" | "math") || self.open.iter().any(|node| matches!(self.name(*node), "svg" | "math"));
+        if is_empty_element(&name) || self.is_whole && is_drawing {
             return;
         }
         if self.open.len() < MAX_DEPTH {
@@ -476,7 +480,9 @@ impl<'a> Reader<'a> {
     fn attributes(&mut self) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = Vec::new();
         loop {
+            let before = self.rest;
             self.rest = self.rest.trim_start_matches(|letter: char| letter.is_ascii_whitespace() || letter == '/');
+            self.is_whole = before[..before.len() - self.rest.len()].ends_with('/');
             if let Some(rest) = self.rest.strip_prefix('>') {
                 self.rest = rest;
                 return found;

@@ -8,9 +8,10 @@ use core::fmt::{self, Display};
 /// Onde ficam as respostas que são para sempre.
 pub const PATH: &str = "/permissoes.txt";
 /// Quem puder mudar isto pode dar a si próprio o que quiser, ou fingir que é um site.
-const PROTECTED: [&str; 3] = [PATH, "/definicoes.txt", "/certificados"];
-/// A única pasta onde o navegador escreve.
+const PROTECTED: [&str; 4] = [PATH, "/definicoes.txt", "/certificados", SITES];
+/// As únicas pastas onde o navegador escreve: o que se descarrega, e o que os sites guardam.
 const DOWNLOADS: &str = "/transferencias";
+const SITES: &str = "/sites";
 /// Ao fim de tantas negas, um programa deixa de poder insistir.
 const PATIENCE: usize = 3;
 
@@ -132,7 +133,7 @@ impl Rights {
             Kind::Browser => {
                 return allow(match wish {
                     Wish::Read(_) | Wish::Connect(_) => true,
-                    Wish::Write(path) => is_under(path, DOWNLOADS),
+                    Wish::Write(path) => is_under(path, DOWNLOADS) || is_under(path, SITES),
                     Wish::Listen(_) => false,
                 })
             }

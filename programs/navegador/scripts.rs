@@ -16,6 +16,8 @@ const SPARE_STACK: usize = 96 << 10;
 const PATIENCE: u64 = 1500;
 /// Quanto tempo se dá aos temporizadores antes de ver se há mais que fazer, em milésimos.
 const TURN: u64 = 12;
+/// O que um site quer guardar espera isto antes de ir para o disco.
+const SAVE_AFTER: u64 = 1_000;
 
 pub struct Script {
     machine: Machine,
@@ -160,6 +162,7 @@ fn origin(place: &Place) -> String {
             whole[..whole.len() - url.path.len()].to_string()
         }
         Place::File(path) => path.clone(),
+        Place::Data(link) => link.clone(),
         Place::Home => String::new(),
     }
 }
@@ -184,6 +187,30 @@ impl Browser {
         swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
     }
 
+    /// O que este site guardou das outras vezes.
+    fn recall(&mut self) {
+        let site = origin(&self.page.place);
+        if !self.stored.contains_key(&site) {
+            let known = saved::file(&site).and_then(|path| system::read_file(&path).ok()).and_then(|data| String::from_utf8(data).ok());
+            self.stored.insert(site, [known.map_or_else(BTreeMap::new, |text| saved::read(&text)), BTreeMap::new()]);
+        }
+    }
+
+    /// Põe no disco o que os sites guardaram, passado um bocado: há os que guardam a cada
+    /// letra. Com `is_last`, é já.
+    pub fn save(&mut self, is_last: bool) {
+        let now = system::time();
+        let (ready, waiting) = core::mem::take(&mut self.unsaved).into_iter().partition(|(_, when)| is_last || *when <= now);
+        self.unsaved = waiting;
+        let ready: Vec<(String, u64)> = ready;
+        for (site, _) in ready {
+            let (Some(path), Some([kept, _])) = (saved::file(&site), self.stored.get(&site)) else { continue };
+            let _ = system::make_folder(saved::FOLDER);
+            // Se o disco estiver cheio, fica só enquanto a janela estiver aberta.
+            let _ = system::write_file(&path, saved::write(kept).as_bytes());
+        }
+    }
+
     /// Faz algo com os programas da página, e depois o que eles pediram. Nada, se ela não os
     /// tiver ou se correr mal.
     fn script<T>(&mut self, action: impl FnOnce(&mut Machine, Ref) -> Answer<T>) -> Option<T> {
@@ -191,6 +218,7 @@ impl Browser {
         let (machine, bridge) = (&mut script.machine, script.bridge);
         let world = dom::world(machine);
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
+        world.hover = self.hover;
         world.address = full(&self.page.trail[self.page.step]);
         world.url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
         self.lend(world);
@@ -206,6 +234,7 @@ impl Browser {
         let world = dom::world(machine);
         self.lend(world);
         let (is_old, is_changed) = (core::mem::take(&mut world.is_old), core::mem::take(&mut world.is_changed));
+        let is_unsaved = core::mem::take(&mut world.is_unsaved);
         let (wishes, focus) = (core::mem::take(&mut world.wishes), world.focus);
         for text in machine.complaints.drain(..) {
             println!("{text}");
@@ -214,6 +243,9 @@ impl Browser {
             self.status = String::from("Parei os programas desta página.");
         } else {
             self.page.script = Some(script);
+        }
+        if is_unsaved && !self.unsaved.iter().any(|(site, _)| *site == origin(&self.page.place)) {
+            self.unsaved.push((origin(&self.page.place), system::time() + SAVE_AFTER));
         }
         if is_old {
             self.lay();
@@ -237,6 +269,7 @@ impl Browser {
             page.values.remove(node);
             page.sizes.remove(node);
             page.pictures.remove(node);
+            page.drawn.remove(node);
             page.wanted.remove(node);
             page.numbers.forget(*node);
             page.styles.forget(*node);
@@ -245,6 +278,7 @@ impl Browser {
             let gone: alloc::collections::BTreeSet<usize> = page.document.dropped.iter().copied().collect();
             page.waiting.iter_mut().for_each(|(_, nodes)| nodes.retain(|node| !gone.contains(node)));
             page.document.recycle();
+            self.hover = self.hover.filter(|node| !gone.contains(node));
         }
         self.seek_pictures();
         self.page.wants_sheets = true;
@@ -367,6 +401,7 @@ impl Browser {
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
         world.address = full(&self.page.trail[self.page.step]);
         world.random = Some(|| system::random(u64::MAX));
+        self.recall();
         self.lend(&mut world);
         let floor = system::stack_limit() + SPARE_STACK;
         let (mut machine, bridge) = dom::start(floor, clock, system::local, world);
@@ -710,6 +745,15 @@ impl Browser {
             _ => {}
         }
         Next::Draw
+    }
+
+    /// O rato anda por cima disto, ou de nada.
+    pub fn tell_pointer(&mut self) {
+        let (hover, place) = (self.hover, self.pointer.unwrap_or((-1, -1)));
+        self.script(|machine, bridge| {
+            let node = hover.map_or(Thing::Null, |node| dom::wrap(machine, node));
+            dom::ask(machine, bridge, "point", &[node, place.0.into(), (place.1 - BAR).into()])
+        });
     }
 
     /// Mostra uma tecla aos programas. Diz se o navegador também lhe pode mexer.

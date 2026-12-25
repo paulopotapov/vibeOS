@@ -255,6 +255,11 @@ impl Browser {
         if self.pending.is_some() { glow.min(LOOK) } else { glow }
     }
 
+    /// Quanto falta para guardar o que os sites pediram.
+    pub fn rest(&self) -> u64 {
+        self.unsaved.iter().map(|(_, when)| when.saturating_sub(system::time())).min().unwrap_or(u64::MAX)
+    }
+
     /// Responde à ordem que está à espera, se já se vê no que ela deu.
     pub fn report(&mut self) {
         if self.glow.is_some_and(|(_, end)| end <= system::time()) {

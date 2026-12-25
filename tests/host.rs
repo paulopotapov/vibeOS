@@ -7,6 +7,7 @@ mod dtb;
 #[path = "../src/bitmap.rs"]
 mod bitmap;
 mod browser;
+mod drawings;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
 #[path = "../programs/navegador/boxes.rs"]
@@ -36,6 +37,10 @@ mod selector;
 mod page;
 #[path = "../programs/navegador/reader.rs"]
 mod reader;
+#[path = "../programs/navegador/saved.rs"]
+mod saved;
+#[path = "../programs/navegador/svg.rs"]
+mod svg;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 mod reading;
@@ -1758,6 +1763,9 @@ fn programs_ask_before_leaving_home() {
     assert_eq!(loose.judge(Read("/fotos/a.png"), none), Ask);
     assert_eq!(loose.judge(Read("/permissoes.txt"), none), Ask);
     assert_eq!(loose.judge(Write("/permissoes.txt"), none), No);
+    // O que os sites guardam também é só do navegador.
+    assert_eq!(loose.judge(Read("/sites/https+a.pt.txt"), none), Ask);
+    assert_eq!(loose.judge(Write("/sites/https+a.pt.txt"), none), No);
     assert_eq!(loose.line(Listen(80)).unwrap(), "/solto = atender 80");
     assert_eq!(Rights::stranger("/a = tudo", Vec::new()).line(Listen(80)), None);
     assert_eq!(loose.line(Connect("a\n/x = tudo")), None);
@@ -1766,6 +1774,7 @@ fn programs_ask_before_leaving_home() {
     let mut browser = Rights::built_in("navegador", "", false, Vec::new());
     assert_eq!(browser.judge(Write("/transferencias/a.zip"), none), Yes);
     assert_eq!(browser.judge(Write("/transferencias2/a.zip"), none), No);
+    assert_eq!(browser.judge(Write("/sites/https+a.pt.txt"), none), Yes);
     assert_eq!(browser.judge(Write("/jogos/jogo.vibe"), none), No);
     let mut checker = Rights::built_in("vibe", "x", true, Vec::new());
     assert_eq!(checker.judge(Connect("a.pt"), none), No);

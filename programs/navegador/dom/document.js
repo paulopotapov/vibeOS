@@ -345,7 +345,6 @@
     return event;
   };
   const elementOf = (node) => (d.kind(node) === 1 ? node : d.parent(node) && elementOf(d.parent(node)));
-  // O rato só se conhece quando carrega: é aí que se sabe por cima do que está.
   let over = null;
   const hover = (node, clientX, clientY) => {
     const target = node && elementOf(node);
@@ -364,6 +363,7 @@
     }
     if (target && isConnected(target)) both(target, "move", {});
   };
+  d.point = (node, clientX, clientY) => hover(node, clientX, clientY);
   // Um clique. Diz se o campo ficou pronto para se escrever nele.
   d.press = (node, clientX, clientY) => {
     const target = elementOf(node);

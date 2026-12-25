@@ -21,7 +21,10 @@ fn told_in(source: &str, width: i32, height: i32) -> Vec<String> {
     let mut lines = Vec::new();
     for node in nodes {
         let element = &world.document.nodes[node];
-        if element.name.is_empty() || element.name.starts_with('#') || matches!(&element.name[..], "br" | "script" | "style") {
+        // De um desenho conta-se a caixa, e não as formas.
+        let mut around = std::iter::successors(element.parent, |outer| world.document.nodes[*outer].parent);
+        let is_inside = around.any(|outer| world.document.nodes[outer].name == "svg");
+        if element.name.is_empty() || element.name.starts_with('#') || is_inside || matches!(&element.name[..], "br" | "script" | "style") {
             continue;
         }
         let mut line = element.name.clone();
@@ -56,6 +59,7 @@ fn boxes_are_where_chromium_puts_them() {
         ("cascata", include_str!("paginas/estilos/cascata.html"), include_str!("paginas/estilos/cascata.txt")),
         ("filas", include_str!("paginas/estilos/filas.html"), include_str!("paginas/estilos/filas.txt")),
         ("grelhas", include_str!("paginas/estilos/grelhas.html"), include_str!("paginas/estilos/grelhas.txt")),
+        ("icones", include_str!("paginas/estilos/icones.html"), include_str!("paginas/estilos/icones.txt")),
         ("soltas", include_str!("paginas/estilos/soltas.html"), include_str!("paginas/estilos/soltas.txt")),
         ("tabelas", include_str!("paginas/estilos/tabelas.html"), include_str!("paginas/estilos/tabelas.txt")),
     ];
@@ -99,4 +103,42 @@ fn what_is_held_stays_in_the_window() {
     assert_eq!(tops(&mut world, 0, &names), [100, 570, 400, 575]);
     // As que estão presas à janela não fazem a página maior.
     assert_eq!(world.layout.height, 3020);
+}
+
+/// Arruma uma página pequena com o rato por cima da etiqueta que tem este nome.
+fn hovered(source: &str, name: &str) -> World {
+    let mut world = World::new(Document::parse(source));
+    (world.width, world.height, world.size) = (800, 600, 16);
+    world.settle();
+    world.hover = named(&world, name);
+    world.arrange();
+    world
+}
+
+fn named(world: &World, name: &str) -> Option<usize> {
+    world.document.nodes.iter().position(|node| node.attribute("id") == Some(name))
+}
+
+#[test]
+fn the_pointer_changes_what_is_under_it() {
+    let source = "<style>li ul { display: none } li:hover > ul { display: block } #botao:hover { color: rgb(1, 2, 3) }
+        form:focus-within { color: rgb(9, 9, 9) } a { cursor: help }</style>
+        <ul><li id=um>Menu<ul><li id=dois>Dentro</li></ul></li></ul><button id=botao>Vai</button><p id=nada>Nada</p><a id=link href=x>x</a>";
+    let is_open = |name: &str| {
+        let world = hovered(source, name);
+        let inside = named(&world, "dois").unwrap();
+        world.layout.places.contains_key(&inside)
+    };
+    assert_eq!(["nada", "botao", "um", "dois"].map(is_open), [false, false, true, true]);
+    let color = |name: &str| {
+        let world = hovered(source, name);
+        world.layout.looks[named(&world, "botao").unwrap()].as_ref().unwrap().show("color").unwrap()
+    };
+    assert_eq!(color("botao"), "rgb(1, 2, 3)");
+    assert_ne!(color("nada"), "rgb(1, 2, 3)");
+    // Só vale a pena arrumar tudo outra vez se houver uma regra que olhe para ali.
+    let world = hovered(source, "nada");
+    let minds = |name: &str| world.styles.minds(&world.document, &[named(&world, name).unwrap()]);
+    assert_eq!(["um", "dois", "botao"].map(minds), [true; 3]);
+    assert!(!minds("nada"));
 }

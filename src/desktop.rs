@@ -76,6 +76,9 @@ pub enum Event {
     Picked(usize),
     Drag(i32, i32),
     Release(i32, i32),
+    /// O rato anda por cima, sem botões, ou acabou de sair: -1 e -1. Só para quem o pedir com
+    /// `Window::follow_pointer`.
+    Point(i32, i32),
     /// Para cima é positivo.
     Wheel(i32),
     /// A folha tem um tamanho novo e está por pintar.
@@ -102,6 +105,8 @@ struct WindowState {
     bare: bool,
     /// A mesa onde está.
     table: usize,
+    /// Como se vê o rato por cima dela, em `SHAPES`. Nada se não quer saber por onde ele anda.
+    pointer: Option<usize>,
 }
 
 /// O que o rato ou o teclado pedem e que não é para uma janela.
@@ -164,6 +169,7 @@ impl WindowState {
         match (self.events.back_mut(), event) {
             // Só interessa a última posição de um arrasto.
             (Some(Event::Drag(x, y)), Event::Drag(new_x, new_y)) => (*x, *y) = (new_x, new_y),
+            (Some(Event::Point(x, y)), Event::Point(new_x, new_y)) => (*x, *y) = (new_x, new_y),
             (Some(Event::Resized), Event::Resized) => {}
             _ if full => {}
             _ => self.events.push_back(event),
@@ -202,6 +208,8 @@ struct Desktop {
     next_id: WindowId,
     dirty: Rect,
     pointer: (i32, i32),
+    /// A janela que sabe que o rato lhe está em cima.
+    pointed: Option<WindowId>,
     /// O rato está em cima da doca.
     hover: bool,
     grab: Grab,
@@ -482,6 +490,7 @@ pub fn init() -> bool {
         next_id: 1,
         dirty: bounds,
         pointer: (bounds.w / 2, bounds.h / 2),
+        pointed: None,
         hover: false,
         grab: Grab::Nothing,
         landing: None,
@@ -783,7 +792,11 @@ impl Desktop {
             Input::Left(true) if self.menu.is_some() => return self.choose(),
             Input::Left(true) => return self.press(),
             Input::Right => self.press_right(),
-            Input::Left(false) => return self.release(),
+            Input::Left(false) => {
+                let order = self.release();
+                self.follow();
+                return order;
+            }
             Input::Wheel(steps) if self.volume_area().contains(self.pointer.0, self.pointer.1) => {
                 let (volume, _) = sound::volume();
                 self.set_volume(volume.saturating_add_signed(steps * 5), false);
@@ -993,6 +1006,32 @@ impl Desktop {
         self.open_menu((x, y), free, items);
     }
 
+    /// A janela com o rato por cima do que ela mostra, se não houver nada à frente.
+    fn window_under(&self) -> Option<usize> {
+        let (x, y) = self.pointer;
+        if self.menu.is_some() || !matches!(self.grab, Grab::Nothing) || self.dock().contains(x, y) {
+            return None;
+        }
+        let index = self.windows.iter().rposition(|window| window.table == self.table && (window.frame().contains(x, y) || window.grip().contains(x, y)))?;
+        let window = &self.windows[index];
+        (window.area.contains(x, y) && !window.grip().contains(x, y)).then_some(index)
+    }
+
+    /// Diz às janelas que querem saber por onde anda o rato.
+    fn follow(&mut self) {
+        let under = self.window_under().filter(|index| self.windows[*index].pointer.is_some());
+        let id = under.map(|index| self.windows[index].id);
+        let left = core::mem::replace(&mut self.pointed, id).filter(|left| Some(*left) != id);
+        if let Some(index) = left.and_then(|left| self.position(left)) {
+            self.windows[index].send(Event::Point(-1, -1));
+        }
+        if let Some(index) = under {
+            let (x, y) = self.pointer;
+            let window = &mut self.windows[index];
+            window.send(Event::Point(x - window.area.x, y - window.area.y));
+        }
+    }
+
     fn move_pointer(&mut self, (x, y): (i32, i32)) {
         let place = (x.clamp(0, self.bounds.w - 1), y.clamp(0, self.bounds.h - 1));
         if place == self.pointer {
@@ -1011,6 +1050,7 @@ impl Desktop {
             self.damage_menu();
         }
         let (x, y) = place;
+        self.follow();
         match self.grab {
             Grab::Nothing => {}
             Grab::Move { window, dx, dy, from } => {
@@ -1246,7 +1286,8 @@ impl Desktop {
             menu.draw(front, glyphs);
         }
         if !self.posing {
-            draw_pointer(front, self.pointer);
+            let shape = self.window_under().and_then(|index| self.windows[index].pointer).unwrap_or(0);
+            draw_pointer(front, self.pointer, shape);
         }
     }
 
@@ -1401,18 +1442,38 @@ fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, ac
     }
 }
 
-const POINTER: [&str; 19] = [
+/// As formas do rato, e o ponto de cada uma que aponta: a seta, a mão e o traço de escrever.
+const SHAPES: [(&[&str], (i32, i32)); 3] = [(&ARROW, (0, 0)), (&HAND, (5, 0)), (&BEAM, (4, 9))];
+
+const ARROW: [&str; 19] = [
     "#           ", "##          ", "#.#         ", "#..#        ", "#...#       ", "#....#      ", "#.....#     ",
     "#......#    ", "#.......#   ", "#........#  ", "#.........# ", "#......#####", "#...#..#    ", "#..# #..#   ",
     "#.#  #..#   ", "##    #..#  ", "#     #..#  ", "       ##   ", "            ",
 ];
 
+const HAND: [&str; 19] = [
+    "     ##         ", "    #..#        ", "    #..#        ", "    #..#        ", "    #..#        ",
+    "    #..###      ", "    #..#..###   ", "    #..#..#..## ", " ## #..#..#..#.#", "#..##........#.#",
+    "#...#..........#", " #..#..........#", "  #............#", "  #...........# ", "   #..........# ",
+    "   #.........#  ", "    #........#  ", "    #........#  ", "    ##########  ",
+];
+
+const BEAM: [&str; 18] = [
+    " ### ### ", "#...#...#", " ###.### ", "   #.#   ", "   #.#   ",
+    "   #.#   ", "   #.#   ", "   #.#   ", "   #.#   ", "   #.#   ",
+    "   #.#   ", "   #.#   ", "   #.#   ", "   #.#   ", "   #.#   ",
+    " ###.### ", "#...#...#", " ### ### ",
+];
+
+/// Chega para qualquer das formas.
 fn pointer_area((x, y): (i32, i32)) -> Rect {
-    Rect::new(x, y, 12, 19)
+    Rect::new(x - 5, y - 9, 17, 28)
 }
 
-fn draw_pointer(front: &mut Canvas, (x, y): (i32, i32)) {
-    for (row, line) in POINTER.iter().enumerate() {
+fn draw_pointer(front: &mut Canvas, (x, y): (i32, i32), shape: usize) {
+    let (lines, (left, top)) = SHAPES[shape];
+    let (x, y) = (x - left, y - top);
+    for (row, line) in lines.iter().enumerate() {
         for (column, dot) in line.bytes().enumerate() {
             match dot {
                 b'#' => front.blend_pixel(x + column as i32, y + row as i32, 0x10121c, 255),
@@ -1476,6 +1537,7 @@ impl Window {
                 small: None,
                 bare,
                 table: desktop.table,
+                pointer: None,
             });
             if let (true, Some((early, _)), Some(window)) = (bare, desktop.early.take(), desktop.windows.last_mut()) {
                 early.into_iter().for_each(|event| window.send(event));
@@ -1515,6 +1577,20 @@ impl Window {
                 let place = (window.area.x + x, window.area.y + y);
                 let items = items.iter().map(|(name, event)| (name.clone(), Action::Send(self.id, *event))).collect();
                 desktop.open_menu(place, desktop.free_area(), items);
+            }
+        });
+        signal();
+    }
+
+    /// Pede para saber por onde anda o rato quando está por cima, e diz com que forma se vê.
+    pub fn follow_pointer(&self, shape: usize) {
+        self.with(|desktop, index| {
+            let old = desktop.windows[index].pointer.replace(shape.min(SHAPES.len() - 1));
+            if old != Some(shape) {
+                desktop.damage(pointer_area(desktop.pointer));
+            }
+            if old.is_none() {
+                desktop.follow();
             }
         });
         signal();

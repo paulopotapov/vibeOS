@@ -407,7 +407,16 @@ impl<'a> Layouter<'a> {
         if !shape.is_loose {
             whole.items.push(self.item(Area { x: 0, y: 0, w: width, h }, None, shape.node, Kind::Anchor));
         }
-        if let (Some(panel), true) = (self.panel(look, &edges, width), !matches!(shape.content, Content::Field(_))) {
+        if shape.is_button {
+            // O que tem dentro fica a meio da altura.
+            let is_box = matches!(look.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+            if !is_box && h > content {
+                inside.shift(0, (h - content) / 2);
+            }
+            let mut dress = self.dress(look, &edges, width, false);
+            dress.is_full = true;
+            whole.items.push(self.item(Area { x: 0, y: 0, w: width, h }, Some(shape.node), shape.node, Kind::Field(Box::new(dress))));
+        } else if let (Some(panel), true) = (self.panel(look, &edges, width), !matches!(shape.content, Content::Field(_))) {
             whole.items.push(self.item(Area { x: 0, y: 0, w: width, h }, shape.link, shape.node, panel));
         }
         whole.own = whole.items.len();
@@ -563,7 +572,7 @@ impl<'a> Layouter<'a> {
                 Some(asked) => asked,
                 // Não há como deslizar para o lado: uma tabela larga aperta-se.
                 None if matches!(look.display, Display::Table | Display::InlineTable) => fit().min(free.max(across)),
-                None if room.shrinks => fit(),
+                None if room.shrinks || shape.is_button => fit(),
                 None => free,
             },
         };
@@ -634,6 +643,24 @@ impl<'a> Layouter<'a> {
         }
     }
 
+    fn dress(&self, look: &Look, edges: &Edges, width: i32, is_plain: bool) -> Dress {
+        Dress {
+            size: letter_size(look),
+            bold: look.letters.weight >= 600,
+            color: self.ink(look.letters.color),
+            padding: [0, 1, 2, 3].map(|side| edges.side(side)),
+            align: look.letters.align,
+            case: look.letters.case,
+            panel: match self.panel(look, edges, width) {
+                _ if is_plain => None,
+                Some(Kind::Panel(panel)) => Some(*panel),
+                Some(Kind::Fill(color)) => Some(Panel::plain(0xff00_0000 | color)),
+                _ => Some(Panel::plain(0)),
+            },
+            is_full: false,
+        }
+    }
+
     fn fill_replaced(&self, shape: &Shape, w: i32, h: i32, edges: &Edges, inside: &mut Fragment<'_>) {
         let look = &shape.look;
         let size = letter_size(look);
@@ -650,20 +677,7 @@ impl<'a> Layouter<'a> {
                     return;
                 }
                 let is_plain = !look.is_dressed && matches!(field, Field::Submit | Field::Button);
-                let dress = Dress {
-                    size,
-                    bold: look.letters.weight >= 600,
-                    color: self.ink(look.letters.color),
-                    padding: [0, 1, 2, 3].map(|side| edges.side(side)),
-                    align: look.letters.align,
-                    case: look.letters.case,
-                    panel: match self.panel(look, edges, w + edges.across()) {
-                        _ if is_plain => None,
-                        Some(Kind::Panel(panel)) => Some(*panel),
-                        Some(Kind::Fill(color)) => Some(Panel::plain(0xff00_0000 | color)),
-                        _ => Some(Panel::plain(0)),
-                    },
-                };
+                let dress = self.dress(look, edges, w + edges.across(), is_plain);
                 // Um campo ocupa a caixa toda, com as bordas.
                 let area = Area { x: -edges.side(3), y: -edges.side(0), w: w + edges.across(), h: h + edges.down() };
                 inside.items.push(self.item(area, Some(shape.node), shape.node, Kind::Field(Box::new(dress))));

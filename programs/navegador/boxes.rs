@@ -25,6 +25,8 @@ pub struct Shape {
     pub content: Content,
     /// Não é a de nenhuma etiqueta: só junta texto solto.
     pub is_loose: bool,
+    /// É um botão com mais do que texto lá dentro.
+    pub is_button: bool,
     /// O que fica ao lado, se for um item de uma lista.
     pub mark: Option<Marker>,
     /// O mínimo e o máximo que precisa de largura, quando já se fez essa conta.
@@ -82,7 +84,7 @@ pub fn build(document: &Document, looks: &Looks, sizes: &Sizes) -> Option<Shape>
 
 fn shape(node: usize, link: Option<usize>, look: Rc<Look>, parts: Vec<Part>) -> Shape {
     let content = gather(node, link, &look, parts);
-    Shape { node, link, look, content, is_loose: false, mark: None, sizes: Cell::new(None) }
+    Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }
 }
 
 fn is_blank(bit: &Bit) -> bool {
@@ -114,7 +116,7 @@ fn gather(node: usize, link: Option<usize>, look: &Rc<Look>, parts: Vec<Part>) -
         }
         let mut own = Look::new(&look.letters);
         own.display = Display::Block;
-        blocks.push(Shape { node, link, look: Rc::new(own), content: Content::Line(bits), is_loose: true, mark: None, sizes: Cell::new(None) });
+        blocks.push(Shape { node, link, look: Rc::new(own), content: Content::Line(bits), is_loose: true, is_button: false, mark: None, sizes: Cell::new(None) });
     };
     for part in parts {
         match part {
@@ -189,15 +191,24 @@ impl Builder<'_> {
             "wbr" => return parts.push(Part::Bit(Bit::Chance)),
             _ => {}
         }
+        if element.name == "button" && self.is_rich(node, &look) {
+            let inside = self.children(node, &look, Some(node));
+            let mut own = shape(node, Some(node), look, inside);
+            own.is_button = true;
+            return parts.push(place(own));
+        }
         if let Some(field) = page::field(document, node) {
             let is_empty = matches!(field, Field::Submit | Field::Button) && page::drawn_label(document, node).is_empty() && !is_drawn_by_page(&look);
             if field != Field::Hidden && !is_empty {
-                parts.push(place(Shape { node, link, look, content: Content::Field(field), is_loose: false, mark: None, sizes: Cell::new(None) }));
+                parts.push(place(Shape { node, link, look, content: Content::Field(field), is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
             }
             return;
         }
         if element.name == "img" {
             return self.picture(node, look, link, parts);
+        }
+        if element.name == "svg" {
+            return self.drawing(node, look, link, parts);
         }
         let mut inside = self.children(node, &look, link);
         let is_empty = |parts: &[Part]| parts.iter().all(|part| matches!(part, Part::Bit(bit) if is_blank(bit)));
@@ -224,6 +235,33 @@ impl Builder<'_> {
         parts.push(place(own));
     }
 
+    /// Um botão que tem lá dentro um desenho, ou texto que a página arrumou à maneira dela.
+    fn is_rich(&self, node: usize, look: &Look) -> bool {
+        let is_seen = |inner: &usize| self.looks.own.get(*inner).and_then(Option::as_ref).is_some_and(|look| look.display != Display::None);
+        let inside = self.document.inside(node);
+        let is_drawing = |inner: &usize| matches!(&self.document.nodes[*inner].name[..], "svg" | "img") && is_seen(inner);
+        let has_extra = [&self.looks.before, &self.looks.after].iter().any(|all| inside.iter().any(|inner| all.contains_key(inner)));
+        inside.iter().any(is_drawing) || look.is_dressed && (has_extra || inside.iter().skip(1).any(is_seen))
+    }
+
+    fn drawing(&mut self, node: usize, look: Rc<Look>, link: Option<usize>, parts: &mut Vec<Part>) {
+        use super::css::values::Length;
+        let (w, h, shape) = super::svg::natural(self.document, node);
+        let mut look = look;
+        let real = match shape {
+            // Só se sabe a forma: a largura é a que houver.
+            Some(shape) => {
+                if w.is_none() && matches!((&look.width[0], &look.height[0]), (Length::Auto, Length::Auto)) {
+                    Rc::make_mut(&mut look).width[0] = Length::Sum(0.0, 1.0);
+                }
+                let tall = 1000.0 / shape.max(1.0);
+                ((tall * shape + 0.5) as i32, (tall + 0.5) as i32)
+            }
+            None => (w.map_or(300, |w| (w + 0.5) as i32), h.map_or(150, |h| (h + 0.5) as i32)),
+        };
+        parts.push(place(Shape { node, link, look, content: Content::Picture(Some(real)), is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
+    }
+
     fn picture(&mut self, node: usize, look: Rc<Look>, link: Option<usize>, parts: &mut Vec<Part>) {
         let element = &self.document.nodes[node];
         let real = self.sizes.get(&node).copied();
@@ -242,7 +280,7 @@ impl Builder<'_> {
         // Os atributos dizem a forma dela antes de ela chegar.
         let asked = |name: &str| element.attribute(name).and_then(|size| size.trim().trim_end_matches("px").parse::<i32>().ok()).filter(|size| (1..10_000).contains(size));
         let shown = real.or_else(|| Some((asked("width")?, asked("height")?)));
-        parts.push(place(Shape { node, link, look, content: Content::Picture(shown), is_loose: false, mark: None, sizes: Cell::new(None) }));
+        parts.push(place(Shape { node, link, look, content: Content::Picture(shown), is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
     }
 }
 

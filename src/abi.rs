@@ -115,6 +115,13 @@ pub const ORDER: u64 = 37;
 /// answer(correu bem, texto, tamanho): o que aconteceu com a última ordem.
 pub const ANSWER: u64 = 38;
 
+/// pointer(forma): como se vê o rato por cima desta janela, uma de `POINTER_`. Quem pedir isto
+/// uma vez passa a receber `EVENT_POINT`.
+pub const POINTER: u64 = 39;
+pub const POINTER_ARROW: u64 = 0;
+pub const POINTER_HAND: u64 = 1;
+pub const POINTER_BEAM: u64 = 2;
+
 /// given(destino, espaço): mais um bocado do que o comando anterior mostrou, se este
 /// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
 pub const GIVEN: u64 = 31;
@@ -211,6 +218,7 @@ pub const EVENT_LIFT: u64 = 8; // a: a tecla que se largou
 pub const EVENT_MENU: u64 = 9; // o botão direito; a: x; b: y
 pub const EVENT_CHOSEN: u64 = 10; // o que se escolheu num menu; a: o número da linha, a contar do zero
 pub const EVENT_ORDER: u64 = 11; // há uma ordem à espera em `ORDER`
+pub const EVENT_POINT: u64 = 12; // o rato anda por cima; a: x; b: y, ou -1 os dois se já saiu
 
 pub const fn event(kind: u64, a: i32, b: i32) -> u64 {
     const MASK: u64 = (1 << 28) - 1;

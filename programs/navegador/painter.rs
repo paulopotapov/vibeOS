@@ -244,7 +244,7 @@ impl Painter<'_> {
     fn backdrop(&self, panel: &Panel, (x, y): (i32, i32), (w, h): (i32, i32), clip: Area) {
         let Some((backdrop, picture)) = panel.backdrop.as_ref().and_then(|one| Some((one, self.page.backdrops.get(&self.page.backdrop_address(one)?)?.as_ref()?))) else { return };
         let way = &backdrop.way;
-        let (real_w, real_h) = (picture.width as i32, picture.height as i32);
+        let (real_w, real_h) = picture.size();
         let fitted = |scale: f32| ((real_w as f32 * scale) as i32, (real_h as f32 * scale) as i32);
         let (by_w, by_h) = (w as f32 / real_w as f32, h as f32 / real_h as f32);
         let (wide, tall) = match way.fit {
@@ -356,6 +356,9 @@ impl Painter<'_> {
                     window.rounded(x, y, w, h, paper);
                     ink = own;
                 }
+            }
+            if dress.is_full {
+                return;
             }
             let label = boxes::cased(&page::drawn_label(document, index), dress.case).into_owned();
             let room = own.w - page::width(&label, size);

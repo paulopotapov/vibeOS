@@ -49,6 +49,10 @@ mod scripts;
 mod selector;
 #[path = "navegador/sheets.rs"]
 mod sheets;
+#[path = "navegador/saved.rs"]
+mod saved;
+#[path = "navegador/svg.rs"]
+mod svg;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -58,6 +62,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use css::look::Cursor;
 use css::{Sheet, Styles};
 use html::Document;
 use http::{Response, Session, Stream, Url};
@@ -69,7 +74,7 @@ use painter::Painter;
 use picture::Picture;
 use reader::Numbers;
 use scripts::{Script, Trip};
-use sheets::Ready;
+use sheets::{Image, Ready};
 use system::{abi, Connection, Window};
 
 const TITLE: &str = "Navegador";
@@ -125,6 +130,9 @@ enum Place {
     /// Um ficheiro do disco. Só se chega lá pela barra ou a partir de outro ficheiro.
     File(String),
     Web(Url),
+    /// O que vem escrito no próprio endereço. Serve para imagens e folhas de estilo, e não para
+    /// abrir páginas.
+    Data(String),
 }
 
 impl Place {
@@ -133,12 +141,14 @@ impl Place {
             Place::Home => String::new(),
             Place::File(path) => path.clone(),
             Place::Web(url) => url.show(),
+            Place::Data(link) => link.clone(),
         }
     }
 
     /// Onde vai dar uma ligação que está nesta página.
     fn join(&self, link: &str) -> Option<Self> {
         match self {
+            _ if link.starts_with("data:") => Some(Place::Data(link.to_string())),
             Place::Web(url) => url.join(link).map(Place::Web),
             _ if link.contains("://") => Url::parse(link).map(Place::Web),
             Place::File(path) => {
@@ -146,7 +156,7 @@ impl Place {
                 let url = Url { secure: false, host: "disco".into(), port: 80, path: path.clone() };
                 url.join(link).filter(|url| url.host == "disco").map(|url| Place::File(url.path))
             }
-            Place::Home => None,
+            Place::Home | Place::Data(_) => None,
         }
     }
 }
@@ -175,9 +185,11 @@ struct Page {
     sizes: Sizes,
     /// Já no tamanho em que se mostram; a chave é o nó.
     pictures: BTreeMap<usize, Rc<Shown>>,
+    /// De como estava cada desenho da página quando se pintou, e em que tamanho.
+    drawn: BTreeMap<usize, (u64, i32, i32)>,
     dots: usize,
     /// As imagens dos fundos, pelo endereço. Nada se não prestarem.
-    backdrops: BTreeMap<String, Option<Picture>>,
+    backdrops: BTreeMap<String, Option<Rc<Image>>>,
     waiting_backdrops: VecDeque<String>,
     ready: Ready,
     /// O número de cada coisa que se pode usar.
@@ -205,6 +217,7 @@ impl Page {
             wanted: BTreeMap::new(),
             sizes: Sizes::new(),
             pictures: BTreeMap::new(),
+            drawn: BTreeMap::new(),
             dots: 0,
             backdrops: BTreeMap::new(),
             waiting_backdrops: VecDeque::new(),
@@ -302,6 +315,8 @@ struct Browser {
     size: i32,
     /// O que aparece em baixo, até se fazer outra coisa.
     status: String,
+    /// Para onde vai a ligação debaixo do rato.
+    hint: Option<String>,
     /// A que altura da barra se agarrou, enquanto se puxa por ela.
     dragging: Option<i32>,
     selection: Option<Selection>,
@@ -312,11 +327,21 @@ struct Browser {
     /// O menu aberto, e a ligação que estava debaixo do rato.
     menu: Vec<&'static str>,
     pointed: Option<usize>,
+    /// Onde anda o rato, a forma que tem e a etiqueta que está por baixo dele.
+    pointer: Option<(i32, i32)>,
+    shape: u64,
+    hover: Option<usize>,
+    /// Falso se o rato ou a página mudaram de sítio desde a última vez que se viu.
+    is_felt: bool,
+    /// Onde estavam o cursor e o rato quando se arrumou a página.
+    felt: (Option<usize>, Option<usize>),
     closed: bool,
     /// O que se vê já não é o que está na janela.
     is_old: bool,
     /// O que cada site guarda, para sempre e só enquanto a janela está aberta.
     stored: BTreeMap<String, [BTreeMap<String, String>; 2]>,
+    /// Os sites com coisas que ainda não estão no disco, e quando se guardam.
+    unsaved: Vec<(String, u64)>,
     /// Para onde um programa da página quer ir.
     trip: Option<Trip>,
     /// Os números das coisas veem-se por cima da página.
@@ -521,15 +546,22 @@ impl Browser {
             line: Line::with_text(""),
             size: 16,
             status: String::new(),
+            hint: None,
             dragging: None,
             selection: None,
             selecting: false,
             last_press: (0, (0, 0)),
             menu: Vec::new(),
             pointed: None,
+            pointer: None,
+            shape: abi::POINTER_ARROW,
+            hover: None,
+            is_felt: true,
+            felt: (None, None),
             closed: false,
             is_old: true,
             stored: BTreeMap::new(),
+            unsaved: Vec::new(),
             trip: None,
             shows_numbers: false,
             glow: None,
@@ -547,7 +579,7 @@ impl Browser {
         document.complete(0);
         let mut page = Page::new(place, document);
         self.load_sheets(&mut page);
-        page.arrange(self.view(), None);
+        page.arrange(self.view(), (None, None));
         page
     }
 
@@ -579,6 +611,7 @@ impl Browser {
         let data = match &place {
             Place::File(path) => system::read_file(path).map_err(http::Error::Network),
             Place::Web(url) => self.ask(url.clone(), None, Errand::Shy).map(|(_, response)| response.body),
+            Place::Data(link) => page::unpack(link).ok_or(http::Error::Network(GAVE_UP - 1)),
             Place::Home => return,
         };
         if matches!(data, Err(http::Error::Network(GAVE_UP))) {
@@ -589,8 +622,8 @@ impl Browser {
 
     fn place_picture(&mut self, data: Option<&[u8]>, nodes: &[usize]) {
         let room = MAX_PAGE_DOTS.saturating_sub(self.page.dots);
-        let picture = data.and_then(|data| picture::decode(data, MAX_DOTS));
-        let size = picture.as_ref().map_or((0, 0), |picture| (picture.width as i32, picture.height as i32));
+        let picture = data.and_then(|data| Image::read(data, MAX_DOTS));
+        let size = picture.as_ref().map_or((0, 0), Image::size);
         let known = |page: &Page, node: &usize| page.layout.items.iter().any(|item| item.kind == Kind::Picture(*node));
         // Se a página já guardou lugar para ela, não é preciso arrumar tudo outra vez.
         let ready = size.0 > 0 && nodes.iter().all(|node| known(&self.page, node));
@@ -606,7 +639,7 @@ impl Browser {
     }
 
     /// Guarda a imagem no tamanho em que cada nó a mostra.
-    fn keep(&mut self, picture: &Picture, nodes: &[usize], room: usize) {
+    fn keep(&mut self, picture: &Image, nodes: &[usize], room: usize) {
         let mut done: Vec<((i32, i32), Rc<Shown>)> = Vec::new();
         let zoom = self.size as f32 / 16.0;
         for item in &self.page.layout.items {
@@ -624,7 +657,7 @@ impl Browser {
                     self.page.dots += count;
                     let look = self.page.layout.looks.get(node).and_then(Option::as_ref);
                     let (fit, radius) = look.map_or_else(Default::default, |look| (look.fit, look.corners(item.w).0));
-                    let shown = Rc::new(Shown::fitted(picture, (item.w, item.h), fit, radius, zoom));
+                    let shown = Rc::new(picture.fitted((item.w, item.h), fit, radius, zoom));
                     done.push(((item.w, item.h), shown.clone()));
                     shown
                 }
@@ -668,7 +701,82 @@ impl Browser {
         self.scroll_by(0);
     }
 
+    /// Onde estão o cursor e o rato.
+    fn touched(&self) -> (Option<usize>, Option<usize>) {
+        (if let Focus::Field(node) = self.focus { Some(node) } else { None }, self.hover)
+    }
+
+    /// A página é outra: o que estava debaixo do rato já não existe.
+    fn lift_pointer(&mut self) {
+        (self.hover, self.felt, self.is_felt) = (None, (None, None), false);
+    }
+
+    /// Vê por cima de que é que está o rato, e se isso ou o cursor mudam o aspeto da página.
+    fn feel(&mut self) {
+        let (width, bar) = (self.window.width, BAR);
+        let spot = self.pointer.filter(|(x, y)| *y >= bar && *x < width - SCROLL).map(|(x, y)| (x, y - bar + self.page.scroll));
+        let layout = &self.page.layout;
+        self.hover = spot.and_then(|(x, y)| page::at(&self.page.document, layout, x, y));
+        let is_text = || spot.and_then(|(x, y)| page::top(layout, x, y)).is_some_and(|item| matches!(item.kind, Kind::Text { .. }));
+        let look = self.hover.and_then(|node| layout.looks.get(node)?.as_ref());
+        let shape = match look.map_or(Cursor::Auto, |look| look.letters.cursor) {
+            Cursor::Hand => abi::POINTER_HAND,
+            Cursor::Beam => abi::POINTER_BEAM,
+            Cursor::Auto if is_text() || self.pointer.is_some_and(|(x, y)| y < bar && x >= FIELD_X) => abi::POINTER_BEAM,
+            _ => abi::POINTER_ARROW,
+        };
+        if core::mem::replace(&mut self.shape, shape) != shape {
+            self.window.point(shape);
+        }
+        let hint = self.hover.and_then(|node| self.link_around(node));
+        if hint != self.hint {
+            (self.hint, self.is_old) = (hint, true);
+        }
+        self.restyle();
+        if self.page.script.is_some() {
+            self.tell_pointer();
+        }
+        // O que mudou agora só se volta a ver quando houver outra razão: senão nunca mais acabava.
+        self.is_felt = true;
+    }
+
+    /// Para onde vai a ligação onde este nó está.
+    fn link_around(&self, node: usize) -> Option<String> {
+        let document = &self.page.document;
+        let mut around = core::iter::successors(Some(node), |node| document.nodes[*node].parent);
+        let link = around.find_map(|node| document.nodes[node].attribute("href").filter(|_| document.nodes[node].name == "a"))?;
+        self.page.join(link).map(|place| place.show())
+    }
+
+    /// Arruma a página outra vez, se alguma regra quiser saber por onde anda o rato ou o cursor.
+    fn restyle(&mut self) {
+        let (old, new) = (self.felt, self.touched());
+        if old == new {
+            return;
+        }
+        let document = &self.page.document;
+        let around = |node: Option<usize>| core::iter::successors(node, |node| document.nodes[*node].parent).collect::<Vec<_>>();
+        let mut changed = Vec::new();
+        for (old, new) in [(old.0, new.0), (old.1, new.1)] {
+            let (old, new) = (around(old), around(new));
+            changed.extend(old.iter().filter(|node| !new.contains(node)));
+            changed.extend(new.iter().filter(|node| !old.contains(node)));
+        }
+        self.felt = new;
+        if !self.page.styles.minds(document, &changed) {
+            return;
+        }
+        let count = self.page.layout.items.len();
+        self.lay();
+        if self.page.layout.items.len() != count {
+            self.selection = None;
+        }
+        self.scroll_by(0);
+        self.is_old = true;
+    }
+
     fn scroll_by(&mut self, amount: i32) {
+        self.is_felt = false;
         let last = (self.page.layout.height - (self.window.height - BAR)).max(0);
         self.page.scroll = self.page.scroll.saturating_add(amount).clamp(0, last);
         self.page.layout.hold(self.page.scroll);
@@ -773,6 +881,8 @@ impl Browser {
         }
         if !self.status.is_empty() {
             draw_status(window, &self.status);
+        } else if let Some(hint) = &self.hint {
+            draw_status(window, hint);
         }
         window.show();
     }
@@ -795,6 +905,7 @@ impl Browser {
     fn go(&mut self, trip: Trip) {
         let Some((page, picture)) = self.fetch(trip.place, trip.form) else { return };
         let old = core::mem::replace(&mut self.page, page);
+        self.lift_pointer();
         // Pedir a mesma página outra vez não conta como andar para a frente.
         if old.place == self.page.place {
             self.page.scroll = old.scroll;
@@ -851,6 +962,10 @@ impl Browser {
         let (mut picture, mut problem) = (None, None);
         let page = match place {
             Place::Home => self.build(Place::Home, HOME),
+            Place::Data(_) => {
+                self.status = String::from("O navegador não abre páginas escritas no endereço.");
+                return None;
+            }
             Place::File(path) => {
                 let source = match system::read_file(&path) {
                     Ok(data) if is_picture(&data) => {
@@ -943,6 +1058,7 @@ impl Browser {
         let Some(page) = from.pop() else { return };
         let has_programs = page.has_programs;
         to.push(core::mem::replace(&mut self.page, page).retired());
+        self.lift_pointer();
         self.focus = Focus::Page;
         self.search = Search::default();
         self.selection = None;
@@ -958,6 +1074,7 @@ impl Browser {
             let (address, scroll) = (self.page.trail[self.page.step].clone(), self.page.scroll);
             let Some((page, picture)) = self.fetch(self.page.place.clone(), None) else { return };
             self.page = Page { trail: Vec::from([address]), scroll, ..page };
+            self.lift_pointer();
             self.settle(picture, "");
         }
     }
@@ -1083,6 +1200,10 @@ impl Browser {
     }
 
     fn click(&mut self, x: i32, y: i32) -> Next {
+        // Carrega-se no que se via com o rato ali.
+        if self.pointer.replace((x, y)) != Some((x, y)) || !self.is_felt {
+            self.feel();
+        }
         self.status.clear();
         if y < BAR {
             match (0..BUTTONS.len()).find(|index| (button_x(*index)..button_x(*index) + 32).contains(&x)) {
@@ -1380,11 +1501,18 @@ impl Browser {
                 self.add_sheets();
             }
             self.report();
+            self.save(false);
+            if self.touched().0 != self.felt.0 {
+                self.restyle();
+            }
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
             let is_loading = !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading { 0 } else { self.spare_time().min(self.nap()) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()) })) else {
+                if !self.is_felt {
+                    self.feel();
+                }
                 let is_time = system::time() >= drawn + FRAME;
                 if !(self.is_old && is_time) && self.work() {
                     continue;
@@ -1408,6 +1536,10 @@ impl Browser {
                 abi::EVENT_PRESS => self.click(a, b),
                 abi::EVENT_DRAG if self.selecting => self.select_to(a, b),
                 abi::EVENT_DRAG => self.drag(b),
+                abi::EVENT_POINT => {
+                    (self.pointer, self.is_felt) = (Some((a, b)).filter(|(x, y)| (*x, *y) != (-1, -1)), false);
+                    Next::Nothing
+                }
                 abi::EVENT_MENU => {
                     self.status.clear();
                     self.open_menu(a, b);
@@ -1453,7 +1585,7 @@ fn pictures_of(page: &Page) -> VecDeque<(Place, Vec<usize>)> {
     for (index, node) in all.filter(|(_, node)| node.name == "img") {
         // Muitos sites só põem a imagem verdadeira quando se chega perto dela.
         let real = node.attribute("src").filter(|link| !link.starts_with("data:"));
-        let Some(link) = real.or(node.attribute("data-src")).or(node.attribute("data-original")) else { continue };
+        let Some(link) = real.or(node.attribute("data-src")).or(node.attribute("data-original")).or(node.attribute("src")) else { continue };
         if !sheets::is_readable(link) {
             continue;
         }
@@ -1473,7 +1605,7 @@ fn title_of(page: &Page) -> String {
 
 /// O HTML a mostrar para o que veio do servidor ou do disco.
 fn is_picture(data: &[u8]) -> bool {
-    [&b"\x89PNG\r\n"[..], b"\xff\xd8\xff", b"GIF8"].iter().any(|start| data.starts_with(start))
+    [&b"\x89PNG\r\n"[..], b"\xff\xd8\xff", b"GIF8", b"<svg"].iter().any(|start| data.starts_with(start)) || data.starts_with(b"<?xml") && svg::Drawing::read(data).is_some()
 }
 
 /// Uma página só com esta imagem.
@@ -1542,10 +1674,12 @@ fn main() {
     };
     // A arrumação das páginas anda por dentro das caixas até onde a pilha deixar.
     layout::FLOOR.store(system::stack_limit() + (32 << 10), core::sync::atomic::Ordering::Relaxed);
+    window.point(abi::POINTER_ARROW);
     let mut browser = Browser::new(window);
     let argument = system::arguments();
     if let Some(place) = understand(&argument).filter(|place| *place != Place::Home) {
         browser.open(place, None, "");
     }
     browser.run();
+    browser.save(true);
 }
