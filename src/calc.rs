@@ -3,6 +3,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::maths;
@@ -64,6 +65,8 @@ pub const HELP: &str = "\
 Contas: + - * / % ^ ( )   ex.: (2+3)*4^2
 Numeros: 10  2.5  1e3  0xff  0b1010
 Funcoes: sqrt abs round floor sin cos tan atan ln log exp
+De varios numeros: soma media min max conta, ex.: max(3; 5; 4)
+Escolher: se(x > 2; 10; 20)
 Constantes: pi e; ans e o resultado anterior
 Guardar: x = 3*2, e depois x+1
 ";
@@ -71,22 +74,46 @@ Guardar: x = 3*2, e depois x+1
 const TOO_DEEP: &str = "conta com demasiados parenteses";
 const MAX_DEPTH: usize = 64;
 
+/// De onde vem o valor de um nome que não é da calculadora.
+pub trait Names {
+    /// `None` se não houver nada com este nome.
+    fn get(&self, name: &str) -> Option<Answer>;
+
+    /// Os números que há de um nome a outro, como em `A1:B3`.
+    fn range(&self, _from: &str, _to: &str) -> Result<Vec<Number>, String> {
+        Err("um intervalo so faz sentido numa folha".to_string())
+    }
+}
+
+impl Names for BTreeMap<String, Number> {
+    fn get(&self, name: &str) -> Option<Answer> {
+        BTreeMap::get(self, name).copied().map(Ok)
+    }
+}
+
+/// Faz uma conta inteira.
+pub fn evaluate(text: &str, names: &dyn Names) -> Answer {
+    let mut parser = Parser { text, names, depth: 0 };
+    let result = parser.sum()?;
+    parser.skip_spaces();
+    if let Some(extra) = parser.text.chars().next() {
+        return Err(alloc::format!("nao percebi a partir de '{extra}'"));
+    }
+    if !result.real().is_finite() {
+        return Err("o resultado nao cabe num numero".to_string());
+    }
+    Ok(result)
+}
+
 impl Calculator {
     /// Faz a conta. Aceita também `nome = conta`.
     pub fn evaluate(&mut self, text: &str) -> Result<Number, String> {
         let (target, expression) = match text.split_once('=') {
-            Some((name, expression)) => (Some(variable_name(name.trim())?), expression),
-            None => (None, text),
+            // Dentro de uma função, o igual compara.
+            Some((name, expression)) if !name.contains('(') => (Some(variable_name(name.trim())?), expression),
+            _ => (None, text),
         };
-        let mut parser = Parser { text: expression, variables: &self.variables, depth: 0 };
-        let result = parser.sum()?;
-        parser.skip_spaces();
-        if let Some(extra) = parser.text.chars().next() {
-            return Err(alloc::format!("nao percebi a partir de '{extra}'"));
-        }
-        if !result.real().is_finite() {
-            return Err("o resultado nao cabe num numero".to_string());
-        }
+        let result = evaluate(expression, &self.variables)?;
         self.variables.insert("ans".to_string(), result);
         if let Some(name) = target {
             self.variables.insert(name.to_string(), result);
@@ -117,11 +144,11 @@ fn constant(name: &str) -> Option<f64> {
 
 struct Parser<'a> {
     text: &'a str,
-    variables: &'a BTreeMap<String, Number>,
+    names: &'a dyn Names,
     depth: usize,
 }
 
-type Answer = Result<Number, String>;
+pub type Answer = Result<Number, String>;
 
 impl<'a> Parser<'a> {
     fn skip_spaces(&mut self) {
@@ -242,8 +269,16 @@ impl<'a> Parser<'a> {
         if let Some(value) = constant(name) {
             return Ok(Real(value));
         }
-        if let Some(value) = self.variables.get(name) {
-            return Ok(*value);
+        if let Some(value) = self.names.get(name) {
+            return value;
+        }
+        match name {
+            "se" => return self.choice(),
+            "soma" | "media" | "média" | "min" | "max" | "conta" => {
+                let numbers = self.group(name)?;
+                return gather(name, &numbers);
+            }
+            _ => {}
         }
         let known = ["sqrt", "abs", "round", "floor", "sin", "cos", "tan", "atan", "ln", "log", "exp"].contains(&name);
         if !known {
@@ -257,6 +292,127 @@ impl<'a> Parser<'a> {
             return Err("falta fechar um parentese".to_string());
         }
         apply(name, argument)
+    }
+}
+
+impl Parser<'_> {
+    fn open(&mut self, name: &str) -> Result<(), String> {
+        if self.accept('(') { Ok(()) } else { Err(alloc::format!("falta o parentese a seguir a {name}")) }
+    }
+
+    fn separator(&mut self) -> bool {
+        self.accept(';') || self.accept(',')
+    }
+
+    /// Os números entre parênteses, um a um ou em intervalos.
+    fn group(&mut self, name: &str) -> Result<Vec<Number>, String> {
+        self.open(name)?;
+        let mut numbers = Vec::new();
+        loop {
+            self.skip_spaces();
+            let start = self.text;
+            let from = self.take_while(char::is_alphanumeric);
+            if !from.is_empty() && self.accept(':') {
+                self.skip_spaces();
+                let to = self.take_while(char::is_alphanumeric);
+                numbers.extend(self.names.range(from, to)?);
+            } else {
+                self.text = start;
+                numbers.push(self.nested()?);
+            }
+            if !self.separator() {
+                break;
+            }
+        }
+        if self.accept(')') { Ok(numbers) } else { Err("falta fechar um parentese".to_string()) }
+    }
+
+    /// Uma conta dentro de uma função: também conta para o limite de profundidade.
+    fn nested(&mut self) -> Answer {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(TOO_DEEP.to_string());
+        }
+        let result = self.sum()?;
+        self.depth -= 1;
+        Ok(result)
+    }
+
+    /// `se(a > b; isto; aquilo)`. Só se faz a conta que se escolhe: a outra pode ser uma
+    /// divisão por zero.
+    fn choice(&mut self) -> Answer {
+        const SHAPE: &str = "usa se(a > b; isto; aquilo)";
+        self.open("se")?;
+        let a = self.nested()?;
+        self.skip_spaces();
+        let sign = self.take_while(|other| "<>=!".contains(other));
+        let holds = if sign.is_empty() {
+            a.real() != 0.0
+        } else {
+            let b = self.nested()?;
+            let order = match (a, b) {
+                // Os inteiros grandes não cabem certos num número com vírgula.
+                (Whole(a), Whole(b)) => a.cmp(&b),
+                _ => a.real().partial_cmp(&b.real()).ok_or("nao da para comparar")?,
+            };
+            match sign {
+                "=" | "==" => order.is_eq(),
+                "<>" | "!=" => order.is_ne(),
+                "<" => order.is_lt(),
+                ">" => order.is_gt(),
+                "<=" => order.is_le(),
+                ">=" => order.is_ge(),
+                _ => return Err(alloc::format!("nao percebi '{sign}'")),
+            }
+        };
+        if !self.separator() {
+            return Err(SHAPE.to_string());
+        }
+        if !holds {
+            self.skip_part();
+            if !self.separator() {
+                return Err(SHAPE.to_string());
+            }
+        }
+        let result = self.nested()?;
+        if holds {
+            if !self.separator() {
+                return Err(SHAPE.to_string());
+            }
+            self.skip_part();
+        }
+        if self.accept(')') { Ok(result) } else { Err("falta fechar um parentese".to_string()) }
+    }
+
+    /// Passa à frente de uma conta, sem a fazer.
+    fn skip_part(&mut self) {
+        let mut inside = 0;
+        let end = self.text.find(|letter| {
+            match letter {
+                '(' => inside += 1,
+                ')' if inside > 0 => inside -= 1,
+                ')' | ';' | ',' if inside == 0 => return true,
+                _ => {}
+            }
+            false
+        });
+        self.text = &self.text[end.unwrap_or(self.text.len())..];
+    }
+}
+
+fn gather(name: &str, numbers: &[Number]) -> Answer {
+    let better = |wanted: core::cmp::Ordering| {
+        let first = *numbers.first().ok_or("nao ha numeros nenhuns")?;
+        Ok(numbers.iter().fold(first, |best, number| if number.real().partial_cmp(&best.real()) == Some(wanted) { *number } else { best }))
+    };
+    let total = || numbers.iter().fold(Whole(0), |total, number| add(total, *number));
+    match name {
+        "conta" => Ok(Whole(numbers.len() as i128)),
+        "soma" => Ok(total()),
+        "min" => better(core::cmp::Ordering::Less),
+        "max" => better(core::cmp::Ordering::Greater),
+        _ if numbers.is_empty() => Err("nao ha numeros nenhuns".to_string()),
+        _ => divide(total(), Whole(numbers.len() as i128)),
     }
 }
 
@@ -304,7 +460,7 @@ fn exact(a: Number, b: Number, whole: fn(i128, i128) -> Option<i128>, real: fn(f
     Real(real(a.real(), b.real()))
 }
 
-fn add(a: Number, b: Number) -> Number {
+pub fn add(a: Number, b: Number) -> Number {
     exact(a, b, i128::checked_add, |a, b| a + b)
 }
 

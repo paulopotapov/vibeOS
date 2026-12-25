@@ -40,6 +40,8 @@ mod pipes;
 mod completion;
 #[path = "../src/share/ninep.rs"]
 mod ninep;
+#[path = "../src/sheet.rs"]
+mod sheet;
 #[path = "../src/rights.rs"]
 mod rights;
 mod sound;

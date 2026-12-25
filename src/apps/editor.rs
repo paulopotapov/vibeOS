@@ -6,11 +6,11 @@ use alloc::vec::Vec;
 
 use super::checker::Checker;
 use super::field::{Answer, Field};
-use super::{draw_status, draw_toolbar, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
+use super::{draw_status, draw_toolbar, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
 use crate::editor::{self, Editor, Ink, Place};
-use crate::fs::{Error, Node};
+use crate::fs::Node;
 use crate::keys::Key;
 use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
@@ -302,19 +302,7 @@ impl State {
         let text = self.editor.text();
         let known = self.known;
         let sure = core::mem::take(&mut self.warned);
-        let result = files::with(|fs| {
-            let now = match fs.stat(&path) {
-                Ok(node) => Some(node),
-                Err(Error::NotFound) => None,
-                Err(error) => return Err(error),
-            };
-            if now.is_some() && now != known && !sure {
-                return Ok(None);
-            }
-            fs.write(&path, text.as_bytes())?;
-            fs.stat(&path).map(Some)
-        });
-        match result {
+        match store(&path, text.as_bytes(), known, sure) {
             Ok(Some(node)) => {
                 self.known = Some(node);
                 self.editor.mark_saved();

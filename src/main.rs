@@ -52,6 +52,7 @@ mod scheduler;
 mod screen;
 mod settings;
 mod share;
+mod sheet;
 mod shell;
 mod sound;
 mod picture;

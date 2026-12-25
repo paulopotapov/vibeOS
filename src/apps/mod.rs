@@ -12,6 +12,7 @@ mod music;
 mod paint;
 mod preferences;
 pub mod question;
+mod sheet;
 mod snake;
 mod terminal;
 
@@ -23,7 +24,8 @@ use alloc::vec::Vec;
 
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::theme;
-use crate::{log, scheduler};
+use crate::fs::{Error, Node};
+use crate::{files, log, scheduler};
 
 /// O desenho de um ícone: letras ou uma função que o pinta.
 enum Symbol {
@@ -41,12 +43,13 @@ pub struct App {
     symbol: Symbol,
 }
 
-pub const APPS: [App; 10] = [
+pub const APPS: [App; 11] = [
     App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
     App { name: "Navegador", run: internet::run, colors: (0x63d8e8, 0x1f7fc4), symbol: Symbol::Drawing(internet::draw_icon) },
     App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
     App { name: "Terminal", run: terminal::run, colors: (0x454b66, 0x1c1f2d), symbol: Symbol::Letters(">_") },
     App { name: "Calculadora", run: calculator::run, colors: (0xffab5c, 0xe5632b), symbol: Symbol::Letters("+=") },
+    App { name: "Folha", run: sheet::run, colors: (0x7fd65c, 0x2c8a3a), symbol: Symbol::Drawing(sheet::draw_icon) },
     App { name: "Desenho", run: paint::run, colors: (0xfdfdff, 0xc3cae0), symbol: Symbol::Drawing(paint::draw_icon) },
     App { name: "Música", run: music::run, colors: (0xff7eb6, 0xb8327f), symbol: Symbol::Drawing(music::draw_icon) },
     App { name: "Cobra", run: snake::run, colors: (0x3aa66c, 0x14532f), symbol: Symbol::Drawing(snake::draw_icon) },
@@ -56,8 +59,9 @@ pub const APPS: [App; 10] = [
 const INTERNET: usize = 1;
 const EDITOR: usize = 2;
 const TERMINAL: usize = 3;
-const PAINT: usize = 5;
-const MUSIC: usize = 6;
+const SHEET: usize = 5;
+const PAINT: usize = 6;
+const MUSIC: usize = 7;
 
 impl App {
     pub fn draw_icon(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect) {
@@ -88,6 +92,7 @@ pub fn open_file(path: &str) {
     let name = path.to_lowercase();
     let app = match name.rsplit_once('.') {
         Some((_, "bmp")) => PAINT,
+        Some((_, "csv" | "tsv")) => SHEET,
         Some((_, "html" | "htm" | "png" | "jpg" | "jpeg" | "gif")) => INTERNET,
         Some((_, "musica")) => MUSIC,
         Some((_, "wav")) => TERMINAL,
@@ -129,6 +134,23 @@ extern "C" fn run(request: usize) {
 /// O que `start` mandou. Só se pode chamar uma vez.
 fn take_path(argument: usize) -> Option<String> {
     (argument != 0).then(|| *unsafe { Box::from_raw(argument as *mut String) })
+}
+
+/// Guarda um ficheiro e devolve como ele ficou. `None`, sem o guardar, se o que lá está não
+/// for o que se conhecia e não se tiver a certeza de o querer trocar.
+fn store(path: &str, data: &[u8], known: Option<Node>, sure: bool) -> Result<Option<Node>, Error> {
+    files::with(|fs| {
+        let now = match fs.stat(path) {
+            Ok(node) => Some(node),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        if now.is_some() && now != known && !sure {
+            return Ok(None);
+        }
+        fs.write(path, data)?;
+        fs.stat(path).map(Some)
+    })
 }
 
 /// Um botão com texto. `pressed` escurece-o.

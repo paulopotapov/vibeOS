@@ -11,7 +11,7 @@ from pathlib import Path
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
-APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(10)
+APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(11)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -401,6 +401,32 @@ def crashes(qemu: str, image: str, folder: str) -> None:
             eventually(f"crash {kind}: o ecrã diz o que aconteceu", lambda: vm.picture().count(0x3A1B2B, (100, 400, 100, 100)) == 10_000)
 
 
+def sheet(vm: Desktop) -> None:
+    vm.save("gastos.csv", "pão;2;3\nleite;1,5;4\nchá;;")
+    x, y = opening(vm, "Folha", lambda: vm.run("open gastos.csv"))
+    # Escreve =B1*C1 em D1, carregando nas células, e repete a conta nas linhas de baixo.
+    vm.click(x + 48 + 3 * 88 + 40, y + 106)
+    vm.keys("shift-0")
+    vm.click(x + 48 + 88 + 40, y + 106)
+    vm.keys("shift-bracket_left")
+    vm.click(x + 48 + 2 * 88 + 40, y + 106)
+    vm.keys("ret", "up", "shift-down", "ctrl-d", "down")
+    vm.keys("shift-0")
+    vm.type("soma")
+    vm.keys("shift-8")
+    vm.drag((x + 48 + 3 * 88 + 40, y + 106), (x + 48 + 3 * 88 + 40, y + 130))
+    vm.keys("shift-9", "ret", "ctrl-s")
+    eventually("a folha guarda as contas", lambda: vm.run("cat gastos.csv") == "pão;2;3;=B1*C1\nleite;1,5;4;=B2*C2\nchá;;;=soma(D1:D2)\n")
+    vm.keys("ctrl-z", "ctrl-s")
+    eventually("e desfaz", lambda: "soma" not in vm.run("cat gastos.csv"))
+    vm.keys("ctrl-a")
+    bars = lambda: vm.picture().count(0x7C6CFF, (x, y + 560 - 28 - 190, 800, 190))
+    before = bars()
+    vm.click(x + 10 + sum(len(name) * 8 + 32 for name in ["Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Ordenar"]) + 20, y + 20)
+    eventually("o gráfico tem barras", lambda: bars() > before + 100)
+    close(vm, "Folha")
+
+
 def shared(qemu: str, image: str, folder: str) -> None:
     """A pasta partilhada com o computador, na janela dos Ficheiros."""
     outside = Path(folder) / "partilha"
@@ -454,7 +480,7 @@ def preferences(vm: Desktop) -> None:
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
-    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Desenho", "Música", "Cobra", "Tarefas", "Definições"]):
+    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Folha", "Desenho", "Música", "Cobra", "Tarefas", "Definições"]):
         open_app(vm, index, name)
         close(vm, name)
     check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)
@@ -510,6 +536,7 @@ def main() -> None:
         invaders(vm)
         music(vm)
         photograph(vm)
+        sheet(vm)
         snake(vm)
         preferences(vm)
         memory(vm)
