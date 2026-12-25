@@ -27,8 +27,49 @@ impl Picture {
         Some(Self { width, height, pixels })
     }
 
+    /// Um bocado da imagem noutro tamanho, ainda com o que se vê através dela. O bocado é
+    /// (x, y, largura, altura), e pode sair pelas pontas: aí não há nada.
+    #[allow(dead_code)]
+    pub fn part(&self, (left, top, wide, tall): (i32, i32, i32, i32), width: usize, height: usize) -> Vec<u32> {
+        let mut out = Vec::with_capacity(width * height);
+        let span = |at: usize, new: usize, from: i32, old: i32| {
+            let start = from + (at as i64 * i64::from(old) / new as i64) as i32;
+            let end = from + ((at as i64 + 1) * i64::from(old) + new as i64 - 1).div_euclid(new as i64) as i32;
+            (start, end.max(start + 1))
+        };
+        for y in 0..height {
+            let (first_row, last_row) = span(y, height, top, tall);
+            let rows = first_row.clamp(0, self.height as i32)..last_row.clamp(0, self.height as i32);
+            for x in 0..width {
+                let (first, last) = span(x, width, left, wide);
+                let columns = first.clamp(0, self.width as i32)..last.clamp(0, self.width as i32);
+                if rows.is_empty() || columns.is_empty() {
+                    out.push(0);
+                    continue;
+                }
+                let (skip_x, skip_y) = (columns.len().div_ceil(4), rows.len().div_ceil(4));
+                let (mut sum, mut all, mut count) = ([0u32; 3], 0, 0);
+                for row in rows.clone().step_by(skip_y) {
+                    for column in columns.clone().step_by(skip_x) {
+                        let dot = self.pixels[row as usize * self.width + column as usize];
+                        let alpha = dot >> 24;
+                        for (channel, shift) in sum.iter_mut().zip([16, 8, 0]) {
+                            *channel += (dot >> shift & 255) * alpha;
+                        }
+                        all += alpha;
+                        count += 1;
+                    }
+                }
+                let color = sum.iter().fold(0, |color, sum| color << 8 | if all > 0 { sum / all } else { 0 });
+                out.push(all / count << 24 | color);
+            }
+        }
+        out
+    }
+
     /// A mesma imagem noutro tamanho e sobre um fundo desta cor. Cada ponto novo é a
     /// média dos que lhe calham.
+    #[allow(dead_code)]
     pub fn scaled(&self, width: usize, height: usize, paper: u32) -> Vec<u32> {
         let (width, height) = (width.max(1), height.max(1));
         let mut out = Vec::with_capacity(width * height);

@@ -313,8 +313,6 @@ impl Document {
         self.inside(0).into_iter().find(|node| self.nodes[*node].name == name)
     }
 
-    /// O formulário de um campo: o que o tem dentro, o que ele diz ser o dele, ou o que
-    /// estava aberto quando ele apareceu.
     /// Desligado, ele ou o conjunto de campos onde está.
     pub fn is_disabled(&self, node: usize) -> bool {
         let is_off = |node: usize| self.nodes[node].attribute("disabled").is_some();
@@ -325,6 +323,8 @@ impl Document {
         is_off(node) || at.is_some()
     }
 
+    /// O formulário de um campo: o que o tem dentro, o que ele diz ser o dele, ou o que
+    /// estava aberto quando ele apareceu.
     pub fn form(&self, node: usize) -> Option<usize> {
         if let Some(name) = self.nodes[node].attribute("form") {
             return self.inside(0).into_iter().find(|form| self.nodes[*form].name == "form" && self.nodes[*form].attribute("id") == Some(name));

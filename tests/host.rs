@@ -9,6 +9,12 @@ mod bitmap;
 mod browser;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
+#[path = "../programs/navegador/boxes.rs"]
+mod boxes;
+#[path = "../programs/navegador/css/mod.rs"]
+mod css;
+#[path = "../programs/navegador/layout.rs"]
+mod layout;
 #[path = "../programs/navegador/dom.rs"]
 mod dom;
 #[path = "../src/editor.rs"]
@@ -33,6 +39,7 @@ mod reader;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 mod reading;
+mod styles;
 mod scripts;
 mod pictures;
 #[path = "../src/calendar.rs"]

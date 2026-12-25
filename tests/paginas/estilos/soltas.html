@@ -1,0 +1,18 @@
+<!doctype html><html><head><style>
+* { box-sizing: border-box } body { margin: 0; line-height: 20px }
+.l { float: left } .r { float: right } .b { width: 100px; height: 60px; background: #fc9 }
+.clear::after { content: ""; display: table; clear: both } .box { background: #eee; margin-bottom: 10px }
+.pos { position: relative; height: 100px; background: #def; margin: 10px } .abs { position: absolute; background: #9bd }
+</style></head><body>
+<div class="box clear"><div class="l b" style="margin-right:10px">esquerda</div>Um texto que dá a volta à caixa que está encostada à esquerda, e que continua por baixo dela quando acaba o espaço que havia ao lado, porque é mesmo muito comprido e não cabe todo em três linhas. Ainda falta mais um bocado para chegar lá abaixo de certeza, e agora sim.</div>
+<div class="box clear"><div class="r b">direita</div><p style="margin:0">Parágrafo</p></div>
+<div class="box clear"><div class="l" style="width:25%;background:#ccc">lado</div><div class="l" style="width:75%">conteúdo<br>com linhas</div></div>
+<div class="box"><div class="l b">a</div><div class="l b">b</div><div class="l b">c</div><div style="clear:both">por baixo</div></div>
+<div class="box clear"><div class="l b">foto</div><div style="overflow:hidden;background:#ada">Ao lado da foto, sem passar por baixo</div></div>
+<div class="pos"><div class="abs" style="top:10px;left:20px">canto</div><div class="abs" style="right:0;bottom:0;padding:5px">fundo</div>
+<div class="abs" style="left:50%;top:50%;transform:translate(-50%,-50%)">meio</div><div class="abs" style="inset:80px 200px 0 200px">esticada</div></div>
+<div class="pos" style="width:300px"><div class="abs" style="left:0;right:0;margin:auto;width:100px">centrada</div><div class="abs" style="width:50%;height:50%;top:50%">metade</div></div>
+<p>Antes <span style="position:absolute">solta</span> depois</p>
+<div style="position:absolute;top:0;right:0;width:50px;height:50px;background:red"></div>
+<div><img width="80" height="40"><img width="50%" height="30" style="display:block;margin:5px auto"></div>
+</body></html>

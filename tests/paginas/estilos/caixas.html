@@ -1,0 +1,40 @@
+<!doctype html><html><head><style>
+* { box-sizing: border-box }
+body { margin: 0; font-size: 16px; line-height: 1.5; color: #333; background: #fafafa }
+.page { max-width: 600px; margin: 0 auto; padding: 24px 16px }
+h1 { font-size: 2rem; margin: 0 0 .5em; line-height: 1.2 }
+p { margin: 0 0 16px }
+.card { background: white; border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 24px }
+.card > :last-child { margin-bottom: 0 }
+.wide { width: 50% } .half { width: calc(50% - 20px); margin-left: auto }
+.old { box-sizing: content-box; width: 200px; padding: 10px; border: 5px solid }
+.tall { min-height: 120px } .short { height: 40px; overflow: hidden }
+.btn { display: inline-block; padding: 8px 16px; background: #06c; color: #fff; text-decoration: none; border-radius: 4px }
+.tag { padding: 2px 6px; background: #eee; border: 1px solid #ccc }
+.rel { position: relative; top: 5px; left: 10px }
+.right { text-align: right } .center { text-align: center }
+.neg { margin-top: -10px }
+.big { font-size: 1.25em } .big .em { padding: 1em; font-size: .5em }
+ul { margin: 0 0 16px; padding-left: 32px }
+.none { list-style: none; padding: 0 }
+.ratio { aspect-ratio: 16 / 9; width: 160px; background: red }
+.min { min-width: 300px; max-width: 200px; width: 10px }
+</style></head><body>
+<div class="page"><h1>Um título que é bastante comprido para dar a volta</h1>
+<p>Texto com <a href="#">uma ligação</a> e <b>letras grossas</b> e <span class="tag">uma etiqueta</span> que passa para a linha de baixo quando não cabe.</p>
+<div class="card"><h2>Dentro</h2><p>Um parágrafo.</p><p>Outro parágrafo.</p></div>
+<div class="card wide">Metade</div><div class="card half">Outra metade</div>
+<div class="old">Caixa antiga</div>
+<div class="tall">Alta</div><div class="short">Uma<br>duas<br>três<br>quatro</div>
+<p class="center"><a class="btn" href="#">Comprar</a> <a class="btn" href="#">Ver mais coisas</a></p>
+<p class="right">À direita</p>
+<div class="rel">Desviada</div><div class="neg">Para cima</div>
+<div class="big">Grande <div class="em">Pequena</div></div>
+<ul><li>Um<li>Dois<ul><li>Dois e meio</ul><li>Três</ul>
+<ul class="none"><li>Sem ponto</li></ul>
+<div class="ratio"></div><div class="min">x</div>
+<div><div style="margin:20px 0"><div style="margin:30px 0">Margens juntas</div></div></div>
+<div style="padding:1px"><div style="margin:20px 0">Margens presas</div></div>
+<div style="margin:10px 0"></div><div>Depois do vazio</div>
+<div style="border:1px solid;padding:0 5%"><p>Um</p></div>
+</div></body></html>

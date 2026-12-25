@@ -1,0 +1,262 @@
+//! O que uma página vai buscar para se vestir: as folhas de estilo e as imagens dos fundos.
+
+use super::css::look::{Backdrop, Fit};
+use super::css::{self, Sheet, View};
+use super::selector::Now;
+use super::*;
+
+/// Quantas folhas ficam guardadas, que as páginas de um site usam quase sempre as mesmas.
+const MAX_KEPT: usize = 12;
+/// Quantas folhas pode uma pedir, umas atrás das outras.
+const MAX_IMPORTS: usize = 24;
+/// Quantos pontos podem ter os fundos todos de uma página, e as imagens já no tamanho certo.
+const MAX_BACKDROP_DOTS: usize = 6 << 20;
+const MAX_READY_DOTS: usize = 3 << 20;
+
+/// Um fundo já no tamanho em que se vê: o endereço da imagem na memória e o tamanho.
+type Key = (usize, i32, i32);
+
+#[derive(Default)]
+pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>);
+
+impl Place {
+    /// O contrário de `show`.
+    fn known(address: &str) -> Option<Self> {
+        if address.starts_with('/') { Some(Place::File(address.to_string())) } else { Url::parse(address).filter(|_| address.contains("://")).map(Place::Web) }
+    }
+}
+
+/// O navegador não lê desenhos feitos de traços, nem os formatos mais novos.
+pub fn is_readable(link: &str) -> bool {
+    let name = link.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    !link.starts_with("data:") && ![".svg", ".webp", ".avif", ".ico"].iter().any(|end| name.ends_with(end))
+}
+
+impl Page {
+    /// Onde vai dar uma ligação desta página, a contar com o que ela diz em `<base>`.
+    pub fn join(&self, link: &str) -> Option<Place> {
+        self.base().as_ref().unwrap_or(&self.place).join(link)
+    }
+
+    fn base(&self) -> Option<Place> {
+        let base = self.document.nodes.iter().find(|node| node.name == "base")?.attribute("href")?;
+        self.place.join(base.trim())
+    }
+
+    /// Arruma a página numa janela deste tamanho.
+    pub fn arrange(&mut self, view: View, focus: Option<usize>) {
+        let now = Now { focus, values: Some(&self.values) };
+        self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
+        self.layout.hold(self.scroll);
+        self.seek_backdrops();
+    }
+
+    /// As folhas de estilo que a página pede e ainda cá não estão.
+    fn missing_sheets(&self, view: &View) -> Vec<(usize, Place)> {
+        let document = &self.document;
+        let base = self.base();
+        let join = |link: &str| base.as_ref().unwrap_or(&self.place).join(link);
+        let is_missing = |node: usize| {
+            let place = join(css::wanted(document, node)?)?;
+            let element = &document.nodes[node];
+            // As que são só para imprimir não fazem falta, a não ser que mudem quando chegam.
+            let is_used = element.attribute("media").is_none_or(|wanted| wanted.trim().is_empty() || css::media(wanted, view)) || element.attribute("onload").is_some();
+            // Um site não tem nada que ler do disco.
+            let is_allowed = !matches!(place, Place::File(_)) || matches!(self.place, Place::File(_));
+            (is_used && is_allowed && self.styles.known(node) != Some(&place.show()[..])).then_some((node, place))
+        };
+        (0..document.nodes.len()).filter(|node| document.nodes[*node].name == "link").filter_map(is_missing).collect()
+    }
+
+    /// O endereço da imagem de um fundo.
+    pub fn backdrop_address(&self, backdrop: &Backdrop) -> Option<String> {
+        let place = match Place::known(&backdrop.from) {
+            Some(sheet) => sheet.join(&backdrop.link),
+            None => self.join(&backdrop.link),
+        };
+        place.filter(|_| is_readable(&backdrop.link)).map(|place| place.show())
+    }
+
+    /// Põe na lista os fundos novos.
+    fn seek_backdrops(&mut self) {
+        let panels = self.layout.items.iter().filter_map(|item| match &item.kind {
+            Kind::Panel(panel) => Some(&**panel),
+            Kind::Field(dress) => dress.panel.as_ref(),
+            _ => None,
+        });
+        let mut found: Vec<String> = panels.filter_map(|panel| self.backdrop_address(panel.backdrop.as_ref()?)).collect();
+        found.sort_unstable();
+        found.dedup();
+        found.retain(|address| !self.backdrops.contains_key(address) && !self.waiting_backdrops.contains(address));
+        self.waiting_backdrops.extend(found);
+    }
+
+    /// Um fundo no tamanho em que se vê, repetido as vezes que for preciso.
+    pub fn shown_backdrop(&self, picture: &Picture, (w, h): (i32, i32), (many_w, many_h): (i32, i32)) -> Rc<Shown> {
+        let key = (picture.pixels.as_ptr() as usize, w, h);
+        let mut ready = self.ready.0.borrow_mut();
+        if let Some(shown) = ready.get(&key) {
+            return shown.clone();
+        }
+        let one = picture.part((0, 0, picture.width as i32, picture.height as i32), w as usize, h as usize);
+        let pixels = if (many_w, many_h) == (w, h) { one } else { (0..many_h).flat_map(|y| (0..many_w).map(move |x| (x, y))).map(|(x, y)| one[(y % h * w + x % w) as usize]).collect() };
+        let shown = Rc::new(Shown::new(many_w, pixels));
+        if ready.values().map(|shown| shown.pixels.len()).sum::<usize>() > MAX_READY_DOTS {
+            ready.clear();
+        }
+        ready.insert(key, shown.clone());
+        shown
+    }
+}
+
+impl Shown {
+    pub fn new(width: i32, pixels: Vec<u32>) -> Self {
+        Shown { width, is_clear: pixels.iter().any(|dot| dot >> 24 != 255), pixels }
+    }
+
+    /// Uma imagem da página, no tamanho em que se vê e com os cantos que a página quer.
+    pub fn fitted(picture: &Picture, (w, h): (i32, i32), fit: Fit, radius: i32, zoom: f32) -> Self {
+        let (real_w, real_h) = (picture.width as f32, picture.height as f32);
+        // Quantos pontos da imagem cabem em cada ponto da janela.
+        let scale = match fit {
+            Fit::Fill => 0.0,
+            Fit::Cover => (real_w / w as f32).min(real_h / h as f32),
+            Fit::Contain => (real_w / w as f32).max(real_h / h as f32),
+            Fit::None => 1.0 / zoom,
+        };
+        let (wide, tall) = if fit == Fit::Fill { (real_w as i32, real_h as i32) } else { ((w as f32 * scale + 0.5) as i32, (h as f32 * scale + 0.5) as i32) };
+        let from = ((real_w as i32 - wide) / 2, (real_h as i32 - tall) / 2, wide.max(1), tall.max(1));
+        let mut pixels = picture.part(from, w as usize, h as usize);
+        let radius = radius.min(w.min(h) / 2);
+        for y in 0..if radius > 0 { h } else { 0 } {
+            let down = (radius - y).max(y + 1 + radius - h).max(0);
+            if down == 0 {
+                continue;
+            }
+            for x in (0..radius).chain(w - radius..w) {
+                let across = (radius - x).max(x + 1 + radius - w);
+                // Quanto deste ponto fica dentro do canto.
+                let far = maths::sqrt32((across * across + down * down) as f32 - (across + down) as f32 + 0.5);
+                let inside = (radius as f32 - far + 0.5).clamp(0.0, 1.0);
+                let dot = &mut pixels[(y * w + x) as usize];
+                let alpha = ((*dot >> 24) as f32 * inside) as u32;
+                *dot = alpha << 24 | *dot & 0xff_ffff;
+            }
+        }
+        Shown::new(w, pixels)
+    }
+}
+
+impl Browser {
+    pub fn view(&self) -> View {
+        View { width: self.window.width - SCROLL, height: self.window.height - BAR, size: self.size }
+    }
+
+    /// Arruma a página que se vê.
+    pub fn lay(&mut self) {
+        let focus = if let Focus::Field(node) = self.focus { Some(node) } else { None };
+        self.page.arrange(self.view(), focus);
+    }
+
+    /// Vai buscar as folhas de estilo que faltam a esta página. Devolve os nós que as pediram.
+    pub fn load_sheets(&mut self, page: &mut Page) -> Vec<usize> {
+        let missing = page.missing_sheets(&self.view());
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        self.status = String::from("A carregar o aspeto da página. Escape para a ver sem ele.");
+        self.draw();
+        let mut gave_up = false;
+        for (node, place) in &missing {
+            let address = place.show();
+            // O que não veio também fica, vazio, para não se pedir outra vez.
+            let sheet = if gave_up { None } else { self.find_sheet(place, &mut gave_up) };
+            page.styles.add(*node, &address, sheet.unwrap_or_default());
+        }
+        self.status.clear();
+        self.is_old = true;
+        missing.into_iter().map(|(node, _)| node).collect()
+    }
+
+    fn find_sheet(&mut self, place: &Place, gave_up: &mut bool) -> Option<Rc<Sheet>> {
+        let address = place.show();
+        if let Some((_, sheet)) = self.sheets.iter().find(|(known, _)| *known == address) {
+            return Some(sheet.clone());
+        }
+        let text = self.sheet_text(place, gave_up, &mut MAX_IMPORTS.clone(), 0)?;
+        let sheet = Rc::new(Sheet::parse(&text, &address));
+        if self.sheets.len() >= MAX_KEPT {
+            self.sheets.remove(0);
+        }
+        self.sheets.push((address, sheet.clone()));
+        Some(sheet)
+    }
+
+    /// O texto de uma folha, já com as que ela pede no princípio.
+    fn sheet_text(&mut self, place: &Place, gave_up: &mut bool, left: &mut usize, depth: usize) -> Option<String> {
+        if *left == 0 || depth > 4 || self.closed {
+            return None;
+        }
+        *left -= 1;
+        let response = match place {
+            Place::File(path) => Response { status: 200, body: system::read_file(path).ok()?, ..Response::default() },
+            Place::Web(url) => match self.ask(url.clone(), None, Errand::Program) {
+                Ok((_, response)) => response,
+                Err(error) => {
+                    self.closed |= matches!(error, http::Error::Network(CLOSED));
+                    *gave_up |= self.closed || matches!(error, http::Error::Network(GAVE_UP));
+                    return None;
+                }
+            },
+            Place::Home => return None,
+        };
+        if response.status >= 400 {
+            return None;
+        }
+        let (wanted, rest) = css::imports(&response.text());
+        let mut all = String::new();
+        for (link, conditions) in wanted {
+            if *gave_up {
+                break;
+            }
+            let Some(other) = place.join(&link).filter(|other| other != place) else { continue };
+            if let Some(text) = self.sheet_text(&other, gave_up, left, depth + 1) {
+                all.push_str(&css::wrap_import(text, &conditions));
+                all.push('\n');
+            }
+        }
+        all.push_str(&rest);
+        Some(all)
+    }
+
+    /// Os programas da página podem ter pedido folhas novas.
+    pub fn add_sheets(&mut self) {
+        let mut page = core::mem::replace(&mut self.page, Page::new(Place::Home, Document::parse("")));
+        // Enquanto não chegam continua a ver-se a página como estava.
+        core::mem::swap(&mut page.layout, &mut self.page.layout);
+        (self.page.scroll, self.page.trail) = (page.scroll, page.trail.clone());
+        let nodes = self.load_sheets(&mut page);
+        core::mem::swap(&mut page.layout, &mut self.page.layout);
+        self.page = page;
+        if !nodes.is_empty() {
+            self.arrange_around(self.page.scroll);
+            self.tell_sheets(nodes);
+        }
+    }
+
+    /// Vai buscar o próximo fundo que falta.
+    pub fn load_backdrop(&mut self) {
+        let Some(address) = self.page.waiting_backdrops.pop_front() else { return };
+        let data = match Place::known(&address) {
+            Some(Place::File(path)) if matches!(self.page.place, Place::File(_)) => system::read_file(&path).ok(),
+            Some(Place::Web(url)) => match self.ask(url, None, Errand::Shy) {
+                Err(http::Error::Network(GAVE_UP)) => return self.page.waiting_backdrops.push_front(address),
+                answer => answer.ok().map(|(_, response)| response.body),
+            },
+            _ => None,
+        };
+        let used: usize = self.page.backdrops.values().flatten().map(|picture| picture.pixels.len()).sum();
+        let picture = data.and_then(|data| picture::decode(&data, MAX_BACKDROP_DOTS.saturating_sub(used).max(1)));
+        self.page.backdrops.insert(address, picture);
+    }
+}

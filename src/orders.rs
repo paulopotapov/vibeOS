@@ -77,8 +77,7 @@ pub fn give(text: &str, may_start: bool) -> Result<String, String> {
         None => return Err(String::from("o navegador não está aberto; usa abrir <sítio>")),
     };
     // Vê-se o que acontece, mas quem escreve continua no terminal.
-    desktop::bring_forward(window);
-    viewer.into_iter().for_each(desktop::bring_forward);
+    desktop::bring_behind(window, viewer);
     let id = {
         let mut desk = DESK.lock();
         desk.last += 1;
@@ -107,12 +106,14 @@ pub fn give(text: &str, may_start: bool) -> Result<String, String> {
 
 /// Abre um navegador, ao lado do terminal onde se escreveu.
 fn start(viewer: Option<WindowId>) -> Result<WindowId, String> {
+    viewer.into_iter().for_each(|viewer| desktop::keep_in_front(viewer, START));
     apps::launch_named("Navegador");
     let end = clock::milliseconds() + START;
     while clock::milliseconds() < end {
         scheduler::sleep_ms(PAUSE);
         if let Some(window) = listener() {
             if let Some(viewer) = viewer {
+                desktop::keep_in_front(viewer, 0);
                 desktop::put_side_by_side(window, viewer);
             }
             return Ok(window);

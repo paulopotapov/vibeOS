@@ -116,6 +116,31 @@ impl Glyphs {
     }
 }
 
+/// Uma cor, talvez a tornar-se noutra, e quanto se vê dela.
+#[derive(Clone, Copy)]
+pub struct Paint {
+    pub from: Color,
+    pub to: Color,
+    pub is_across: bool,
+    pub alpha: u32,
+}
+
+impl Paint {
+    fn at(&self, place: i32, size: i32) -> Color {
+        if self.from == self.to { self.from } else { blend(self.from, self.to, (place * 255 / (size - 1).max(1)).clamp(0, 255) as u32) }
+    }
+}
+
+/// Quanto deste ponto fica dentro de um retângulo com cantos redondos, de 0 a 1.
+fn cover(area: Rect, radius: i32, x: i32, y: i32) -> f32 {
+    let (dx, dy) = ((x - area.x).min(area.right() - 1 - x), (y - area.y).min(area.bottom() - 1 - y));
+    if dx >= radius || dy >= radius {
+        return 1.0;
+    }
+    let (dx, dy) = (radius as f32 - 0.5 - dx as f32, radius as f32 - 0.5 - dy as f32);
+    (radius as f32 + 0.5 - sqrt32(dx * dx + dy * dy)).clamp(0.0, 1.0)
+}
+
 pub struct Canvas {
     width: i32,
     height: i32,
@@ -221,6 +246,52 @@ impl Canvas {
                 } else {
                     row.iter_mut().for_each(|pixel| *pixel = blend(*pixel, color, alpha));
                 }
+            }
+        }
+    }
+
+    /// O mesmo, mas a cor pode mudar pelo caminho, e com `edge` pinta-se só o contorno.
+    /// Os cantos que estão em `square` ficam direitos.
+    pub fn panel(&mut self, area: Rect, (radius, square): (i32, u8), edge: i32, paint: Paint) {
+        let visible = area.meet(&self.clip);
+        if visible.is_empty() || paint.alpha == 0 {
+            return;
+        }
+        let radius = radius.min(area.w / 2).min(area.h / 2).max(0);
+        let inner = area.grow(-edge);
+        let inner_radius = (radius - edge).max(0);
+        for y in visible.y..visible.bottom() {
+            let from_edge = (y - area.y).min(area.bottom() - 1 - y);
+            // Longe dos cantos e sem buraco, a linha pinta-se de uma vez.
+            let is_hollow = edge > 0 && from_edge >= edge;
+            if from_edge >= radius && !is_hollow && !paint.is_across {
+                let color = paint.at(y - area.y, area.h);
+                let row = self.row(y, visible.x, visible.right());
+                if paint.alpha >= 255 {
+                    row.fill(color);
+                } else {
+                    row.iter_mut().for_each(|pixel| *pixel = blend(*pixel, color, paint.alpha));
+                }
+                continue;
+            }
+            // O meio do buraco não tem nada para pintar.
+            let side = if is_hollow { edge + inner_radius } else { area.w };
+            let left = visible.x..visible.right().min(area.x + side);
+            let right = visible.x.max(area.right() - side).max(left.end)..visible.right();
+            for x in left.chain(right) {
+                let corner = match (x >= area.x + area.w / 2, y >= area.y + area.h / 2) {
+                    (false, false) => 1,
+                    (true, false) => 2,
+                    (true, true) => 4,
+                    (false, true) => 8,
+                };
+                let (radius, inner_radius) = if square & corner != 0 { (0, 0) } else { (radius, inner_radius) };
+                let mut cover = cover(area, radius, x, y);
+                if edge > 0 {
+                    cover -= if inner.contains(x, y) { self::cover(inner, inner_radius, x, y) } else { 0.0 };
+                }
+                let color = if paint.is_across { paint.at(x - area.x, area.w) } else { paint.at(y - area.y, area.h) };
+                self.blend_pixel(x, y, color, (cover * paint.alpha as f32) as u32);
             }
         }
     }

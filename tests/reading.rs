@@ -1,7 +1,8 @@
 //! A página em texto limpo: o que se vê, com números no que se pode usar.
 
 use crate::html::Document;
-use crate::page::{arrange, Sizes, Values};
+use crate::browser::arrange;
+use crate::page::{Sizes, Values};
 use crate::reader::{differences, name, read, Numbers};
 
 const SHOP: &str = include_str!("paginas/loja.html");

@@ -7,6 +7,11 @@ extern crate alloc;
 
 #[macro_use]
 mod system;
+#[path = "navegador/boxes.rs"]
+mod boxes;
+#[path = "navegador/css/mod.rs"]
+#[allow(dead_code)]
+mod css;
 #[path = "navegador/dom.rs"]
 mod dom;
 #[path = "navegador/html.rs"]
@@ -20,6 +25,8 @@ mod js;
 #[path = "../src/keys.rs"]
 #[allow(dead_code)]
 mod keys;
+#[path = "navegador/layout.rs"]
+mod layout;
 #[path = "../src/line.rs"]
 #[allow(dead_code)]
 mod line;
@@ -30,6 +37,8 @@ mod maths;
 mod orders;
 #[path = "navegador/page.rs"]
 mod page;
+#[path = "navegador/painter.rs"]
+mod painter;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 #[path = "navegador/reader.rs"]
@@ -38,6 +47,8 @@ mod reader;
 mod scripts;
 #[path = "navegador/selector.rs"]
 mod selector;
+#[path = "navegador/sheets.rs"]
+mod sheets;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -47,15 +58,18 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use css::{Sheet, Styles};
 use html::Document;
 use http::{Response, Session, Stream, Url};
 use keys::Key;
 use line::Line;
 use orders::Pending;
 use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
+use painter::Painter;
 use picture::Picture;
 use reader::Numbers;
 use scripts::{Script, Trip};
+use sheets::Ready;
 use system::{abi, Connection, Window};
 
 const TITLE: &str = "Navegador";
@@ -103,7 +117,7 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
 <tr><td><code>Escape</code><td>desistir de uma página que não chega, ou parar os programas dela</table>
-<p><small>Os programas das páginas (JavaScript) correm, mas as cores e a arrumação que elas pedem ainda não.</small></p>";
+<p><small>As páginas aparecem com as cores e a arrumação delas, e os programas que trazem também correm. Vídeos e alguns desenhos ainda não se veem.</small></p>";
 
 #[derive(Clone, PartialEq)]
 enum Place {
@@ -148,6 +162,9 @@ struct Page {
     has_programs: bool,
     document: Document,
     values: Values,
+    styles: Styles,
+    /// Podem faltar folhas de estilo que se pediram depois de a página chegar.
+    wants_sheets: bool,
     layout: Layout,
     scroll: i32,
     title: String,
@@ -159,6 +176,10 @@ struct Page {
     /// Já no tamanho em que se mostram; a chave é o nó.
     pictures: BTreeMap<usize, Rc<Shown>>,
     dots: usize,
+    /// As imagens dos fundos, pelo endereço. Nada se não prestarem.
+    backdrops: BTreeMap<String, Option<Picture>>,
+    waiting_backdrops: VecDeque<String>,
+    ready: Ready,
     /// O número de cada coisa que se pode usar.
     numbers: Numbers,
     /// Porque é que esta página não é a que se pediu.
@@ -176,6 +197,8 @@ impl Page {
             place,
             document,
             values: Values::new(),
+            styles: Styles::default(),
+            wants_sheets: false,
             layout: Layout::default(),
             scroll: 0,
             waiting: VecDeque::new(),
@@ -183,6 +206,9 @@ impl Page {
             sizes: Sizes::new(),
             pictures: BTreeMap::new(),
             dots: 0,
+            backdrops: BTreeMap::new(),
+            waiting_backdrops: VecDeque::new(),
+            ready: Ready::default(),
             numbers: Numbers::default(),
             problem: None,
         }
@@ -201,6 +227,8 @@ impl Page {
 /// Uma imagem pronta a mostrar.
 struct Shown {
     width: i32,
+    /// Deixa ver o que está por trás.
+    is_clear: bool,
     pixels: Vec<u32>,
 }
 
@@ -300,6 +328,8 @@ struct Browser {
     visits: u32,
     /// O último recado de uma página, dos que ela mostra numa janela.
     said: String,
+    /// As últimas folhas de estilo, e de onde vieram.
+    sheets: Vec<(String, Rc<Sheet>)>,
 }
 
 /// O que fazer a seguir a um clique ou a uma tecla.
@@ -446,175 +476,6 @@ fn understand(text: &str) -> Option<Place> {
     url.map(Place::Web)
 }
 
-/// Desenha o que se vê desta página, já com o que a pessoa escreveu nos campos.
-struct Painter<'a> {
-    window: &'a Window,
-    page: &'a Page,
-    focus: Focus,
-    line: &'a Line<'static>,
-    size: i32,
-    search: &'a Search,
-    selection: Option<(Spot, Spot)>,
-    shows_numbers: bool,
-    glow: Option<usize>,
-}
-
-impl Painter<'_> {
-    fn page(&self) {
-        let window = self.window;
-        window.fill(0, BAR, window.width, window.height - BAR, colors::PAPER);
-        // Os bocados encontrados vêm pela mesma ordem do que está na página.
-        let mut marks = self.search.marks.iter().peekable();
-        for (index, item) in self.page.layout.items.iter().enumerate() {
-            let y = item.y - self.page.scroll + BAR;
-            let is_visible = y + item.h.max(4) >= BAR && y <= window.height;
-            while let Some(mark) = marks.next_if(|mark| mark.item <= index) {
-                if let (Kind::Text { size, .. }, true) = (&item.kind, is_visible) {
-                    let width = |letters: usize| letters as i32 * size / 2;
-                    let color = if mark.number == self.search.current { 0xffb84d } else { 0xffe9a8 };
-                    window.fill(item.x + width(mark.from), y - 1, width(mark.to - mark.from), size + 3, color);
-                }
-            }
-            if !is_visible {
-                continue;
-            }
-            match &item.kind {
-                Kind::Text { text, size, bold, color, struck } => {
-                    if let Some((from, to)) = self.selection {
-                        let (start, end) = page::covered(index, text.chars().count(), from, to);
-                        if start < end {
-                            window.fill(item.x + start as i32 * size / 2, y - 1, (end - start) as i32 * size / 2, size + 3, 0xcdc7ff);
-                        }
-                    }
-                    window.styled(item.x, y, *size, *color, *bold, text);
-                    if item.node.is_some() {
-                        window.fill(item.x, y + size * 17 / 20 + 1, item.w, 1, 0xb9b3ee);
-                    }
-                    if *struck {
-                        window.fill(item.x, y + size * 11 / 20, item.w, 1, *color);
-                    }
-                }
-                Kind::Fill(color) => window.fill(item.x, y, item.w, item.h, *color),
-                Kind::Picture(node) => self.picture(item, *node, y),
-                Kind::Dot => window.circle(item.x, y, item.w, colors::DIM),
-                Kind::Field => self.field(item, y),
-                Kind::Anchor => {}
-            }
-        }
-        self.marks();
-        if let Some((top, height)) = thumb(window, self.page) {
-            window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
-        }
-    }
-
-    /// O que se vê por cima da página: onde uma ordem acabou de mexer e os números.
-    fn marks(&self) {
-        let (window, page) = (self.window, self.page);
-        let to_window = |y: i32| y - page.scroll + BAR;
-        for item in self.glow.map_or(Vec::new(), |node| page.numbers.parts(&page.document, &page.layout, node)) {
-            let (x, y, w, h) = (item.x - 5, to_window(item.y) - 5, item.w + 10, item.h + 10);
-            for (x, y, w, h) in [(x, y, w, 3), (x, y + h - 3, w, 3), (x, y, 3, h), (x + w - 3, y, 3, h)] {
-                window.fill(x, y, w, h, GLOW);
-            }
-        }
-        if !self.shows_numbers {
-            return;
-        }
-        for (number, _, item) in page.numbers.places(&page.document, &page.layout) {
-            // Por cima do canto, sem tapar a primeira letra.
-            let y = to_window(item.y) - if item.kind == Kind::Field { 8 } else { 13 };
-            if y < BAR - 14 || y > window.height {
-                continue;
-            }
-            let text = number.to_string();
-            let width = text.len() as i32 * 6 + 8;
-            let x = (item.x - 6).max(0);
-            window.fill(x - 1, y - 1, width + 2, 16, 0xffffff);
-            window.fill(x, y, width, 14, GLOW);
-            window.styled(x + 4, y + 1, 12, 0x2a1a00, true, &text);
-        }
-    }
-
-    fn picture(&self, item: &Item, node: usize, y: i32) {
-        let window = self.window;
-        match self.page.pictures.get(&node) {
-            Some(shown) if shown.width == item.w => {
-                // Só as linhas que se veem.
-                let first = (BAR - y).clamp(0, item.h);
-                let last = (window.height - y).clamp(first, item.h);
-                let part = &shown.pixels[(first * item.w) as usize..(last * item.w) as usize];
-                if !part.is_empty() {
-                    window.pixels(item.x, y + first, item.w, part);
-                }
-            }
-            _ => window.fill(item.x, y, item.w, item.h, colors::BOX),
-        }
-    }
-
-    fn field(&self, item: &Item, y: i32) {
-        let (window, size) = (self.window, self.size);
-        let Some(index) = item.node else { return };
-        let document = &self.page.document;
-        let value = page::value(document, &self.page.values, index);
-        let kind = page::field(document, index).unwrap_or(Field::Button);
-        let focused = self.focus == Focus::Field(index);
-        let border = if focused { ACCENT } else { 0xa9afc2 };
-        let (x, w, h) = (item.x, item.w, item.h);
-        if matches!(kind, Field::Submit | Field::Button) {
-            let (paper, ink) = match kind {
-                _ if document.is_disabled(index) => (0xeceef4, 0xa9afc2),
-                Field::Submit => (ACCENT, 0xffffff),
-                _ => (0xdcdff0, colors::TEXT),
-            };
-            window.rounded(x, y, w, h, paper);
-            window.text(x + 14, y + 6, size, ink, &page::button_label(document, index));
-            return;
-        }
-        window.fill(x, y, w, h, border);
-        window.fill(x + 1, y + 1, w - 2, h - 2, 0xffffff);
-        let room = ((w - 16) / (size / 2)).max(1) as usize;
-        match kind {
-            Field::Check | Field::Radio => {
-                if value.on {
-                    window.fill(x + 4, y + 4, w - 8, h - 8, ACCENT);
-                }
-            }
-            Field::Choice => {
-                let label = page::options(document, index).into_iter().find(|(_, other)| *other == value.text).map_or(value.text, |(label, _)| label);
-                window.text(x + 8, y + 6, size, colors::TEXT, &label.chars().take(room.saturating_sub(3)).collect::<String>());
-                window.text(x + w - size / 2 - 8, y + 6, size, colors::DIM, "↓");
-            }
-            Field::Area => {
-                let rows = ((h - 12) / (size + 4)).max(1) as usize;
-                // A escrever, vê-se o fim; senão, o princípio.
-                let lines: Vec<&str> = value.text.split('\n').collect();
-                let skip = if focused { lines.len().saturating_sub(rows) } else { 0 };
-                for (row, line) in lines.iter().skip(skip).take(rows).enumerate() {
-                    let count = line.chars().count();
-                    let shown: String = line.chars().skip(if focused { count.saturating_sub(room) } else { 0 }).take(room).collect();
-                    let top = y + 6 + row as i32 * (size + 4);
-                    window.text(x + 8, top, size, colors::TEXT, &shown);
-                    if focused && skip + row + 1 == lines.len() {
-                        window.fill(x + 8 + shown.chars().count() as i32 * (size / 2), top, 2, size, ACCENT);
-                    }
-                }
-            }
-            _ => {
-                let hidden = kind == Field::Secret;
-                let text = if focused { self.line.text() } else { &value.text };
-                if text.is_empty() && !focused {
-                    let hint = document.nodes[index].attribute("placeholder").unwrap_or("");
-                    window.text(x + 8, y + 6, size, 0xa9afc2, &hint.chars().take(room).collect::<String>());
-                } else {
-                    let text = if hidden { "•".repeat(text.chars().count()) } else { text.to_string() };
-                    let cursor = focused.then(|| self.line.after_cursor());
-                    draw_line(window, (x + 8, y + 6), room, size, colors::TEXT, &text, cursor);
-                }
-            }
-        }
-    }
-}
-
 /// Uma linha de texto que se pode estar a escrever: mostra a parte onde está o cursor,
 /// que se conta a partir do fim.
 fn draw_line(window: &Window, (x, y): (i32, i32), room: usize, size: i32, color: u32, text: &str, after_cursor: Option<usize>) {
@@ -675,21 +536,25 @@ impl Browser {
             pending: None,
             visits: 0,
             said: String::new(),
+            sheets: Vec::new(),
         };
         browser.page = browser.build(Place::Home, HOME);
         browser
     }
 
-    fn build(&self, place: Place, source: &str) -> Page {
-        let mut page = Page::new(place, Document::parse(source));
-        page.layout = page::arrange(&page.document, &page.sizes, self.window.width - SCROLL, self.size);
+    fn build(&mut self, place: Place, source: &str) -> Page {
+        let mut document = Document::parse(source);
+        document.complete(0);
+        let mut page = Page::new(place, document);
+        self.load_sheets(&mut page);
+        page.arrange(self.view(), None);
         page
     }
 
     /// As imagens novas, e as que passaram a ser outras.
     fn seek_pictures(&mut self) {
         let page = &mut self.page;
-        for (place, mut nodes) in pictures_of(&page.document, &page.place) {
+        for (place, mut nodes) in pictures_of(page) {
             nodes.retain(|node| page.wanted.get(node) != Some(&place));
             for node in &nodes {
                 page.sizes.remove(node);
@@ -743,6 +608,7 @@ impl Browser {
     /// Guarda a imagem no tamanho em que cada nó a mostra.
     fn keep(&mut self, picture: &Picture, nodes: &[usize], room: usize) {
         let mut done: Vec<((i32, i32), Rc<Shown>)> = Vec::new();
+        let zoom = self.size as f32 / 16.0;
         for item in &self.page.layout.items {
             let Kind::Picture(node) = item.kind else { continue };
             if !nodes.contains(&node) {
@@ -756,7 +622,9 @@ impl Browser {
                         continue;
                     }
                     self.page.dots += count;
-                    let shown = Rc::new(Shown { width: item.w, pixels: picture.scaled(item.w as usize, item.h as usize, colors::PAPER) });
+                    let look = self.page.layout.looks.get(node).and_then(Option::as_ref);
+                    let (fit, radius) = look.map_or_else(Default::default, |look| (look.fit, look.corners(item.w).0));
+                    let shown = Rc::new(Shown::fitted(picture, (item.w, item.h), fit, radius, zoom));
                     done.push(((item.w, item.h), shown.clone()));
                     shown
                 }
@@ -769,10 +637,10 @@ impl Browser {
     fn arrange_around(&mut self, line: i32) {
         self.selection = None;
         // O primeiro texto que se vê serve de referência.
-        let texts = |layout: &Layout| -> Vec<i32> { layout.items.iter().filter(|item| matches!(item.kind, Kind::Text { .. })).map(|item| item.y).collect() };
+        let texts = |layout: &Layout| -> Vec<i32> { layout.items.iter().filter(|item| item.pin == 0 && matches!(item.kind, Kind::Text { .. })).map(|item| item.y).collect() };
         let before = texts(&self.page.layout);
         let mark = before.iter().position(|y| *y >= line).filter(|_| line > 0);
-        self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
+        self.lay();
         let after = texts(&self.page.layout);
         if let Some(moved) = mark.and_then(|mark| Some(after.get(mark)? - before[mark])).filter(|_| before.len() == after.len()) {
             self.page.scroll += moved;
@@ -783,7 +651,9 @@ impl Browser {
     fn arrange(&mut self) {
         self.selection = None;
         let old = self.page.layout.height.max(1);
-        self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
+        self.lay();
+        // Com outro tamanho podem servir outras folhas.
+        self.page.wants_sheets = true;
         // As imagens que mudaram de tamanho pedem-se outra vez.
         let pictures = &self.page.pictures;
         let changed = |item: &Item| matches!(item.kind, Kind::Picture(node) if pictures.get(&node).is_some_and(|shown| shown.width != item.w));
@@ -801,6 +671,7 @@ impl Browser {
     fn scroll_by(&mut self, amount: i32) {
         let last = (self.page.layout.height - (self.window.height - BAR)).max(0);
         self.page.scroll = self.page.scroll.saturating_add(amount).clamp(0, last);
+        self.page.layout.hold(self.page.scroll);
     }
 
     /// Procura outra vez se a página ou o que se quer mudou.
@@ -866,7 +737,7 @@ impl Browser {
             self.number_things();
         }
         let window = &self.window;
-        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }.page();
+        Painter { window, page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }.page();
         window.fill(0, 0, window.width, BAR, PANEL);
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
@@ -956,6 +827,8 @@ impl Browser {
             None => {
                 self.seek_pictures();
                 self.start_scripts();
+                let document = &self.page.document;
+                self.tell_sheets((0..document.nodes.len()).filter(|node| document.nodes[*node].name == "link").collect());
             }
         }
         if !fragment.is_empty() {
@@ -1090,14 +963,16 @@ impl Browser {
     }
 
     fn reload(&mut self) -> Next {
+        self.sheets.clear();
         Next::Go(self.page.place.clone(), None)
     }
 
     /// Salta para o sítio da página com este nome.
     fn jump(&mut self, name: &str) {
-        let nodes = &self.page.document.nodes;
-        let is_it = |node: usize| nodes[node].attribute("id") == Some(name) || nodes[node].name == "a" && nodes[node].attribute("name") == Some(name);
-        let found = self.page.layout.items.iter().find(|item| item.kind == Kind::Anchor && item.node.is_some_and(is_it)).map(|item| item.y);
+        let document = &self.page.document;
+        let nodes = &document.nodes;
+        let is_it = |node: &usize| nodes[*node].attribute("id") == Some(name) || nodes[*node].name == "a" && nodes[*node].attribute("name") == Some(name);
+        let found = document.inside(0).into_iter().find(is_it).and_then(|node| page::place(document, &self.page.layout, node)).map(|area| area.y);
         if let Some(y) = found.or((name == "top" || name.is_empty()).then_some(0)) {
             self.page.scroll = y;
             self.scroll_by(0);
@@ -1110,7 +985,7 @@ impl Browser {
             self.jump(name);
             return Next::Draw;
         }
-        match self.page.place.join(&link) {
+        match self.page.join(&link) {
             Some(place) => {
                 let (_, name) = link.split_once('#').unwrap_or((&link, ""));
                 if place == self.page.place && !name.is_empty() {
@@ -1139,7 +1014,7 @@ impl Browser {
         let data = page::encode_form(document, &self.page.values, form, pressed);
         let action = document.nodes[form].attribute("action").unwrap_or("");
         let is_post = document.nodes[form].attribute("method").is_some_and(|method| method.eq_ignore_ascii_case("post"));
-        match self.page.place.join(action) {
+        match self.page.join(action) {
             Some(place) if is_post => Next::Go(place, Some(data)),
             Some(Place::Web(mut url)) => {
                 url.path = format!("{}?{data}", url.path.split('?').next().unwrap_or("/"));
@@ -1160,8 +1035,13 @@ impl Browser {
             Field::Check => {
                 let value = page::value(document, &self.page.values, node);
                 self.page.values.insert(node, Value { on: !value.on, ..value });
+                // Há páginas em que marcar uma caixa abre um menu.
+                self.arrange_around(self.page.scroll);
             }
-            Field::Radio => page::choose(document, &mut self.page.values, node),
+            Field::Radio => {
+                page::choose(document, &mut self.page.values, node);
+                self.arrange_around(self.page.scroll);
+            }
             Field::Choice => self.choose_next(node),
             Field::Submit => return self.submit_from(node, Some(node)),
             Field::Button => self.status = String::from("Este botão não faz nada: a página não diz o quê."),
@@ -1228,6 +1108,10 @@ impl Browser {
         self.focus = Focus::Page;
         match self.pointed_at(x, y) {
             Some((node, true)) => self.press_field(node),
+            Some((node, false)) if self.page.document.nodes[node].name == "summary" => {
+                self.unfold(node);
+                Next::Draw
+            }
             Some((node, false)) => self.follow(node),
             None => {
                 self.press_text(x, y);
@@ -1236,12 +1120,40 @@ impl Browser {
         }
     }
 
-    /// A ligação ou o campo debaixo do rato, e se é um campo.
+    /// A ligação, o título que se abre ou o campo debaixo do rato, e se é um campo.
     fn pointed_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
-        let at = y - BAR + self.page.scroll;
-        let hit = |item: &&Item| (item.x..item.x + item.w).contains(&x) && (item.y - 3..item.y + item.h + 3).contains(&at);
-        let found = self.page.layout.items.iter().filter(|item| item.node.is_some() && item.kind != Kind::Anchor).find(hit)?;
-        Some((found.node?, found.kind == Kind::Field))
+        let document = &self.page.document;
+        let mut at = page::at(document, &self.page.layout, x, y - BAR + self.page.scroll);
+        while let Some(node) = at {
+            let element = &document.nodes[node];
+            if page::field(document, node).is_some_and(|field| field != Field::Hidden) {
+                return Some((node, true));
+            }
+            // O texto ao lado de um campo também serve para lhe acertar.
+            if element.name == "label" {
+                let wanted = element.attribute("for");
+                let is_it = |other: &usize| page::field(document, *other).is_some_and(|field| field != Field::Hidden) && (wanted.is_none() || document.nodes[*other].attribute("id") == wanted);
+                return document.inside(if wanted.is_some() { 0 } else { node }).into_iter().find(is_it).map(|field| (field, true));
+            }
+            if element.name == "a" && element.attribute("href").is_some() || element.name == "summary" {
+                return Some((node, false));
+            }
+            at = element.parent;
+        }
+        None
+    }
+
+    /// Abre ou fecha um `<details>`.
+    fn unfold(&mut self, title: usize) {
+        let document = &mut self.page.document;
+        let Some(details) = document.nodes[title].parent.filter(|outer| document.nodes[*outer].name == "details") else { return };
+        let attributes = &mut document.nodes[details].attributes;
+        let count = attributes.len();
+        attributes.retain(|(name, _)| name != "open");
+        if attributes.len() == count {
+            attributes.push((String::from("open"), String::new()));
+        }
+        self.arrange_around(self.page.scroll);
     }
 
     /// Começa a escolher texto. Duas vezes no mesmo sítio escolhe a palavra.
@@ -1297,7 +1209,7 @@ impl Browser {
                     self.focus_on(Focus::Field(node));
                     names.extend([abi::PASTE_LABEL, ""]);
                 }
-                Some((node, false)) => {
+                Some((node, false)) if self.page.document.nodes[node].name == "a" => {
                     self.pointed = Some(node);
                     names.extend([OPEN, COPY_LINK, ""]);
                 }
@@ -1322,7 +1234,7 @@ impl Browser {
             OPEN => return self.pointed.map_or(Next::Nothing, |node| self.follow(node)),
             COPY_LINK => {
                 let link = self.pointed.and_then(|node| self.page.document.nodes[node].attribute("href")).map(str::trim);
-                let full = link.map(|link| self.page.place.join(link).map_or(link.to_string(), |place| place.show()));
+                let full = link.map(|link| self.page.join(link).map_or(link.to_string(), |place| place.show()));
                 self.copy(full);
             }
             COPY => self.copy(self.selected()),
@@ -1464,10 +1376,13 @@ impl Browser {
                 continue;
             }
             self.tell();
+            if core::mem::take(&mut self.page.wants_sheets) {
+                self.add_sheets();
+            }
             self.report();
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
-            let is_loading = !self.page.waiting.is_empty();
+            let is_loading = !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
             let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading { 0 } else { self.spare_time().min(self.nap()) })) else {
                 let is_time = system::time() >= drawn + FRAME;
@@ -1478,6 +1393,9 @@ impl Browser {
                     self.is_old = false;
                     self.draw();
                     drawn = system::time();
+                } else if self.page.waiting.is_empty() && is_loading {
+                    self.load_backdrop();
+                    self.is_old = true;
                 } else if is_loading {
                     self.load_picture();
                     self.is_old = true;
@@ -1528,18 +1446,18 @@ impl Browser {
 }
 
 /// As imagens de uma página, cada uma com os nós onde aparece.
-fn pictures_of(document: &Document, place: &Place) -> VecDeque<(Place, Vec<usize>)> {
+fn pictures_of(page: &Page) -> VecDeque<(Place, Vec<usize>)> {
     let mut found: VecDeque<(Place, Vec<usize>)> = VecDeque::new();
+    let document = &page.document;
     let all = document.inside(0).into_iter().map(|index| (index, &document.nodes[index]));
     for (index, node) in all.filter(|(_, node)| node.name == "img") {
         // Muitos sites só põem a imagem verdadeira quando se chega perto dela.
         let real = node.attribute("src").filter(|link| !link.starts_with("data:"));
         let Some(link) = real.or(node.attribute("data-src")).or(node.attribute("data-original")) else { continue };
-        let name = link.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-        if [".svg", ".webp", ".avif", ".ico"].iter().any(|end| name.ends_with(end)) {
+        if !sheets::is_readable(link) {
             continue;
         }
-        let Some(from) = place.join(link) else { continue };
+        let Some(from) = page.join(link) else { continue };
         match found.iter().position(|(other, _)| *other == from) {
             Some(known) => found[known].1.push(index),
             None if found.len() < MAX_PICTURES => found.push_back((from, Vec::from([index]))),
@@ -1622,6 +1540,8 @@ fn main() {
         println!("O navegador precisa do ambiente de trabalho.");
         return;
     };
+    // A arrumação das páginas anda por dentro das caixas até onde a pilha deixar.
+    layout::FLOOR.store(system::stack_limit() + (32 << 10), core::sync::atomic::Ordering::Relaxed);
     let mut browser = Browser::new(window);
     let argument = system::arguments();
     if let Some(place) = understand(&argument).filter(|place| *place != Place::Home) {

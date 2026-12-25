@@ -97,6 +97,24 @@ falhou: não há a opção "50"; há 37, 38, 39, 40, 41
 
 Se o clique não fez nada, também o diz. É melhor saber do que ficar a pensar que resultou.
 
+## As cores e a arrumação dos sites
+
+Cada site diz como quer aparecer: as cores, os tamanhos, o que fica ao lado de quê. O navegador segue esses pedidos, e a página fica como quem a fez a pensou.
+
+![Uma página com cores, caixas e um menu](imagens/navegador-cores.png)
+
+Para experimentar sem internet, escreve no terminal:
+
+```
+abrir /exemplos/cafe.html
+```
+
+É uma página de um café a fingir. Abre o mesmo ficheiro no Editor, muda uma das cores que estão logo ao princípio, guarda, e carrega no `R` do navegador. Assim também dá para fazeres aqui os teus próprios sites.
+
+- Uma página que não peça cor nenhuma aparece simples, com as letras e as cores do vibeOS.
+- Se encolheres a janela, as colunas passam para baixo umas das outras, se o site estiver preparado para isso.
+- `ler` continua a dar o mesmo texto limpo, seja qual for o aspeto da página.
+
 ## O resto do navegador
 
 - **Páginas com programas.** Muitos sites são feitos com programas que correm dentro da página (JavaScript). O vibeOS corre-os com um motor próprio, e páginas feitas com React, Vue ou jQuery funcionam.
@@ -108,7 +126,8 @@ Se o clique não fez nada, também o diz. É melhor saber do que ficar a pensar 
 
 ## O que ainda falta
 
-- As cores e a arrumação que os sites pedem (CSS). Por isso muitos aparecem simples, em texto corrido.
+- As coisas que se mexem sozinhas ou mudam quando o rato lhes passa por cima.
+- Alguns desenhos e ícones (os que vêm em SVG), e as letras próprias de cada site: aqui usam-se sempre as do vibeOS.
 - Vídeo e som dentro das páginas.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.
 - O cadeado das páginas seguras foi feito aqui e ninguém de fora o conferiu. Serve para ler e experimentar. **Não o uses com palavras-passe a sério.**

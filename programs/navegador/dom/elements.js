@@ -414,7 +414,7 @@
 
   const BLOCKS = new Set("address article aside blockquote center dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main menu nav ol p pre section summary table tbody tfoot thead tr ul".split(" "));
   const HIDDEN = new Set(["script", "style", "template", "head", "noscript", "title", "meta", "link", "option", "textarea"]);
-  const isHidden = (node) => d.get(node, "hidden") !== null || /display:\s*none/i.test(d.get(node, "style") ?? "");
+  const isHidden = (node) => d.get(node, "hidden") !== null || /display:\s*none/i.test(d.get(node, "style") ?? "") || isConnected(node) && d.look(node, "display") === "none";
   // O texto como se vê, com uma linha para cada bloco.
   const wordsOf = (node) => {
     let out = "";
@@ -449,7 +449,8 @@
     get style() { return styleOf(this); }
     set style(text) { this.style.cssText = text; }
     get dataset() { return datasetOf(this); }
-    get innerText() { return wordsOf(this); }
+    // De uma coisa que não se vê, conta o texto todo.
+    get innerText() { return isConnected(this) && d.look(this, "display") === "none" ? this.textContent : wordsOf(this); }
     set innerText(text) {
       empty(this);
       String(text ?? "").split("\n").forEach((line, at) => {
@@ -760,13 +761,16 @@
   class HTMLStyleElement extends HTMLElement {
     get sheet() {
       return once(this, "sheet", () => {
+        // Cada regra nova é um bocado de texto dentro da etiqueta.
         const cssRules = [];
         const insertRule = (rule, at = 0) => {
-          cssRules.splice(at, 0, { cssText: rule });
-          insert(this, d.create("", rule + "\n"), null);
+          const text = d.create("", rule + "\n");
+          insert(this, text, cssRules[at]?.text ?? null);
+          cssRules.splice(at, 0, { cssText: rule, text });
           return at;
         };
-        return { cssRules, rules: cssRules, insertRule, deleteRule: (at) => void cssRules.splice(at, 1), ownerNode: this, disabled: false };
+        const deleteRule = (at) => { for (const { text } of cssRules.splice(at, 1)) remove(text); };
+        return { cssRules, rules: cssRules, insertRule, deleteRule, ownerNode: this, disabled: false };
       });
     }
   }

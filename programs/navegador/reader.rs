@@ -60,7 +60,9 @@ impl Numbers {
         let by_itself = |node: &usize| {
             let element = &document.nodes[*node];
             let role = element.attribute("role").unwrap_or("");
-            element.attribute("onclick").is_some()
+            let opens = element.name == "summary" && element.parent.is_some_and(|outer| document.nodes[outer].name == "details");
+            opens
+                || element.attribute("onclick").is_some()
                 || matches!(role, "button" | "link" | "tab" | "menuitem" | "checkbox" | "switch" | "option")
         };
         let is_usual = |node: usize| is_link(document, node) || page::field(document, node).is_some_and(|field| field != Field::Hidden);
@@ -101,8 +103,8 @@ impl Numbers {
     /// A coisa de que este bocado da página faz parte.
     fn target(&self, document: &Document, item: &Item) -> Option<usize> {
         match item.kind {
-            Kind::Anchor | Kind::Fill(_) | Kind::Dot => return None,
-            Kind::Field => return item.node,
+            Kind::Anchor | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
+            Kind::Field(_) => return item.node,
             _ if item.node.is_some() => return item.node,
             _ => {}
         }
@@ -249,11 +251,11 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
                 }
             }
             Kind::Text { text, .. } => text.to_string(),
-            Kind::Dot => String::from("-"),
-            Kind::Field => String::new(),
-            Kind::Fill(_) | Kind::Anchor | Kind::Picture(_) => continue,
+            Kind::Dot(_) => String::from("-"),
+            Kind::Field(_) => String::new(),
+            Kind::Fill(_) | Kind::Panel(_) | Kind::Anchor | Kind::Picture(_) => continue,
         };
-        let is_list = item.kind == Kind::Dot && out.rsplit('\n').next().is_some_and(|line| line.starts_with("- "));
+        let is_list = matches!(item.kind, Kind::Dot(_)) && out.rsplit('\n').next().is_some_and(|line| line.starts_with("- "));
         let gap = if is_list { "\n" } else { last.map_or("", |last| between(last, item)) };
         let is_same = open.is_some_and(|(open, _)| Some(open) == node);
         if let (Some((node, from)), false) = (open, is_same) {

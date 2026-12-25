@@ -223,6 +223,8 @@ struct Desktop {
     early: Option<(Vec<Event>, u64)>,
     /// O menu aberto.
     menu: Option<Menu<Action>>,
+    /// A janela que fica à frente das que se abrirem, e até quando.
+    writer: Option<(WindowId, u64)>,
 }
 
 static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
@@ -330,6 +332,24 @@ pub fn bring_forward(id: WindowId) {
         }
     });
     signal();
+}
+
+/// O mesmo, mas `writer` fica à frente dela e não perde o teclado, nem por um instante.
+pub fn bring_behind(id: WindowId, writer: Option<WindowId>) {
+    with(|desktop| {
+        for id in [Some(id), writer].into_iter().flatten() {
+            if let Some(index) = desktop.position(id).filter(|index| desktop.windows[*index].table == desktop.table) {
+                desktop.raise(index);
+            }
+        }
+    });
+    signal();
+}
+
+/// Nos próximos milésimos, se esta janela for a da frente, as que se abrirem ficam por trás
+/// dela: quem lá está a escrever continua a escrever.
+pub fn keep_in_front(id: WindowId, time: u64) {
+    with(|desktop| desktop.writer = Some((id, clock::milliseconds() + time)));
 }
 
 fn with<T>(action: impl FnOnce(&mut Desktop) -> T) -> Option<T> {
@@ -473,6 +493,7 @@ pub fn init() -> bool {
         pins: Vec::new(),
         early: None,
         menu: None,
+        writer: None,
     });
     front.fill(bounds, 0);
     // A placa lê estes pontos para sempre: nunca podem ser libertados.
@@ -1459,7 +1480,13 @@ impl Window {
             if let (true, Some((early, _)), Some(window)) = (bare, desktop.early.take(), desktop.windows.last_mut()) {
                 early.into_iter().for_each(|event| window.send(event));
             }
-            desktop.damage_window(desktop.windows.len() - 1);
+            let last = desktop.windows.len() - 1;
+            let is_kept = |(writer, end): (WindowId, u64)| last > 0 && writer == desktop.windows[last - 1].id && clock::milliseconds() < end;
+            if !bare && desktop.writer.is_some_and(is_kept) {
+                desktop.windows.swap(last - 1, last);
+                desktop.damage_window(last - 1);
+            }
+            desktop.damage_window(last);
             desktop.damage_names();
             if let Some(previous) = desktop.windows.len().checked_sub(2) {
                 desktop.damage_window(previous);

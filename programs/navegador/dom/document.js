@@ -39,7 +39,7 @@
     get doctype() { return { name: "html", publicId: "", systemId: "", nodeType: 10 }; }
     get scrollingElement() { return this.documentElement; }
     get fullscreenElement() { return null; }
-    get styleSheets() { return listed([]); }
+    get styleSheets() { return listed(d.select(this, "style", false).map((style) => style.sheet)); }
     get adoptedStyleSheets() { return own(this).sheets ?? []; }
     set adoptedStyleSheets(sheets) { own(this).sheets = sheets; }
     get fonts() { return { ready: Promise.resolve(), status: "loaded", load: async () => [], check: () => true, add: nothing, addEventListener: nothing }; }

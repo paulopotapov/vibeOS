@@ -1,0 +1,56 @@
+/* O aspeto de cada etiqueta quando a página não diz nada, como nos outros navegadores. */
+address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset, figcaption, figure, footer, form,
+h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, pre, search, section, summary, ul, xmp { display: block }
+[hidden], area, audio, base, canvas, datalist, dialog:not([open]), embed, frame, frameset, head, iframe, link, map, math, meta, noembed, noframes,
+object, param, picture source, rp, script, style, svg, template, title, track, video, input[type=hidden] { display: none }
+li { display: list-item }
+input, textarea, select, button { display: inline-block }
+table { display: table; border-spacing: 2px; text-indent: 0; box-sizing: border-box }
+tbody, thead, tfoot { display: table-row-group; vertical-align: middle }
+tr { display: table-row; vertical-align: inherit }
+td, th { display: table-cell; padding: 1px; vertical-align: inherit }
+col, colgroup { display: table-column }
+caption { display: table-caption; text-align: center }
+th { font-weight: bold; text-align: center }
+body { margin: 8px }
+p, dl { margin: 1em 0 }
+figure { margin: 1em 40px }
+blockquote { margin: 1em 40px }
+center { text-align: -webkit-center }
+hr { margin: .5em auto; border: 1px solid; border-color: #9a9a9a #eee #eee #9a9a9a; color: gray }
+h1 { font-size: 2em; margin: .67em 0 }
+h2 { font-size: 1.5em; margin: .83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h4 { margin: 1.33em 0 }
+h5 { font-size: .83em; margin: 1.67em 0 }
+h6 { font-size: .67em; margin: 2.33em 0 }
+h1, h2, h3, h4, h5, h6, b, strong { font-weight: bold }
+i, em, cite, var, dfn, address { font-style: italic }
+ul, ol, menu { margin: 1em 0; padding-left: 40px }
+ol { list-style-type: decimal }
+ul ul, ol ul { list-style-type: circle }
+ul ul, ul ol, ol ul, ol ol { margin: 0 }
+dd { margin-left: 40px }
+pre, listing, xmp { white-space: pre; margin: 1em 0 }
+code, kbd, samp, tt, pre { font-size: .8125em }
+pre code, pre kbd, pre samp, code code { font-size: 1em }
+small { font-size: smaller }
+big { font-size: larger }
+sub { vertical-align: sub; font-size: smaller }
+sup { vertical-align: super; font-size: smaller }
+s, del, strike { text-decoration: line-through }
+u, ins { text-decoration: underline }
+mark { background: yellow; color: black }
+nobr { white-space: nowrap }
+q::before { content: open-quote }
+q::after { content: close-quote }
+a:link { color: #0000ee; text-decoration: underline }
+fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
+input, textarea, select, button { font-size: 13.3333px; font-weight: 400; color: black; text-align: start; line-height: normal; text-indent: 0; text-transform: none; box-sizing: border-box; white-space: nowrap }
+input, textarea { padding: 1px 2px; border: 1px solid #767676; background-color: white }
+select { padding: 1px 4px; border: 1px solid #767676; background-color: white; border-radius: 3px }
+button, input[type=submit], input[type=button], input[type=reset], input[type=image], input[type=file] { padding: 1px 6px; border: 1px solid #767676; text-align: center; background-color: #efefef; border-radius: 3px }
+input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0 }
+details > summary:first-of-type::before { content: "▸ " }
+details[open] > summary:first-of-type::before { content: "▾ " }
+details:not([open]) > :not(summary) { display: none }

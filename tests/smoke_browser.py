@@ -252,6 +252,19 @@ def run(qemu: str, image: str, folder: str) -> None:
         time.sleep(0.5)
         check("e uma do disco", plum(100 * 60)())
 
+        # As folhas de estilo, uma dentro da outra, e o que elas pedem.
+        PAGES["/vestida"] = ("text/html", "<link rel=stylesheet href=/estilos/uma.css><header>cimo</header><main>meio</main><aside></aside>")
+        PAGES["/estilos/uma.css"] = ("text/css", "@import 'outra.css'; main { height: 3000px } aside { position: fixed; left: 0; bottom: 0; width: 60px; height: 40px }")
+        PAGES["/estilos/outra.css"] = ("text/css", "aside { background: #123456 } header { width: 100px; height: 50px; background: url(../fundo.png) center/cover }")
+        PAGES["/fundo.png"] = ("image/png", png(30, 30, 0x654321))
+        size = lambda color: vm.picture().count(color, (x, y, 960, 620))
+        went("uma página com folhas de estilo", "/estilos/outra.css", lambda: address(f"{home}/vestida"))
+        eventually("com o que elas pedem", lambda: "/fundo.png" in asked)
+        # As letras tapam um bocadinho.
+        eventually("vê-se tudo", lambda: 60 * 40 - 200 <= size(0x123456) <= 60 * 40 and 100 * 50 - 200 <= size(0x654321) <= 100 * 50)
+        vm.keys("end")
+        eventually("e o que está preso à janela não desce", lambda: size(0x654321) == 0 and size(0x123456) >= 60 * 40 - 200)
+
         # Os programas das páginas.
         told = lambda what: lambda: f"/diz?{what}" in asked
         PAGES["/programa"] = ("text/html", PROGRAM.replace("OUTRO", f"https://{secure}"))

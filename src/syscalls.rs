@@ -7,7 +7,7 @@ use core::mem::ManuallyDrop;
 
 use crate::abi::*;
 use crate::arch::IrqGuard;
-use crate::canvas::{Canvas, Rect, Style};
+use crate::canvas::{Canvas, Paint, Rect, Style};
 use crate::desktop::{self, Event, Window};
 use crate::fs;
 use crate::http::Stream;
@@ -474,6 +474,12 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
         ROUNDED => program.window()?.canvas.rounded(area, 8, color, 255),
         CIRCLE if w >= 0 => program.window()?.canvas.circle(x, y, w, color),
         LINE => program.window()?.canvas.line((x, y), (w, h), color),
+        PANEL => {
+            let (alpha, radius, edge) = (data as u32 & 0xff, data as i32 >> 8 & 0xfff, (data >> 20) as i32 & 0xfff);
+            let to = if len & PANEL_FADES != 0 { len as u32 & 0xff_ffff } else { color };
+            program.window()?.canvas.panel(area, (radius, (data >> 32) as u8), edge, Paint { from: color, to, is_across: len & PANEL_ACROSS != 0, alpha });
+        }
+        CLIP => program.window()?.canvas.set_clip(area),
         _ => return Err(BAD_ARGUMENT),
     }
     Ok(0)

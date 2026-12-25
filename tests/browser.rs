@@ -1,7 +1,15 @@
 //! O navegador sem a janela: ler HTML, arrumar a página e mandar formulários.
 
+use crate::css::{Styles, View};
 use crate::html::{decode, Document};
-use crate::page::{arrange, encode_form, Item, Kind, Sizes, Values};
+use crate::page::{self, encode_form, Item, Kind, Layout, Sizes, Values};
+use crate::selector::Now;
+
+/// Arruma uma página com os estilos que ela traz escritos.
+pub fn arrange(document: &Document, sizes: &Sizes, width: i32, size: i32) -> Layout {
+    thread_local!(static STYLES: std::cell::RefCell<Styles> = std::cell::RefCell::default());
+    STYLES.with_borrow_mut(|styles| page::arrange(document, sizes, styles, Now::default(), View { width, height: 600, size }))
+}
 
 fn items(source: &str, width: i32) -> Vec<Item> {
     arrange(&Document::parse(source), &Sizes::new(), width, 16).items

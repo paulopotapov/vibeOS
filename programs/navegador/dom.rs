@@ -12,6 +12,7 @@ use super::http::{Cookies, Url};
 use super::js::library;
 use super::js::machine::{Call, Machine};
 use super::js::value::*;
+use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::selector::{Now, Selector};
 
@@ -54,6 +55,7 @@ pub struct World {
     pub values: Values,
     pub sizes: Sizes,
     pub layout: Layout,
+    pub styles: Styles,
     /// A arrumação já não é a da página que está em `document`.
     pub is_old: bool,
     /// Algo mudou desde que o navegador olhou.
@@ -90,8 +92,19 @@ impl World {
     /// Arruma a página outra vez, se for preciso.
     pub fn settle(&mut self) {
         if core::mem::take(&mut self.is_old) {
-            self.layout = page::arrange(&self.document, &self.sizes, self.width, self.size);
+            self.arrange();
         }
+    }
+
+    pub fn view(&self) -> View {
+        View { width: self.width, height: self.height, size: self.size }
+    }
+
+    pub fn arrange(&mut self) {
+        let now = Now { focus: self.focus, values: Some(&self.values) };
+        let view = self.view();
+        self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
+        self.layout.hold(self.scroll);
     }
 
     fn touch(&mut self) {
@@ -100,21 +113,14 @@ impl World {
     }
 
     /// Onde está um nó na folha: o retângulo que tem lá dentro tudo o que é dele.
-    fn place(&mut self, node: usize) -> Option<(i32, i32, i32, i32)> {
+    pub fn place(&mut self, node: usize) -> Option<(i32, i32, i32, i32)> {
         self.settle();
-        let all: alloc::collections::BTreeSet<usize> = self.document.inside(node).into_iter().collect();
-        let mine = self.layout.items.iter().filter(|item| all.contains(&item.source) && (item.w, item.h) != (0, 0));
-        let mine: Vec<&page::Item> = mine.collect();
-        // Um sítio com nome não ocupa lugar nenhum, mas está em algum lado.
-        let mark = self.layout.items.iter().find(|item| item.kind == page::Kind::Anchor && item.node == Some(node)).filter(|_| mine.is_empty());
-        let edges = mine.into_iter().chain(mark).map(|item| (item.x, item.y, item.x + item.w, item.y + item.h));
-        let whole = edges.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
-        Some((whole.0, whole.1, whole.2 - whole.0, whole.3 - whole.1))
+        page::place(&self.document, &self.layout, node).map(|area| (area.x, area.y, area.w, area.h))
     }
 
     fn at(&mut self, x: i32, y: i32) -> Option<usize> {
         self.settle();
-        page::at(&self.layout, x, y)
+        page::at(&self.document, &self.layout, x, y)
     }
 }
 
@@ -456,7 +462,8 @@ const FIELDS: library::Methods<'static> = &[
             value.on = on;
             page.values.insert(node, value);
         }
-        page.is_changed = true;
+        // Há páginas em que marcar uma caixa abre um menu.
+        page.touch();
         Ok(Value::Undefined)
     }),
     ("forget", 1, |machine, call| {
@@ -497,6 +504,27 @@ const PLACES: library::Methods<'static> = &[
         let place = page.place(node).map(|(x, y, w, h)| [x, y - scroll, w, h]);
         Ok(place.map_or(Value::Null, |place| machine.list(place.iter().map(|number| f64::from(*number).into()).collect()).into()))
     }),
+    // O aspeto de um nó: o que uma propriedade vale, ou nada se não se seguir.
+    ("look", 2, |machine, call| {
+        let (node, name) = (node(machine, call, 0)?, text(machine, call, 1)?);
+        let page = world(machine);
+        page.settle();
+        let look = page.layout.looks.get(node).cloned().flatten();
+        let Some(look) = look else { return Ok(if name == "display" { "none".into() } else { Value::Null }) };
+        if name.starts_with("--") {
+            return Ok(look.letters.names.get(&name[..]).map_or(Value::Null, |value| value[..].into()));
+        }
+        Ok(look.show(&name).map_or(Value::Null, |value| value[..].into()))
+    }),
+    ("media", 1, |machine, call| {
+        let text = text(machine, call, 0)?;
+        let view = world(machine).view();
+        Ok(css::media(&text, &view).into())
+    }),
+    ("supports", 1, |machine, call| {
+        let text = text(machine, call, 0)?;
+        Ok(css::supports_all(&text).into())
+    }),
     ("natural", 1, |machine, call| {
         let node = node(machine, call, 0)?;
         let (w, h) = world(machine).sizes.get(&node).copied().unwrap_or((0, 0));
@@ -522,6 +550,7 @@ const PLACES: library::Methods<'static> = &[
         let scroll = (y as i32).clamp(0, (page.layout.height - page.height).max(0));
         page.is_changed |= scroll != page.scroll;
         page.scroll = scroll;
+        page.layout.hold(scroll);
         Ok(Value::Undefined)
     }),
 ];

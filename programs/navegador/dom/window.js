@@ -59,55 +59,34 @@
 
   // ---- O aspeto das coisas.
 
-  const CSS = { escape, supports: () => false };
-  const fits = (rule) => {
-    const [name, value = ""] = rule.split(":").map((part) => part.trim());
-    const [width, height] = d.view();
-    const size = parseFloat(value) * (/r?em$/.test(value) ? 16 : 1);
-    switch (name) {
-      case "min-width": return width >= size;
-      case "max-width": return width <= size;
-      case "min-height": return height >= size;
-      case "max-height": return height <= size;
-      case "prefers-color-scheme": return value === "light";
-      case "prefers-reduced-motion": return value === "reduce" || value === "";
-      case "orientation": return value === (width >= height ? "landscape" : "portrait");
-      case "hover": case "any-hover": return value === "hover" || value === "";
-      case "pointer": case "any-pointer": return value === "fine" || value === "";
-    }
-    return false;
-  };
+  const CSS = { escape, supports: (name, value) => d.supports(value === undefined ? String(name) : `${name}: ${value}`) };
   class MediaQueryList extends EventTarget {
     constructor(text) {
       super();
       this.media = String(text);
     }
-    get matches() {
-      return this.media.split(",").some((one) => {
-        const isGood = !/\bprint\b/.test(one) && [...one.matchAll(/\(([^()]*)\)/g)].every(([, rule]) => fits(rule));
-        return isGood !== /^\s*not\b/.test(one);
-      });
-    }
+    get matches() { return d.media(this.media); }
     addListener(work) { this.addEventListener("change", work); }
     removeListener(work) { this.removeEventListener("change", work); }
   }
   accessors(MediaQueryList.prototype, ["change"]);
-  const INLINE = new Set("a abbr b bdi bdo br cite code data dfn em i img kbd label mark q s samp small span strong sub sup time u var".split(" "));
-  const DISPLAYS = { table: "table", tr: "table-row", td: "table-cell", th: "table-cell", tbody: "table-row-group", thead: "table-header-group", li: "list-item", button: "inline-block", input: "inline-block", select: "inline-block", textarea: "inline-block" };
+  // O que o arrumador da página não segue, e por isso é sempre o normal.
   const LOOKS = {
-    visibility: "visible", opacity: "1", position: "static", float: "none", color: "rgb(35, 38, 47)", "background-color": "rgba(0, 0, 0, 0)", "background-image": "none", "font-size": "16px",
-    "font-weight": "400", "font-style": "normal", "font-family": "monospace", "line-height": "normal", "text-align": "start", direction: "ltr", overflow: "visible", "overflow-x": "visible",
-    "overflow-y": "visible", "box-sizing": "content-box", "z-index": "auto", transform: "none", "white-space": "normal", "transition-duration": "0s", "transition-delay": "0s",
-    "transition-property": "all", "animation-name": "none", "animation-duration": "0s", "animation-delay": "0s", content: "normal", cursor: "auto", "pointer-events": "auto",
+    "background-image": "none", "font-family": "monospace", direction: "ltr", transform: "none", "transition-duration": "0s", "transition-delay": "0s", "transition-property": "all",
+    "animation-name": "none", "animation-duration": "0s", "animation-delay": "0s", cursor: "auto", "pointer-events": "auto",
   };
   const getComputedStyle = (node) => {
+    const points = (name) => parseFloat(d.look(node, name)) || 0;
     const read = (name) => {
-      const written = styleOf(node).getPropertyValue(name);
-      if (name === "display") return isHidden(node) || HIDDEN.has(d.name(node)) && !["option", "textarea"].includes(d.name(node)) ? "none" : written || DISPLAYS[d.name(node)] || (INLINE.has(d.name(node)) ? "inline" : "block");
-      if (written && !/%|em$|auto/.test(written)) return written;
-      if (name === "width" || name === "height") return `${node.getBoundingClientRect()[name]}px`;
-      if (/^(margin|padding|top|left|right|bottom)|-width$/.test(name)) return "0px";
-      return LOOKS[name] ?? (name.endsWith("-style") ? "none" : "");
+      const known = d.look(node, name);
+      if (name === "width" || name === "height") {
+        const box = d.look(node, "display") !== "none" && d.look(node, "display") !== "inline" && d.box(node);
+        if (!box) return known ?? "auto";
+        const sides = name === "width" ? ["left", "right"] : ["top", "bottom"];
+        const edges = d.look(node, "box-sizing") === "border-box" ? 0 : sides.reduce((sum, side) => sum + points(`padding-${side}`) + points(`border-${side}-width`), 0);
+        return `${Math.max(box[name === "width" ? 2 : 3] - edges, 0)}px`;
+      }
+      return known ?? (name.startsWith("--") ? "" : styleOf(node).getPropertyValue(name) || LOOKS[name] || (name.endsWith("-style") ? "none" : ""));
     };
     return new Proxy(create(CSSStyleDeclaration.prototype), {
       get: (target, name) => {

@@ -35,6 +35,8 @@ enum Task {
     Program(usize),
     Stage(&'static str),
     Import { name: String, from: String, promise: Ref },
+    /// Chegou a folha de estilo que este nó pedia.
+    Sheet(usize),
 }
 
 /// Um pedido de dados a um site.
@@ -176,6 +178,7 @@ impl Browser {
         swap(&mut page.values, &mut world.values);
         swap(&mut page.sizes, &mut world.sizes);
         swap(&mut page.layout, &mut world.layout);
+        swap(&mut page.styles, &mut world.styles);
         swap(&mut page.scroll, &mut world.scroll);
         swap(&mut self.session.cookies, &mut world.cookies);
         swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
@@ -213,7 +216,7 @@ impl Browser {
             self.page.script = Some(script);
         }
         if is_old {
-            self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
+            self.lay();
         }
         if is_changed {
             self.refresh();
@@ -236,6 +239,7 @@ impl Browser {
             page.pictures.remove(node);
             page.wanted.remove(node);
             page.numbers.forget(*node);
+            page.styles.forget(*node);
         }
         if !page.document.dropped.is_empty() {
             let gone: alloc::collections::BTreeSet<usize> = page.document.dropped.iter().copied().collect();
@@ -243,6 +247,7 @@ impl Browser {
             page.document.recycle();
         }
         self.seek_pictures();
+        self.page.wants_sheets = true;
         let title = self.page.document.title().unwrap_or_default();
         if title != self.page.title {
             self.page.title = title;
@@ -328,7 +333,7 @@ impl Browser {
             }
             Wish::Picture(node) => {
                 let link = self.page.document.nodes[node].attribute("src").unwrap_or("");
-                if let Some(place) = self.page.place.join(link) {
+                if let Some(place) = self.page.join(link) {
                     self.page.wanted.insert(node, place.clone());
                     self.page.waiting.push_back((place, Vec::from([node])));
                 }
@@ -358,7 +363,6 @@ impl Browser {
                 document.clear(node);
             }
         }
-        document.complete(0);
         let mut world = World::new(Document::default());
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
         world.address = full(&self.page.trail[self.page.step]);
@@ -379,6 +383,18 @@ impl Browser {
             script.tasks = tasks.unwrap_or_default();
             script.tasks.push_back(Task::Stage("ready"));
         }
+    }
+
+    /// Os programas da página ficam a saber que estas folhas de estilo já chegaram.
+    pub fn tell_sheets(&mut self, nodes: Vec<usize>) {
+        let Some(script) = &mut self.page.script else { return };
+        // As que só se preparam para mais tarde contam como já cá estando.
+        let document = &self.page.document;
+        let is_here = |node: &usize| {
+            let kinds = document.nodes[*node].attribute("rel").unwrap_or("");
+            self.page.styles.known(*node).is_some() || kinds.contains("load") && document.nodes[*node].attribute("onload").is_some()
+        };
+        script.tasks.extend(nodes.into_iter().filter(is_here).map(Task::Sheet));
     }
 
     /// Escape: o que ainda não chegou já não vem. Diz se havia alguma coisa.
@@ -449,6 +465,10 @@ impl Browser {
         match task {
             Task::Stage(name) => drop(self.script(|machine, bridge| dom::ask(machine, bridge, "stage", &[name.into()]))),
             Task::Program(node) => self.run_program(node),
+            Task::Sheet(node) => drop(self.script(|machine, bridge| {
+                let link = dom::wrap(machine, node);
+                dom::ask(machine, bridge, "ended", &[link, true.into()])
+            })),
             Task::Import { name, from, promise } => {
                 let module = self.find_module(&name, &from);
                 self.script(|machine, _| {
@@ -676,7 +696,7 @@ impl Browser {
         if matches!(self.focus, Focus::Address | Focus::Find) {
             self.focus = Focus::Page;
         }
-        let hit = page::at(&self.page.layout, x, y - BAR + self.page.scroll);
+        let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll);
         let Some(target) = hit.or_else(|| self.page.document.find("body")) else { return Next::Nothing };
         let choice = Some(target).filter(|node| page::field(&self.page.document, *node) == Some(Field::Choice));
         let is_text = hit.is_none_or(|_| self.pointed_at(x, y).is_none());

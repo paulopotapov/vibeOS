@@ -162,6 +162,22 @@ pub const TEXT: u64 = 4;
 pub const PIXELS: u64 = 5;
 /// Igual, mas 0xAARRGGBB: com A abaixo de 255 vê-se o que está por baixo.
 pub const SPRITE: u64 = 6;
+/// Um retângulo com cantos redondos, bordas e transparência. Depois da cor vão o que
+/// `panel_shape` faz e, se for para mudar de cor pelo caminho, `PANEL_FADES` com a segunda cor.
+pub const PANEL: u64 = 7;
+pub const PANEL_FADES: u64 = 1 << 32;
+/// A cor muda da esquerda para a direita, em vez de cima para baixo.
+pub const PANEL_ACROSS: u64 = 1 << 33;
+/// A partir daqui só se pinta dentro desta área.
+pub const CLIP: u64 = 8;
+
+/// Quanto se vê da cor (255 é toda), o raio dos cantos, os que ficam direitos (um bit cada:
+/// em cima à esquerda, em cima à direita, em baixo à direita, em baixo à esquerda) e a
+/// grossura do traço, ou zero se for para encher.
+#[allow(dead_code)]
+pub const fn panel_shape(alpha: u32, radius: u32, square: u8, edge: u32) -> u64 {
+    (alpha & 0xff | (radius & 0xfff) << 8 | (edge & 0xfff) << 20) as u64 | (square as u64 & 15) << 32
+}
 
 /// Erros.
 pub const BAD_ARGUMENT: i64 = -1;

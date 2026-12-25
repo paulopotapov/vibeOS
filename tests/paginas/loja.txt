@@ -1,4 +1,5 @@
 [link 1] "Início" | [link 2] "Carrinho" [link 3] A minha conta
+
 # Ténis azuis
 
 Lê o [link 4] "manual completo" antes de comprar. Custam 49,90 euros.
@@ -24,14 +25,11 @@ Senha: [campo 8]: (escondido)
 Loja	Quantos
 Lisboa	3
 Porto	[link 15] Encomendar
-
 [botão 16] Ver mais
 [botão 17] Partilhar
 
 ## Ajuda
 
-Trocas
+[botão 18] ▸ Trocas
 
-Tens trinta dias.
-
-### [link 18] Uma novidade / Com duas linhas
+### [link 19] Uma novidade / Com duas linhas

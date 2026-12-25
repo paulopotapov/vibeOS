@@ -347,6 +347,20 @@ impl Window {
         self.draw(ROUNDED, (x, y), (width, height), color);
     }
 
+    /// Um retângulo com cantos redondos (menos os de `square`) e transparência; com `edge` é só o contorno. A cor é
+    /// 0xAARRGGBB, e com `fade` torna-se noutra, talvez da esquerda para a direita.
+    #[allow(dead_code)]
+    pub fn panel(&self, (x, y): (i32, i32), (width, height): (i32, i32), (radius, square): (i32, u8), edge: i32, color: u32, fade: Option<(u32, bool)>) {
+        let fade = fade.map_or(0, |(to, is_across)| PANEL_FADES | if is_across { PANEL_ACROSS } else { 0 } | u64::from(to & 0xff_ffff));
+        call(DRAW, [PANEL, pair(x, y), pair(width, height), color.into(), panel_shape(color >> 24, radius.max(0) as u32, square, edge.max(0) as u32), fade]);
+    }
+
+    /// Daqui para a frente só se pinta dentro desta área.
+    #[allow(dead_code)]
+    pub fn clip(&self, x: i32, y: i32, width: i32, height: i32) {
+        self.draw(CLIP, (x, y), (width, height), 0);
+    }
+
     pub fn circle(&self, x: i32, y: i32, radius: i32, color: u32) {
         self.draw(CIRCLE, (x, y), (radius, 0), color);
     }

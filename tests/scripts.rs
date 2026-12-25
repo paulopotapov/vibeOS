@@ -8,7 +8,6 @@ use crate::html::Document;
 use crate::http::Url;
 use crate::js::machine::Machine;
 use crate::js::value::{Ref, Value};
-use crate::page::arrange;
 
 const START: f64 = 1_766_000_000_000.0;
 
@@ -33,7 +32,7 @@ impl Page {
         document.complete(0);
         let mut world = World::new(document);
         (world.width, world.height, world.size) = (1280, 720, 16);
-        world.layout = arrange(&world.document, &world.sizes, world.width, world.size);
+        world.arrange();
         world.address = "http://site.test/a/b.html?q=1".into();
         world.url = Url::parse(&world.address);
         world.random = Some(|| NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -77,7 +76,7 @@ impl Page {
         self.said.append(&mut self.machine.complaints);
         let world = dom::world(&mut self.machine);
         if std::mem::take(&mut world.is_old) {
-            world.layout = arrange(&world.document, &world.sizes, world.width, world.size);
+            world.arrange();
         }
     }
 

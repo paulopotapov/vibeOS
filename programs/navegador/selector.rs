@@ -22,6 +22,14 @@ pub struct Selector(pub Vec<Path>);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path(Vec<(Link, Vec<Part>)>);
 
+/// O que uma regra veste: o nó, ou o que ela inventa antes ou depois do que ele tem dentro.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pseudo {
+    None,
+    Before,
+    After,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Link {
     /// Em qualquer sítio lá dentro.
@@ -39,6 +47,8 @@ enum Part {
     Class(String),
     Attribute { name: String, test: u8, value: String, any_case: bool },
     Is(Selector),
+    /// Igual, mas não conta para o peso.
+    Where(Selector),
     Not(Selector),
     Has(Selector),
     /// `:nth-child(an+b)`: a, b, se se conta do fim e se só contam os do mesmo nome.
@@ -52,6 +62,7 @@ enum Part {
     Required,
     Link,
     Focus,
+    Pseudo(Pseudo),
     /// Os que nunca acontecem aqui, como `:hover`.
     Never,
 }
@@ -78,6 +89,44 @@ impl Selector {
 }
 
 impl Path {
+    /// Se serve a este nó, visto de uma folha de estilo.
+    pub fn suits(&self, document: &Document, node: usize, now: Now<'_>) -> bool {
+        self.is(document, node, 0, 0, now)
+    }
+
+    /// Tira o `::before` ou o `::after` do fim.
+    pub fn take_pseudo(&mut self) -> Pseudo {
+        let Some((_, parts)) = self.0.first_mut() else { return Pseudo::None };
+        let Some(Part::Pseudo(pseudo)) = parts.last() else { return Pseudo::None };
+        let pseudo = *pseudo;
+        parts.pop();
+        pseudo
+    }
+
+    /// Falso se pede algo que nunca acontece aqui.
+    pub fn can_happen(&self) -> bool {
+        !self.0.iter().flat_map(|(_, parts)| parts).any(|part| matches!(part, Part::Never | Part::Pseudo(_)))
+    }
+
+    /// Qual manda mais: conta os ids, depois as classes, depois os nomes.
+    pub fn weight(&self) -> u32 {
+        self.0.iter().flat_map(|(_, parts)| parts).map(Part::weight).sum()
+    }
+
+    /// O id, a classe e o nome que o nó tem de ter, se o seletor os disser.
+    pub fn key(&self) -> (Option<&str>, Option<&str>, Option<&str>) {
+        let mut key = (None, None, None);
+        for part in self.0.first().map_or(&[][..], |(_, parts)| parts) {
+            match part {
+                Part::Id(id) => key.0 = Some(&id[..]),
+                Part::Class(class) => key.1 = Some(&class[..]),
+                Part::Name(name) => key.2 = Some(&name[..]),
+                _ => {}
+            }
+        }
+        key
+    }
+
     fn is(&self, document: &Document, node: usize, at: usize, scope: usize, now: Now<'_>) -> bool {
         let Some((_, parts)) = self.0.get(at) else { return true };
         if !is_element(document, node) || !parts.iter().all(|part| part.is(document, node, scope, now)) {
@@ -119,6 +168,16 @@ fn before(document: &Document, node: usize) -> Option<usize> {
 }
 
 impl Part {
+    fn weight(&self) -> u32 {
+        match self {
+            Part::Any | Part::Where(_) | Part::Pseudo(_) => 0,
+            Part::Name(_) => 1,
+            Part::Id(_) => 1 << 20,
+            Part::Is(inside) | Part::Not(inside) | Part::Has(inside) => inside.0.iter().map(Path::weight).max().unwrap_or(0),
+            _ => 1 << 10,
+        }
+    }
+
     fn is(&self, document: &Document, index: usize, scope: usize, now: Now<'_>) -> bool {
         let node = &document.nodes[index];
         match self {
@@ -138,9 +197,15 @@ impl Part {
                     _ => true,
                 }
             }),
-            Part::Is(inside) => inside.is(document, index, scope, now),
+            Part::Is(inside) | Part::Where(inside) => inside.is(document, index, scope, now),
             Part::Not(inside) => !inside.is(document, index, scope, now),
-            Part::Has(inside) => document.inside(index).into_iter().skip(1).any(|node| inside.is(document, node, index, now)),
+            Part::Has(inside) => {
+                // Com `+` e `~` procura-se nos irmãos que vêm a seguir, e não lá dentro.
+                let is_beside = inside.0.iter().any(|path| path.0.last().is_some_and(|(link, _)| matches!(link, Link::Next | Link::After)));
+                let beside = siblings(document, index).skip_while(|other| *other != index).skip(1).filter(|_| is_beside);
+                let mut all = document.inside(index).into_iter().skip(1).chain(beside.flat_map(|other| document.inside(other)));
+                all.any(|node| inside.is(document, node, index, now))
+            }
             Part::Nth(step, first, from_end, same_name) => {
                 let same = |other: &usize| !same_name || document.nodes[*other].name == node.name;
                 let place = if *from_end {
@@ -166,7 +231,7 @@ impl Part {
             Part::Required => node.attribute("required").is_some(),
             Part::Link => node.name == "a" && node.attribute("href").is_some(),
             Part::Focus => now.focus == Some(index),
-            Part::Never => false,
+            Part::Never | Part::Pseudo(_) => false,
         }
     }
 }
@@ -331,9 +396,18 @@ impl Reader<'_> {
         self.eat(':');
         let is_element = self.eat(':');
         let name = self.name()?.to_ascii_lowercase();
-        if is_element {
-            // `::before` e companhia não são nós.
-            return Some(Part::Never);
+        // Estes não são nós: só servem às folhas de estilo.
+        match &name[..] {
+            "before" => return Some(Part::Pseudo(Pseudo::Before)),
+            "after" => return Some(Part::Pseudo(Pseudo::After)),
+            _ if is_element => {
+                if self.eat('(') {
+                    let (_, rest) = self.rest.split_once(')')?;
+                    self.rest = rest;
+                }
+                return Some(Part::Never);
+            }
+            _ => {}
         }
         let plain = match &name[..] {
             "first-child" => Part::Nth(0, 1, false, false),
@@ -351,7 +425,7 @@ impl Reader<'_> {
             "link" | "any-link" => Part::Link,
             "focus" | "focus-visible" => Part::Focus,
             "defined" => Part::Any,
-            "hover" | "active" | "visited" | "target" | "focus-within" | "before" | "after" | "first-line" | "first-letter" | "invalid" | "valid"
+            "hover" | "active" | "visited" | "target" | "focus-within" | "first-line" | "first-letter" | "invalid" | "valid"
             | "placeholder-shown" | "indeterminate" | "autofill" | "fullscreen" | "modal" | "popover-open" | "host" => Part::Never,
             _ => Part::Empty,
         };
@@ -365,7 +439,8 @@ impl Reader<'_> {
         self.depth += 1;
         let part = match &name[..] {
             "not" => Part::Not(self.selector(false)?),
-            "is" | "where" | "matches" | "-webkit-any" => Part::Is(self.selector(false)?),
+            "is" | "matches" | "-webkit-any" => Part::Is(self.selector(false)?),
+            "where" => Part::Where(self.selector(false)?),
             "has" => Part::Has(self.selector(true)?),
             "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
                 let (inside, rest) = self.rest.split_once(')')?;
@@ -374,8 +449,12 @@ impl Reader<'_> {
                 Part::Nth(step, first, name.contains("last"), name.contains("type"))
             }
             "lang" | "dir" | "host" | "host-context" => {
-                let (_, rest) = self.rest.split_once(')')?;
-                self.rest = &self.rest[self.rest.len() - rest.len() - 1..];
+                let mut open = 1;
+                let end = self.rest.find(|letter| {
+                    open += i32::from(letter == '(') - i32::from(letter == ')');
+                    open == 0
+                })?;
+                self.rest = &self.rest[end..];
                 Part::Never
             }
             _ => return None,
