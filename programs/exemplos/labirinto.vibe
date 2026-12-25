@@ -1,0 +1,278 @@
+# Um labirinto a três dimensões. Apanha as moedas todas.
+# As setas andam e viram, "a" e "d" andam para o lado, "m" mostra o mapa.
+#
+# De cada coluna do ecrã sai um raio que anda de casa em casa até bater numa parede:
+# quanto mais longe bater, mais baixa se desenha.
+
+let LARGURA = 480
+let ALTURA = 320
+let LADO = 15           # do labirinto, em casas: tem de ser ímpar
+let TIJOLO = 32         # do desenho das paredes, em pontos
+let LUZES = 16          # quantos tons tem cada parede, do escuro ao claro
+
+let casas: [int] = []   # 0 é vazio; o resto é o tipo da parede
+let paredes: [int] = [] # cada desenho em todos os tons, uns a seguir aos outros
+let fundo: [int] = []   # o céu e o chão, que nunca mudam
+let ecra: [int] = []
+let longe: [float] = [] # a distância da parede em cada coluna, para as moedas
+
+struct Moeda { x: float, y: float }
+let moedas: [Moeda] = []
+let total = 0
+
+let x = 1.5
+let y = 1.5
+let angulo = 0.6
+let mapa = true
+let inicio = 0
+let demorou = 0
+
+fn tom(vermelho: int, verde: int, azul: int, luz: float) -> int {
+    return rgb(int(vermelho * luz), int(verde * luz), int(azul * luz))
+}
+
+fn pinta_paredes() {
+    for tipo in 0..3 {
+        for luz in 1..=LUZES {
+            for linha in 0..TIJOLO {
+                for coluna in 0..TIJOLO {
+                    let fila = linha / 8
+                    let junta = linha % 8 == 7 or (coluna + fila % 2 * 8) % 16 == 15
+                    let grao = ((coluna * 7 + linha * 13 + coluna * linha) % 17) * 2
+                    let claro = luz / float(LUZES)
+                    let cor = tom(170 + grao, 80 + grao, 60 + grao, claro)
+                    if tipo == 1 { cor = tom(90 + grao, 110 + grao, 150 + grao, claro) }
+                    if tipo == 2 { cor = tom(70 + grao, 130 + grao, 80 + grao, claro) }
+                    if junta { cor = tom(60, 58, 66, claro) }
+                    paredes.push(cor)
+                }
+            }
+        }
+    }
+    for linha in 0..ALTURA {
+        let luz = abs(linha - ALTURA / 2) / (ALTURA / 2.0)
+        let cor = tom(110, 90, 80, luz * 0.8)
+        if linha < ALTURA / 2 { cor = tom(50, 60, 110, luz * 0.8) }
+        for coluna in 0..LARGURA { fundo.push(cor) }
+    }
+}
+
+# Começa tudo cheio, e vai-se escavando de duas em duas casas até não haver para onde ir.
+fn escava() {
+    casas = fill(LADO * LADO, 0)
+    for i in 0..LADO * LADO { casas[i] = 1 + (i % LADO / 5 + i / LADO / 5) % 3 }
+    let caminho = [LADO + 1]
+    casas[LADO + 1] = 0
+    while len(caminho) > 0 {
+        let aqui = caminho[len(caminho) - 1]
+        let livres: [int] = []
+        for passo in [1, -1, LADO, -LADO] {
+            let casa = aqui + 2 * passo
+            let coluna = casa % LADO
+            let dentro = casa > LADO and casa < LADO * (LADO - 1) and coluna > 0 and coluna < LADO - 1
+            if dentro and casas[casa] > 0 { livres.push(passo) }
+        }
+        if len(livres) == 0 {
+            caminho.pop()
+        } else {
+            let passo = livres[random(len(livres))]
+            casas[aqui + passo] = 0
+            casas[aqui + 2 * passo] = 0
+            caminho.push(aqui + 2 * passo)
+        }
+    }
+    # Umas passagens a mais, para haver mais do que um caminho.
+    for i in 0..LADO {
+        let casa = (1 + random(LADO - 2)) * LADO + 1 + random(LADO - 2)
+        casas[casa] = 0
+    }
+}
+
+fn recomeca() {
+    escava()
+    moedas.clear()
+    while len(moedas) < 8 {
+        let coluna = 1 + random(LADO - 2)
+        let linha = 1 + random(LADO - 2)
+        if casas[linha * LADO + coluna] == 0 and coluna + linha > 5 {
+            moedas.push(Moeda { x: coluna + 0.5, y: linha + 0.5 })
+        }
+    }
+    total = len(moedas)
+    x = 1.5
+    y = 1.5
+    angulo = 0.0
+    if casas[LADO + 2] > 0 { angulo = pi / 2 }
+    inicio = time()
+    demorou = 0
+}
+
+fn livre(x: float, y: float) -> bool {
+    return casas[int(y) * LADO + int(x)] == 0
+}
+
+# Anda, sem chegar o nariz às paredes. Cada direção à parte, para se deslizar por elas.
+fn anda(para: float, passo: float) {
+    let dx = cos(para) * passo
+    let dy = sin(para) * passo
+    let folga = 0.2
+    if dx < 0 { folga = -0.2 }
+    if livre(x + dx + folga, y) { x += dx }
+    folga = 0.2
+    if dy < 0 { folga = -0.2 }
+    if livre(x, y + dy + folga) { y += dy }
+}
+
+# Desenha uma coluna de parede com esta altura.
+fn coluna_de_parede(coluna: int, altura: int, desenho: int, onde: int) {
+    let de = max(0, ALTURA / 2 - altura / 2)
+    let ate = min(ALTURA, ALTURA / 2 + altura / 2)
+    # Contas em 1/65536 de ponto: somar inteiros é mais rápido do que dividir em cada um.
+    let passo = TIJOLO * 65536 / max(altura, 1)
+    let ponto = (de - (ALTURA / 2 - altura / 2)) * passo
+    let sitio = de * LARGURA + coluna
+    for linha in de..ate {
+        ecra[sitio] = paredes[desenho + ponto / 65536 * TIJOLO + onde]
+        ponto += passo
+        sitio += LARGURA
+    }
+}
+
+fn ve_paredes(frente_x: float, frente_y: float) {
+    for coluna in 0..LARGURA {
+        let lado = (2.0 * coluna / LARGURA - 1) * 0.66
+        let raio_x = frente_x - frente_y * lado
+        let raio_y = frente_y + frente_x * lado
+        # Quanto anda o raio entre duas linhas da grelha, e até à primeira.
+        let salto_x = abs(1 / (raio_x + 0.0000001))
+        let salto_y = abs(1 / (raio_y + 0.0000001))
+        let casa = int(y) * LADO + int(x)
+        let passo_x = 1
+        let passo_y = LADO
+        let ate_x = (int(x) + 1 - x) * salto_x
+        let ate_y = (int(y) + 1 - y) * salto_y
+        if raio_x < 0 { passo_x = -1; ate_x = (x - int(x)) * salto_x }
+        if raio_y < 0 { passo_y = -LADO; ate_y = (y - int(y)) * salto_y }
+        let distancia = 0.0
+        let de_lado = false
+        while casas[casa] == 0 {
+            de_lado = ate_y < ate_x
+            if de_lado {
+                distancia = ate_y
+                ate_y += salto_y
+                casa += passo_y
+            } else {
+                distancia = ate_x
+                ate_x += salto_x
+                casa += passo_x
+            }
+        }
+        longe[coluna] = distancia
+        let bate = y + distancia * raio_y
+        if de_lado { bate = x + distancia * raio_x }
+        let luz = LUZES - 1 - int(distancia * 1.6)
+        if de_lado { luz -= 3 }
+        luz = max(0, min(LUZES - 1, luz))
+        let desenho = ((casas[casa] - 1) * LUZES + luz) * TIJOLO * TIJOLO
+        let onde = int((bate - floor(bate)) * TIJOLO)
+        coluna_de_parede(coluna, int(ALTURA / max(distancia, 0.02)), desenho, min(onde, TIJOLO - 1))
+    }
+}
+
+# Uma moeda é uma roda sempre virada para nós, que parece rodar porque fica mais estreita.
+fn ve_moeda(moeda: Moeda, frente_x: float, frente_y: float) {
+    let dx = moeda.x - x
+    let dy = moeda.y - y
+    let fundura = dx * frente_x + dy * frente_y
+    if fundura < 0.15 { return }
+    let desvio = (dy * frente_x - dx * frente_y) / fundura / 0.66
+    let meio = int((desvio + 1) * LARGURA / 2)
+    let raio = 0.16 * ALTURA / fundura
+    let largura = max(1.0, raio * abs(cos(time() / 300.0 + moeda.x)))
+    let centro = ALTURA / 2 + int(0.18 * ALTURA / fundura)
+    let luz = max(0.35, 1 - fundura * 0.09)
+    let dentro = tom(255, 205, 60, luz)
+    let fora = tom(200, 140, 30, luz)
+    for coluna in max(0, meio - int(largura))..min(LARGURA, meio + int(largura) + 1) {
+        if longe[coluna] > fundura {
+            let parte = (coluna - meio) / largura
+            let alto = sqrt(max(0.0, 1 - parte * parte))
+            let borda = int(raio * alto)
+            let miolo = int(raio * alto * 0.7)
+            for linha in max(0, centro - borda)..min(ALTURA, centro + borda) {
+                let cor = fora
+                if abs(linha - centro) < miolo and abs(parte) < 0.7 { cor = dentro }
+                ecra[linha * LARGURA + coluna] = cor
+            }
+        }
+    }
+}
+
+fn distancia_de(moeda: Moeda) -> float {
+    return pow(moeda.x - x, 2) + pow(moeda.y - y, 2)
+}
+
+fn ve_moedas(frente_x: float, frente_y: float) {
+    # Primeiro as de mais longe, para as de perto ficarem por cima.
+    for i in 1..len(moedas) {
+        let j = i
+        while j > 0 and distancia_de(moedas[j]) > distancia_de(moedas[max(0, j - 1)]) {
+            let outra = moedas[j]
+            moedas[j] = moedas[j - 1]
+            moedas[j - 1] = outra
+            j -= 1
+        }
+    }
+    for moeda in moedas { ve_moeda(moeda, frente_x, frente_y) }
+}
+
+fn ve_mapa() {
+    let lado = 6
+    for i, casa in casas {
+        if casa > 0 { rect(8 + i % LADO * lado, 8 + i / LADO * lado, lado, lado, 0x3a4058) }
+    }
+    for moeda in moedas { circle(8 + int(moeda.x * lado), 8 + int(moeda.y * lado), 2, yellow) }
+    let aqui_x = 8 + int(x * lado)
+    let aqui_y = 8 + int(y * lado)
+    line(aqui_x, aqui_y, aqui_x + int(cos(angulo) * 8), aqui_y + int(sin(angulo) * 8), white)
+    circle(aqui_x, aqui_y, 2, red)
+}
+
+window("Labirinto", LARGURA, ALTURA)
+pinta_paredes()
+longe = fill(LARGURA, 0.0)
+recomeca()
+let antes = time()
+while frame(16) {
+    # Anda-se o mesmo por segundo, demore o que demorar a desenhar.
+    let passou = min(100, time() - antes) / 1000.0
+    antes = time()
+    if held("left") { angulo -= 2.4 * passou }
+    if held("right") { angulo += 2.4 * passou }
+    if held("up") { anda(angulo, 2.6 * passou) }
+    if held("down") { anda(angulo, -2.6 * passou) }
+    if held("a") { anda(angulo - pi / 2, 2.2 * passou) }
+    if held("d") { anda(angulo + pi / 2, 2.2 * passou) }
+    let tecla = key()
+    if tecla == "m" { mapa = not mapa }
+    if tecla == "enter" and len(moedas) == 0 { recomeca() }
+
+    let ficam: [Moeda] = []
+    for moeda in moedas {
+        if distancia_de(moeda) < 0.2 { play("@square mi6:0.5 si6") } else { ficam.push(moeda) }
+    }
+    moedas = ficam
+    if len(moedas) == 0 and demorou == 0 { demorou = max(1, (time() - inicio) / 1000) }
+
+    ecra = copy(fundo)
+    ve_paredes(cos(angulo), sin(angulo))
+    ve_moedas(cos(angulo), sin(angulo))
+    image(0, 0, LARGURA, ecra)
+    if mapa { ve_mapa() }
+    label(LARGURA - 110, 8, "moedas {total - len(moedas)}/{total}", 16, white)
+    if len(moedas) == 0 {
+        box(LARGURA / 2 - 150, ALTURA / 2 - 40, 300, 80, 0x1e212c)
+        label(LARGURA / 2 - 100, ALTURA / 2 - 28, "Todas em {demorou} segundos!", 16, yellow)
+        label(LARGURA / 2 - 100, ALTURA / 2 + 6, "Enter faz outro labirinto", 16, white)
+    }
+}

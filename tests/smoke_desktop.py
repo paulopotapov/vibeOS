@@ -357,6 +357,18 @@ def invaders(vm: Desktop) -> None:
     end_program(vm)
 
 
+def maze(vm: Desktop) -> None:
+    opening(vm, "Editor", lambda: vm.run("open exemplos/labirinto.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    middle = (x + 140, y + 100, 200, 200)
+    eventually("o labirinto tem paredes", lambda: len(set(crop(vm.picture(), middle))) > 30)
+    before = crop(vm.picture(), middle)
+    vm.hold("right", True)
+    eventually("e dá para olhar à volta", lambda: crop(vm.picture(), middle) != before)
+    vm.hold("right", False)
+    end_program(vm)
+
+
 def music(vm: Desktop) -> None:
     x, y = open_app(vm, MUSIC, "Música")
     vm.click(x + 81, y + 66)  # A nota mais aguda, no primeiro tempo.
@@ -534,6 +546,7 @@ def main() -> None:
         paint(vm)
         sprites(vm)
         invaders(vm)
+        maze(vm)
         music(vm)
         photograph(vm)
         sheet(vm)
