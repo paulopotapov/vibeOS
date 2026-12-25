@@ -15,7 +15,7 @@ use crate::fs::Node;
 use crate::keys::Key;
 use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
-use crate::{clipboard, clock, files, literal, scheduler, tidy};
+use crate::{clipboard, clock, files, literal, rights, scheduler, tidy};
 
 const BUTTONS: [&str; 8] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar", "Tempo"];
 const LETTER: i32 = 8;
@@ -345,8 +345,8 @@ impl State {
 
     /// Guarda e corre, para se ver sempre o que está escrito.
     fn run(&mut self) {
-        if !self.path.as_deref().is_some_and(|path| path.ends_with(".vibe")) {
-            return self.complain("Só corro programas guardados com um nome acabado em .vibe.");
+        if !self.path.as_deref().is_some_and(|path| rights::language(path).is_some()) {
+            return self.complain("Só corro programas guardados com um nome acabado em .vibe ou .s.");
         }
         if self.editor.is_changed() {
             self.save();
@@ -629,7 +629,11 @@ pub extern "C" fn run(argument: usize) {
                 let own = [("Correr", key('r')), ("Arrumar o código", key('i')), ("Ir ter com este nome", key('b')), ("", Event::Chosen(""))];
                 window.menu(x, y, &[&own[..], &desktop::TEXT_MENU].concat());
             }
-            Some(Event::Menu(x, y)) => window.menu(x, y, &desktop::TEXT_MENU),
+            Some(Event::Menu(x, y)) => {
+                let is_program = state.path.as_deref().is_some_and(|path| rights::language(path).is_some());
+                let own = [("Correr", Event::Key(Key::Ctrl('r'), false)), ("", Event::Chosen(""))];
+                window.menu(x, y, &[if is_program { &own[..] } else { &[] }, &desktop::TEXT_MENU].concat());
+            }
             Some(Event::Press(x, y)) if state.hold(x, y) => {}
             Some(Event::Drag(x, y)) if state.knob.as_ref().is_some_and(Knob::is_held) => {
                 let change = state.knob.as_mut().and_then(|knob| knob.drag(x, y));

@@ -47,7 +47,7 @@ enum Kind {
 /// O que um programa que está a correr pode fazer.
 pub struct Rights {
     kind: Kind,
-    /// O ficheiro do programa. O `vibe` só o diz ao lê-lo.
+    /// O ficheiro do programa. O `vibe` e o `asm` só o dizem ao lê-lo.
     who: Option<String>,
     /// Ainda só corre o compilador, que não faz nada pelas costas.
     compiling: bool,
@@ -67,8 +67,13 @@ fn is_under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// O programa do sistema que sabe correr este ficheiro, se for um dos que se escrevem aqui.
+pub fn language(path: &str) -> Option<&'static str> {
+    if path.ends_with(".vibe") { Some("vibe") } else { path.ends_with(".s").then_some("asm") }
+}
+
 fn is_program(path: &str) -> bool {
-    path.ends_with(".vibe")
+    language(path).is_some()
 }
 
 impl Display for Wish<'_> {
@@ -92,7 +97,7 @@ impl Rights {
         let kind = match name {
             "navegador" => Kind::Browser,
             "vibe" if arguments.trim().is_empty() => Kind::User,
-            "vibe" if !checking => Kind::Stranger,
+            "vibe" | "asm" if !checking => Kind::Stranger,
             _ => Kind::Reader,
         };
         Self { kind, who: None, compiling: kind == Kind::Stranger, named, yes: Vec::new(), no: Vec::new() }

@@ -52,6 +52,7 @@ mod pipes;
 mod profile;
 mod program;
 mod random;
+mod registers;
 mod rights;
 mod scheduler;
 mod screen;

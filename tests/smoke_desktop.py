@@ -449,18 +449,28 @@ def notes(vm: Desktop) -> None:
     # Na faixa do fundo está o nome da nota aberta.
     name = lambda: crop(vm.picture(), (x, y + 572, 400, 28))
     check("a primeira vez traz uma nota", "- [ ] Carregar nesta caixa" in file("Bem-vindo"))
+    # Também se aprende Assembly, com código que corre ali mesmo.
+    vm.click(x + 60, y + 103)
+    line = lambda: vm.picture().at(x + left - 11, y + 530)
+    time.sleep(0.5)
+    before = line()
+    vm.click(x + left + 620, y + 337)
+    eventually("o Assembly de uma nota corre", lambda: line() not in (before, 0xFF6B6B, 0xF2B84B))
+    check("e fica num .s", "Aprender Assembly.s" in vm.run("ls notas/codigo"))
+    vm.click(x + 60, y + 155)
+    time.sleep(0.5)
     vm.click(x + left + 8, y + 272)
     eventually("um clique na caixa marca a tarefa", lambda: "- [x] Carregar nesta caixa" in file("Bem-vindo"))
     # O texto que se escreve guarda-se sozinho, e Enter continua a lista.
     vm.click(x + place("Nova"), y + 20)
     vm.type("compras\n")
     vm.click(x + place("Tarefa"), y + 20)
-    vm.type("ovos\nsal\n\n")
-    eventually("escreve uma lista", lambda: file("compras") == "# compras\n\n- [ ] ovos\n- [ ] sal\n")
+    vm.type("ovos\nsabonete\n\n")
+    eventually("escreve uma lista", lambda: file("compras") == "# compras\n\n- [ ] ovos\n- [ ] sabonete\n")
     shopping = name()
     vm.save("notas/Casa.md", "ver [[Compras]]\n```vibe\nfor i in 0..3 { print(i * 111) }\nprint(1 / 0)\n```")
     time.sleep(1.3)  # Vai espreitando o disco de segundo a segundo.
-    vm.click(x + 60, y + 155)
+    vm.click(x + 60, y + 181)
     eventually("a coluna da esquerda muda de nota", lambda: name() != shopping)
     house = name()
     vm.click(x + left + 5 * 8, y + 68)
@@ -479,7 +489,7 @@ def notes(vm: Desktop) -> None:
     vm.click(x + place("Apagar"), y + 20)
     eventually("apagar", lambda: "Casa.md" not in vm.run("ls notas"))
     vm.keys("ctrl-f")
-    vm.type("sal\n")
+    vm.type("sabonete\n")
     eventually("procura em todas as notas", lambda: vm.picture().count(0x3F3A78, (x + left, y + 60, 600, 100)) > 100)
     vm.type("x")
     close(vm, "Notas")
@@ -775,7 +785,7 @@ def pulled(vm: Desktop) -> None:
     close(vm, "Terminal")
 
 
-def menus(vm: Desktop) -> None:
+def own_menus(vm: Desktop) -> None:
     """Um programa .vibe com um menu dele no botão direito."""
     vm.save("menu.vibe", 'let cor = 0x123456\nwindow("Menu", 300, 200)\nwhile frame(16) {\nclear(cor)\nif right_clicked() { menu(["Azul", "", "Verde"]) }\nmatch chosen() {\n"Azul" => cor = 0x2060c0\n"Verde" => cor = 0x20c060\n}\n}')
     vm.run("pin menu.vibe")
@@ -788,6 +798,32 @@ def menus(vm: Desktop) -> None:
         eventually("o que se escolhe chega ao programa", lambda: seen(color))
     close(vm, "vibe")
     vm.run("unpin menu.vibe")
+
+
+def assembly(vm: Desktop) -> None:
+    """Escrever e correr Assembly no Editor."""
+    vm.save("erro.s", "main: mov x0, #6\nmov x1, #7\nmul x2, x0, 1\nbrk #1\nldr x3, [x2]\nret")
+    x, y = opening(vm, "Editor", lambda: vm.run("open erro.s"))
+    red = lambda line: vm.picture().at(x + 1, y + FIRST_LINE + line * 19 + 9) == 0xFF6B6B
+    eventually("um erro em Assembly fica logo a vermelho", lambda: red(2) and not red(0))
+    vm.keys("ctrl-r")
+    vm.keys("end", "backspace")
+    vm.type("x1")
+    eventually("e deixa de estar", lambda: not red(2))
+    beside = lambda: crop(vm.picture(), (x + 40 + 9 * 8, y + FIRST_LINE + 3 * 19, 300, 19))
+    before = beside()
+    opening(vm, "linha de comandos", lambda: vm.keys("ctrl-r"))
+    close(vm, "Terminal")
+    eventually("ao correr, vê-se a linha onde rebentou", lambda: red(4))
+    check("e os registos ao lado do brk", beside() != before)
+    close(vm, "Editor")
+    vm.run("pin exemplos/bola.s")
+    x, y = opening(vm, "asm", lambda: vm.click(1280 // 2 + len(APPS) * 60 // 2 + 6, 756))
+    ball = lambda: vm.picture().count(0xF5A623, (x, y, 480, 320))
+    eventually("uma janela feita em Assembly", lambda: ball() > 1500)
+    vm.keys("esc")
+    eventually("que fecha com Escape", lambda: "asm" not in vm.run("tasks"))
+    vm.run("unpin exemplos/bola.s")
 
 
 def tidy(vm: Desktop) -> None:
@@ -854,7 +890,8 @@ def main() -> None:
         values(vm)
         swapped(vm)
         pulled(vm)
-        menus(vm)
+        own_menus(vm)
+        assembly(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

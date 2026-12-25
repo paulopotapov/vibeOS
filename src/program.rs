@@ -11,6 +11,7 @@ use core::fmt::Write;
 use core::mem::ManuallyDrop;
 use core::ops::Range;
 
+use crate::abi::{LOADED, LOADED_END};
 use crate::arch::IrqGuard;
 use crate::desktop::Window;
 use crate::elf;
@@ -21,7 +22,7 @@ use crate::profile::Watch;
 use crate::rights::Rights;
 use crate::scheduler::{self, Id};
 use crate::text::Text;
-use crate::{memory, syscalls};
+use crate::{memory, registers, syscalls, terminal};
 
 const STACK_PAGES: usize = 128; // 512 KiB
 const STACK_TOP: usize = PROGRAMS.end - PAGE;
@@ -30,6 +31,8 @@ pub const STACK_BOTTOM: usize = STACK_TOP - STACK_PAGES * PAGE;
 const HEAP: usize = PROGRAMS.start + (64 << 30);
 /// Onde fica o código que ele próprio escreve.
 const CODE: usize = PROGRAMS.start + (32 << 30);
+// Pelo meio fica o que se põe lá com `LOAD`.
+const _: () = assert!(PROGRAMS.start < LOADED as usize && LOADED_END as usize == CODE);
 
 /// O estado de um programa interrompido, tal como `irq.s` o guarda.
 #[repr(C)]
@@ -115,6 +118,8 @@ pub struct Program {
     entry: usize,
     heap_end: usize,
     code_end: usize,
+    /// O código que veio com `LOAD`, se veio algum.
+    loaded: Range<u64>,
     outcome: Arc<Outcome>,
 }
 
@@ -133,23 +138,7 @@ pub enum Refusal {
 pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights: Rights) -> Result<(Id, Arc<Outcome>), Refusal> {
     let program = elf::parse(image).ok_or(Refusal::NotProgram)?;
     let mut space = Space::new().ok_or(Refusal::NoRoom)?;
-    for segment in &program.segments {
-        let before = segment.address % PAGE;
-        let (start, count) = (segment.address - before, (before + segment.size).div_ceil(PAGE));
-        // Uma parte que se escreve e se executa ao mesmo tempo não se aceita.
-        let access = match (segment.writable, segment.executable) {
-            (true, true) => return Err(Refusal::NotProgram),
-            (true, false) => Access::ProgramData,
-            (false, true) => Access::ProgramCode,
-            (false, false) => Access::ProgramReadOnly,
-        };
-        if count > limit() {
-            return Err(Refusal::NoRoom);
-        }
-        let mut pages = Pages::new(count).ok_or(Refusal::NoRoom)?;
-        pages.bytes()[before..before + segment.data.len()].copy_from_slice(segment.data);
-        space.map(start, pages, access).ok_or(Refusal::NotProgram)?;
-    }
+    place(&mut space, &program)?;
     let stack = Pages::new(STACK_PAGES).ok_or(Refusal::NoRoom)?;
     space.map(STACK_BOTTOM, stack, Access::ProgramData).ok_or(Refusal::NotProgram)?;
     let outcome = Arc::new(Outcome { ending: Cell::new(Ending::Killed), report: Cell::new(None) });
@@ -170,10 +159,33 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         entry: program.entry,
         heap_end: HEAP,
         code_end: CODE,
+        loaded: 0..0,
         outcome: outcome.clone(),
     });
     let id = scheduler::spawn_program(name, run, program).ok_or(Refusal::NoRoom)?;
     Ok((id, outcome))
+}
+
+/// Põe cada parte de um programa no sítio que ele pede.
+fn place(space: &mut Space, program: &elf::Program) -> Result<(), Refusal> {
+    for segment in &program.segments {
+        let before = segment.address % PAGE;
+        let (start, count) = (segment.address - before, before.checked_add(segment.size).ok_or(Refusal::NotProgram)?.div_ceil(PAGE));
+        // Uma parte que se escreve e se executa ao mesmo tempo não se aceita.
+        let access = match (segment.writable, segment.executable) {
+            (true, true) => return Err(Refusal::NotProgram),
+            (true, false) => Access::ProgramData,
+            (false, true) => Access::ProgramCode,
+            (false, false) => Access::ProgramReadOnly,
+        };
+        if count.saturating_add(space.size() / PAGE) > limit() {
+            return Err(Refusal::NoRoom);
+        }
+        let mut pages = Pages::new(count).ok_or(Refusal::NoRoom)?;
+        pages.bytes()[before..before + segment.data.len()].copy_from_slice(segment.data);
+        space.map(start, pages, access).ok_or(Refusal::NotProgram)?;
+    }
+    Ok(())
 }
 
 /// Quantas páginas pode ter um programa: metade da RAM, para o kernel nunca ficar
@@ -207,8 +219,26 @@ impl Program {
         Some(start)
     }
 
+    /// Junta a este um programa inteiro. Devolve onde ele começa.
+    pub fn load(&mut self, image: &[u8]) -> Result<usize, Refusal> {
+        let program = elf::parse(image).ok_or(Refusal::NotProgram)?;
+        let fits = |segment: &elf::Segment| segment.address >= LOADED as usize && segment.address + segment.size <= LOADED_END as usize;
+        let code = program.segments.iter().find(|segment| segment.executable && (segment.address..segment.address + segment.size).contains(&program.entry));
+        let code = code.map(|code| code.address as u64..(code.address + code.size) as u64).ok_or(Refusal::NotProgram)?;
+        if !self.loaded.is_empty() || !program.segments.iter().all(fits) {
+            return Err(Refusal::NotProgram);
+        }
+        self.rights.stop_compiling();
+        place(&mut self.space, &program)?;
+        self.loaded = code;
+        Ok(program.entry)
+    }
+
     /// O código que começa em `start` e que o programa escreveu.
     pub fn code_from(&self, start: u64) -> Option<Range<u64>> {
+        if self.loaded.contains(&start) {
+            return Some(start..self.loaded.end);
+        }
         (CODE as u64..self.code_end as u64).contains(&start).then_some(start..self.code_end as u64)
     }
 
@@ -233,6 +263,38 @@ impl Program {
         drop(old);
     }
 
+    /// Que linha é esta, e como está tudo ao chegar lá. O Editor mostra-o ao lado dela.
+    fn show_registers(&self, frame: &Frame) {
+        let registers = registers::list(&frame.x, stack_pointer());
+        let Some((watch, line)) = self.watch.as_ref().and_then(|watch| Some((watch, watch.profile.line_of(frame.elr)?))) else {
+            return terminal::write_str(&registers::table(&registers));
+        };
+        let text = registers::line(&registers);
+        terminal::write_str(&alloc::format!("linha {line}: {text}\n"));
+        watch.profile.set_value(line, text);
+    }
+
+    /// Um programa em Assembly quer saber mais do que um endereço: a linha onde parou e o que
+    /// estava em cada registo. Falso se não for um desses.
+    fn explain(&self, reason: &mut Text<120>, kind: u64, frame: &Frame) -> bool {
+        const JUMP: u64 = 0x20;
+        let Some(watch) = self.watch.as_ref().filter(|_| !self.loaded.is_empty()) else { return false };
+        let profile = &watch.profile;
+        terminal::write_str(&registers::table(&registers::list(&frame.x, stack_pointer())));
+        // Quem saltou para longe já lá não está, mas um bl deixa em x30 de onde veio.
+        let line = if kind == JUMP { profile.line_of(frame.x[30].wrapping_sub(4)) } else { profile.line_of(frame.elr) };
+        let Some(line) = line else {
+            if self.loaded.contains(&frame.elr) {
+                *reason = Text::new(format_args!("passou do fim do codigo: falta um ret, ou um b para algum lado"));
+            }
+            return true;
+        };
+        profile.fail(&alloc::format!("{line}\n{}", reason.as_str()));
+        let name = profile.name().rsplit('/').next().unwrap_or_default();
+        *reason = Text::new(format_args!("{name}, linha {line}: {}", reason.as_str()));
+        true
+    }
+
     /// Fecha a janela, se tiver uma. Pode ter de esperar pelo ecrã, por isso só se
     /// pode fazer enquanto a tarefa está viva.
     pub fn close_window(&mut self) {
@@ -248,6 +310,12 @@ impl Drop for Program {
             ManuallyDrop::into_inner(window).abandon();
         }
     }
+}
+
+fn stack_pointer() -> u64 {
+    let value;
+    unsafe { core::arch::asm!("mrs {}, sp_el0", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
 }
 
 /// Chamado por `irq.s` quando um programa faz um pedido ou uma asneira.
@@ -266,16 +334,32 @@ extern "C" fn program_exception(esr: u64, far: u64, frame: &mut Frame) {
         scheduler::unprotect();
         return;
     }
+    const BRK: u64 = 0x3c;
+    if esr >> 26 == BRK && esr & 0xffff != 0 && program.loaded.contains(&frame.elr) {
+        // Só para espreitar: mostra-se como isto está e segue-se.
+        scheduler::protect();
+        program.show_registers(frame);
+        scheduler::unprotect();
+        frame.elr += 4;
+        return;
+    }
     let mut reason: Text<120> = Text::EMPTY;
     let _ = match esr >> 26 & 0x3f {
         0x24 if (STACK_BOTTOM - (1 << 30)..STACK_BOTTOM).contains(&(far as usize)) => write!(reason, "a pilha encheu"),
+        // A memória é dele e o que falhou foi a permissão: só pode ter sido escrever.
+        0x24 if esr & 0x3c == 0x0c && PROGRAMS.contains(&(far as usize)) => write!(reason, "tentou escrever onde so se pode ler: {far:#x}"),
         0x24 => write!(reason, "mexeu em memoria que nao e sua: {far:#x}"),
         0x20 => write!(reason, "saltou para um sitio que nao e codigo: {far:#x}"),
         0x00 | 0x18 => write!(reason, "instrucao que nao existe ou que so o kernel pode usar"),
-        0x3c => write!(reason, "parou-se a si proprio (brk)"),
+        0x22 | 0x26 => write!(reason, "o sp tem de ser sempre multiplo de 16, e o codigo de 4"),
+        BRK => write!(reason, "parou-se a si proprio (brk)"),
         _ => write!(reason, "excecao ESR={esr:#x}"),
     };
-    let _ = write!(reason, ", em {:#x}", frame.elr);
+    scheduler::protect();
+    if !program.explain(&mut reason, esr >> 26, frame) {
+        let _ = write!(reason, ", em {:#x}", frame.elr);
+    }
+    scheduler::unprotect();
     program.outcome.set(Ending::Failed(reason));
     program.close_window();
     scheduler::task_exit()

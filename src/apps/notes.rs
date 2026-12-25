@@ -21,15 +21,16 @@ use crate::line::Line;
 use crate::notes::{self, Block, Kind, Letter, Target};
 use crate::sync::Mutex;
 use crate::terminal::{self, Number};
-use crate::{clipboard, clock, files, font, picture, scheduler, share, shell};
+use crate::{clipboard, clock, files, font, picture, rights, scheduler, share, shell};
 
 const BUTTONS: [&str; 10] = ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Título", "Lista", "Tarefa", "Negrito", "Código"];
 /// A pasta das notas, e onde ficam os programas que se correm a partir delas.
 const HOME: &str = "/notas";
 const PROGRAMS: &str = "codigo";
 /// Por onde se começa, quando ainda não há nenhuma. Abre-se a última.
-const FIRST: [(&str, &[u8]); 2] = [
+const FIRST: [(&str, &[u8]); 3] = [
     ("Aprender a programar", include_bytes!("../../programs/exemplos/aprender.md")),
+    ("Aprender Assembly", include_bytes!("../../programs/exemplos/aprender-assembly.md")),
     ("Bem-vindo", include_bytes!("../../programs/exemplos/bem-vindo.md")),
 ];
 /// A coluna da esquerda, com as notas todas.
@@ -655,8 +656,8 @@ impl State {
                 _ => {}
             }
             // Num programa, as cores são as do Editor.
-            let vibe = program.as_ref().is_some_and(|(_, language)| language == "vibe") && blocks[*line] == Block::Code;
-            let inks = if vibe { editor::inks(".vibe", &self.editor.lines()[*line]) } else { Vec::new() };
+            let colored = program.as_ref().and_then(|(_, language)| ending(language)).filter(|_| blocks[*line] == Block::Code);
+            let inks = colored.map_or_else(Vec::new, |ending| editor::inks(ending, &self.editor.lines()[*line]));
             let part_of = |place: Place| selection.is_some_and(|(from, to)| from <= place && place < to);
             for part in &row.parts {
                 for (index, letter) in content.letters[part.clone()].iter().enumerate() {
@@ -675,7 +676,7 @@ impl State {
             }
             if let Some((lines, language)) = program {
                 let run = self.run_of(&lines);
-                if *line == lines.start && language == "vibe" {
+                if *line == lines.start && ending(&language).is_some() {
                     let live = run.is_some_and(|run| run.live.is_some());
                     let (label, color) = if live { ("Parar", theme::BAD) } else { ("Correr", theme::ACCENT) };
                     draw_button(canvas, glyphs, run_button(row.y, width), label, color, false, 16);
@@ -735,7 +736,7 @@ impl State {
         match files::with(|fs| fs.stat(&path)) {
             Ok(_) if here && path.ends_with(".md") => self.go_to(share::last_name(&path).trim_end_matches(".md")),
             Ok(node) if node.kind == FileKind::Directory => super::open_folder(&path),
-            Ok(_) if path.ends_with(".vibe") => super::run_program(&path),
+            Ok(_) if rights::language(&path).is_some() => super::run_program(&path),
             Ok(_) => super::open_file(&path),
             Err(error) => self.complain(&alloc::format!("{path}: {}", files::explain(error))),
         }
@@ -747,15 +748,15 @@ impl State {
         let Some((range, language)) = notes::program_at(lines, &notes::blocks(lines), line) else {
             return self.complain("Põe o cursor num bocado de código. O botão Código escreve um.");
         };
-        if language != "vibe" {
-            return self.complain("Só corro código marcado com ```vibe.");
-        }
+        let Some(ending) = ending(&language) else {
+            return self.complain("Só corro código marcado com ```vibe ou ```asm.");
+        };
         let code = self.code(&range);
         if let Some(run) = self.runs.iter().find(|run| run.code == code && run.live.is_some()) {
             return run.stop();
         }
         let folder = fs::clean(&alloc::format!("{}/{PROGRAMS}", self.folder));
-        let path = alloc::format!("{folder}/{}.vibe", self.name.as_deref().unwrap_or("nota"));
+        let path = alloc::format!("{folder}/{}{ending}", self.name.as_deref().unwrap_or("nota"));
         let written = files::with(|fs| {
             if fs.stat(&folder).is_err() {
                 fs.make_directory(&folder)?;
@@ -948,7 +949,7 @@ impl State {
         let title = if matches!(row.content.kind, Kind::Title(_)) && row.line > 0 { 8 } else { 0 };
         if !select {
             let blocks = notes::blocks(self.editor.lines());
-            if run_button(row.y, text_width(bounds)).contains(x, y) && notes::program_at(self.editor.lines(), &blocks, row.line).is_some_and(|(lines, language)| lines.start == row.line && language == "vibe") {
+            if run_button(row.y, text_width(bounds)).contains(x, y) && notes::program_at(self.editor.lines(), &blocks, row.line).is_some_and(|(lines, language)| lines.start == row.line && ending(&language).is_some()) {
                 return self.run(row.line);
             }
             if matches!(row.content.kind, Kind::Task(_)) && !row.raw && check_box(start, row.y).grow(4).contains(x, y) {
@@ -1025,6 +1026,15 @@ fn draw_box(canvas: &mut Canvas, area: Rect, done: bool) {
     for offset in 0..2 {
         canvas.line((area.x + 3, area.y + 7 + offset), (area.x + 6, area.y + 10 + offset), 0x0e1017);
         canvas.line((area.x + 6, area.y + 10 + offset), (area.x + 12, area.y + 4 + offset), 0x0e1017);
+    }
+}
+
+/// Como acaba o nome de um ficheiro com um bocado de código desta língua, se for das que se correm.
+fn ending(language: &str) -> Option<&'static str> {
+    match language {
+        "vibe" => Some(".vibe"),
+        "asm" => Some(".s"),
+        _ => None,
     }
 }
 

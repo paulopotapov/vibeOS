@@ -49,7 +49,7 @@ build/context_switch.o: context_switch.s | build
 # Os programas que correm em cima do kernel. Vão dentro da imagem dele.
 PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/system.rs programs/music.rs programs/wav.rs,$(wildcard programs/*.rs)))
 
-build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/navegador/*.rs src/picture/*.rs) src/abi.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
+build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/asm/*.rs programs/navegador/*.rs src/picture/*.rs) src/abi.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
 	mkdir -p build/programs
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C force-frame-pointers=yes -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
@@ -113,6 +113,8 @@ check: test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-progra
 test: | build
 	$(RUSTC) --edition=2021 --test -O -C debug-assertions=on -o build/host-tests tests/host.rs
 	build/host-tests
+	$(RUSTC) --edition=2021 -O -C debug-assertions=on -o build/asm-host tests/asm_host.rs
+	python3 tests/asm_random.py build/asm-host
 
 # O https, também sem VM, contra servidores a correr aqui.
 test-https: | build

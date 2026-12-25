@@ -22,9 +22,10 @@ def programs(qemu: str, image: str, machine: str) -> None:
 
         address = r"0x[0-9a-f]+, em 0x[0-9a-f]+\n"
         memory = "mexeu em memoria que nao e sua: " + address
+        fixed = "tentou escrever onde so se pode ler: " + address
         jump = "saltou para um sitio que nao e codigo: " + address
         for command, reason in {
-            "nulo": memory, "kernel": memory, "ler kernel": memory, "codigo": memory, "constante": memory,
+            "nulo": memory, "kernel": memory, "ler kernel": memory, "codigo": fixed, "constante": fixed,
             "saltar": jump, "dados": jump, "pilha": "a pilha encheu, em .*\n",
             "privilegiada": "instrucao que nao existe ou que so o kernel pode usar, em .*\n",
             "brk": r"parou-se a si proprio \(brk\), em .*\n",
@@ -49,6 +50,44 @@ def programs(qemu: str, image: str, machine: str) -> None:
         check("Ctrl+C num programa preso", "ERRO interrompido" in vm.until("vibeOS> "))
         check("a memória dos programas volta toda", used_memory(vm) - before < 8, used_memory(vm) - before)
         check("um ficheiro que não é programa", "isto nao e um programa" in vm.run("write x y") + vm.run("./x"))
+
+
+def assembly(qemu: str, image: str) -> None:
+    """Programas em Assembly, montados lá dentro."""
+    with VM(qemu, image) as vm:
+        vm.boot()
+        lines = "".join(f"Olá, sou Assembly {'*' * count}\n" for count in range(1, 6))
+        check("um .s corre pelo nome", vm.run("exemplos/ola.s") == lines, vm.run("exemplos/ola.s"))
+        check("asm -o faz um programa à parte", "Corre-se com ./ola2" in vm.run("asm -o ola2 exemplos/ola.s"))
+        check("que corre sozinho", vm.run("./ola2") == lines)
+        vm.save("args.s", "ldr x0, =d\nmov x1, #64\nmov x8, #ARGUMENTS\nsvc #0\nmov x1, x0\nldr x0, =d\nmov x8, #WRITE\nsvc #0\nmov x0, #3\nmov x8, #EXIT\nsvc #0\n.bss\nd: .space 100000")
+        answer = vm.run("args.s um dois")
+        check("recebe argumentos e acaba com um código", answer == "um doisERRO programa_falhou: acabou com o codigo 3\n", answer)
+
+        def fails(name: str, source: str, *parts: str) -> None:
+            vm.save("mal.s", source)
+            answer = vm.run("mal.s")
+            check(name, all(part in answer for part in parts), answer)
+
+        fails("um erro diz a linha", "nop\nsoma x0, x1", "mal.s, linha 2: não conheço a instrução soma")
+        fails("memória que não é dele", "mov x3, #77\nldr x0, [x3]\nret", "mal.s, linha 2: mexeu em memoria que nao e sua: 0x4d", "x3  77")
+        fails("escrever no código", "adr x0, .\nstr x0, [x0]\nret", "mal.s, linha 2: tentou escrever onde so se pode ler")
+        fails("saltar para o meio de nada", "mov x3, #77\nblr x3\nret", "mal.s, linha 2: saltou para um sitio que nao e codigo")
+        fails("falta o ret", "mov x3, #77", "passou do fim do codigo: falta um ret")
+        fails("brk #0 para", "nop\nbrk #0", "mal.s, linha 2: parou-se a si proprio (brk)")
+        fails("brk #1 mostra e segue", "mov x3, #77\nbrk #1\nmov x4, #-5\nbrk #1\nret", "linha 2: x3 77\nlinha 4: x3 77  x4 -5\n")
+        fails("a pilha enche", "main: stp x29, x30, [sp, #-16]!\nbl main\nret", "mal.s, linha 1: a pilha encheu")
+        fails("instruções que são só do kernel", "msr tpidr_el0, x0\nhvc #0\nret", "linha 2: instrucao que nao existe ou que so o kernel pode usar")
+        check("o resto continua bem", vm.run("ola Ana") == "Olá, Ana!\n")
+        # Um .s é um programa de alguém: fora da pasta dele, pergunta-se.
+        vm.run("mkdir fotos")
+        vm.run("write fotos/a.txt mar")
+        vm.run("mkdir jogos")
+        vm.save("jogos/ler.s", 'ldr x0, =nome\nmov x1, #12\nldr x2, =nome\nmov x3, #3\nmov x8, #FILE_READ\nsvc #0\ncmp x0, #DENIED\ncset x0, eq\nmov x8, #EXIT\nsvc #0\n.data\nnome: .ascii "/fotos/a.txt"')
+        vm.send("jogos/ler.s\r")
+        check("precisa de licença como os outros", "/jogos/ler.s quer ler /fotos/a.txt" in vm.until("ao? "))
+        vm.send("n")
+        check("e sem ela não lê", "acabou com o codigo 1" in vm.until("vibeOS> "))
 
 
 def permissions(qemu: str, image: str) -> None:
@@ -102,4 +141,5 @@ def permissions(qemu: str, image: str) -> None:
 if __name__ == "__main__":
     for machine in MACHINES:
         programs(sys.argv[1], sys.argv[2], machine)
+    assembly(sys.argv[1], sys.argv[2])
     permissions(sys.argv[1], sys.argv[2])

@@ -160,7 +160,7 @@ pub fn open_address(url: &str) {
     start(INTERNET, Some(url));
 }
 
-/// Corre um programa .vibe num terminal novo.
+/// Corre um programa num terminal novo.
 fn run_program(path: &str) {
     start(TERMINAL, Some(path));
 }

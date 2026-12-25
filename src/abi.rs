@@ -84,6 +84,13 @@ pub const SOUND_STOP: u64 = 29;
 pub const WATCH: u64 = 32;
 pub const LINE_BITS: u32 = 20;
 
+/// load(programa, tamanho, argumentos, tamanho): põe na memória um programa inteiro, em formato
+/// ELF, que tem de ficar entre `LOADED` e `LOADED_END`. Os argumentos passam a ser estes. Devolve
+/// onde começa; quem pede é que salta para lá.
+pub const LOAD: u64 = 36;
+pub const LOADED: u64 = 0x44_0000_0000;
+pub const LOADED_END: u64 = 0x48_0000_0000;
+
 /// report(texto, tamanho): deixa um recado a quem pôs o programa a correr.
 pub const REPORT: u64 = 30;
 
@@ -104,7 +111,7 @@ pub const COPY: u64 = 35;
 /// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
 pub const GIVEN: u64 = 31;
 
-/// Com isto à frente dos argumentos, o `vibe` só confere o programa que vem a seguir.
+/// Com isto à frente dos argumentos, o `vibe` e o `asm` só conferem o programa que vem a seguir.
 pub const CHECK: &str = "--conferir\n";
 
 pub const SOUND_RATE: u32 = 48_000;

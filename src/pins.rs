@@ -5,6 +5,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::rights;
+
 /// Quantos cabem.
 pub const MAX: usize = 7;
 const BETWEEN: char = '|';
@@ -28,7 +30,7 @@ pub fn written(paths: &[String]) -> String {
 
 /// Se este caminho se pode guardar na lista.
 pub fn is_fine(path: &str) -> bool {
-    path.ends_with(".vibe") && !path.contains(BETWEEN)
+    rights::language(path).is_some() && !path.contains(BETWEEN)
 }
 
 /// O caminho novo de um programa depois de um ficheiro ou uma pasta mudar de nome.
@@ -49,7 +51,8 @@ fn quoted(text: &str) -> Option<&str> {
 
 /// Se abre uma janela. Se não abrir, só se vê o que faz num terminal.
 pub fn has_window(source: &str) -> bool {
-    code(source).any(|line| line.contains("window("))
+    // Em Assembly é um pedido ao kernel.
+    code(source).any(|line| line.contains("window(")) || source.contains("#WINDOW_OPEN")
 }
 
 /// O nome que o programa dá à janela dele.
@@ -103,7 +106,7 @@ mod tests {
         assert_eq!((title(game), picture(game), has_window(game)), (Some("Os Invasores"), Some("nave.png"), true));
         let odd = "print(\".png\")\nif sim { window( nome, 1, 1) }";
         assert_eq!((title(odd), picture(odd), has_window(odd)), (None, None, true));
-        assert!(!has_window("print(\"olá\")"));
+        assert!(!has_window("print(\"olá\")") && has_window("mov x8, #WINDOW_OPEN"));
         assert_eq!(["invasores", "os Invasores", "é", "3d", "--"].map(letters), ["In", "OI", "É", "3d", "?"]);
         assert_eq!(colors("a"), colors("a"));
     }

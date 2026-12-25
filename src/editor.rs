@@ -452,10 +452,6 @@ const WORDS: &[&str] = &[
     "trait", "true", "type", "unsafe", "use", "where", "while",
     // A linguagem do vibeOS
     "bool", "float", "int", "not", "or", "text",
-    // Assembly
-    "add", "adr", "adrp", "and", "asr", "b", "bl", "blr", "br", "cbnz", "cbz", "cmp", "csel", "dmb", "dsb", "eor", "eret",
-    "isb", "ldp", "ldr", "ldrb", "lsl", "lsr", "mov", "movk", "mrs", "msr", "mul", "neg", "nop", "orr", "ret", "stp", "str",
-    "strb", "sub", "subs", "svc", "tbnz", "tbz", "udiv", "wfe", "wfi",
 ];
 
 /// Se vale a pena dar cor a um ficheiro com este nome.
@@ -468,6 +464,10 @@ pub fn is_program(name: &str) -> bool {
 pub fn inks(name: &str, line: &str) -> Vec<Ink> {
     let letters: Vec<char> = line.chars().collect();
     let is_vibe = name.ends_with(".vibe");
+    // Em Assembly o que conta é o sítio: a instrução é a primeira palavra, ou a que vem
+    // depois do nome desse sítio.
+    let is_assembly = name.ends_with(".s") || name.ends_with(".S") || name.ends_with(".asm");
+    let mut fresh = true;
     let mut inks = Vec::with_capacity(letters.len());
     while inks.len() < letters.len() {
         let at = inks.len();
@@ -489,12 +489,27 @@ pub fn inks(name: &str, line: &str) -> Vec<Ink> {
                 let word: String = rest[..len].iter().collect();
                 let ink = if letter.is_ascii_digit() {
                     Ink::Number
+                } else if is_assembly {
+                    let is_label = rest.get(len) == Some(&':');
+                    let ink = if fresh && !is_label { Ink::Word } else { Ink::Plain };
+                    fresh = fresh && is_label;
+                    ink
                 } else if WORDS.contains(&word.as_str()) {
                     Ink::Word
                 } else {
                     Ink::Plain
                 };
                 (len, ink)
+            }
+            // `.text` e `b.eq` são uma palavra só.
+            '.' if is_assembly && fresh => (1, Ink::Word),
+            '.' if is_assembly && at > 0 && inks[at - 1] == Ink::Word && is_word(letters[at - 1]) => {
+                fresh = true;
+                (1, Ink::Word)
+            }
+            ';' if is_assembly => {
+                fresh = true;
+                (1, Ink::Plain)
             }
             _ => (1, Ink::Plain),
         };

@@ -11,7 +11,7 @@ use super::{draw_status, draw_toolbar, open_file, pinned, toolbar_hit, Clicks, S
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
-use crate::{archives, files};
+use crate::{archives, files, rights};
 use crate::fs::{self, Entry, Error, Kind, Version};
 use crate::keys::Key;
 use crate::share::{self, Item};
@@ -144,7 +144,7 @@ impl State {
 
     /// O caminho do que está escolhido, se for um programa.
     fn program(&self) -> Option<String> {
-        self.name().map(|name| self.path(&name)).filter(|path| path.ends_with(".vibe"))
+        self.name().map(|name| self.path(&name)).filter(|path| rights::language(path).is_some())
     }
 
     /// Escolhe o que se acabou de fazer nesta pasta, ou diz porque não deu.

@@ -60,11 +60,33 @@ mod pins;
 mod notes;
 #[path = "../src/sheet.rs"]
 mod sheet;
+#[path = "../src/registers.rs"]
+mod registers;
 #[path = "../src/rights.rs"]
 mod rights;
 mod sound;
 #[path = "../src/tls/mod.rs"]
 mod tls;
+/// O assembler, sem a parte que põe o programa a correr.
+#[path = "."]
+mod asm {
+    #[path = "../programs/asm/assembler.rs"]
+    pub mod assembler;
+    #[path = "../programs/asm/constants.rs"]
+    pub mod constants;
+    #[path = "../programs/asm/encode.rs"]
+    mod encode;
+    #[path = "../programs/asm/image.rs"]
+    pub mod image;
+    #[path = "../programs/asm/syntax.rs"]
+    mod syntax;
+    use crate::abi;
+
+    pub fn assemble(source: &str) -> Result<assembler::Assembled, assembler::Mistake> {
+        assembler::assemble(source, constants::CONSTANTS, abi::LOADED)
+    }
+}
+
 /// O compilador da linguagem, sem a parte que só corre dentro do vibeOS.
 mod vibe {
     #[path = "../../programs/vibe/arm.rs"]
@@ -902,6 +924,9 @@ mod editor_tests {
         assert_eq!(inks.len(), line.chars().count());
         assert_eq!((inks[0], inks[4], inks[10], inks[16], inks[18]), (Ink::Word, Ink::Plain, Ink::Text, Ink::Plain, Ink::Comment));
         assert_eq!(super::editor::inks("a.s", "mov x0, #42")[9], Ink::Number);
+        // Em Assembly, a primeira palavra depois do nome do sítio.
+        let which: String = super::editor::inks("a.s", "um: b.eq um; .text").iter().map(|ink| if *ink == Ink::Word { '*' } else { '-' }).collect();
+        assert_eq!(which, "----****-----*****");
         super::editor::inks("a.vibe", "\"aberta \\");
         assert_eq!(super::editor::inks("a.vibe", "a #b")[2], Ink::Comment);
     }
@@ -1725,6 +1750,108 @@ fn notes_have_programs_that_work() {
         }
     }
     assert_eq!(count, 9);
+    let note = include_str!("../programs/exemplos/aprender-assembly.md");
+    let codes: Vec<_> = note.split("```asm\n").skip(1).map(|code| code.split_once("```").unwrap().0).collect();
+    assert_eq!(codes.len(), 5);
+    for code in codes.into_iter().chain([include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s")]) {
+        if let Err(mistake) = asm::assemble(code) {
+            panic!("linha {}: {}\n{code}", mistake.line, mistake.text);
+        }
+    }
+}
+
+#[test]
+fn assembler_places_everything() {
+    let made = asm::assemble(
+        "// nada\n.equ TAM, 4*3\n.data\nnome: .asciz \"Zé\"\n.balign 8\ntabela: .quad nome, fim - nome, espaco\nfim:\n.bss\nespaco: .space 100\n\
+         .text\nnop\nmain: ldr x0, =nome; ldr x1, =TAM\n1: b.ne 1b\nldr x2, =0x123456789\nmov x8, #WRITE\nret",
+    )
+    .unwrap();
+    let data = abi::LOADED + 4096;
+    assert_eq!((made.entry, made.data_address(), made.places.len()), (abi::LOADED + 4, data, 7));
+    assert_eq!(made.places[1..4], [(1, 12), (2, 12), (3, 13)]);
+    assert_eq!(&made.data[..8], b"Z\xc3\xa9\0\0\0\0\0");
+    let long = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    // Os zeros vêm a seguir aos dados, num múltiplo de 16.
+    assert_eq!([long(&made.data, 8), long(&made.data, 16), long(&made.data, 24)], [data, 32, data + 32]);
+    assert_eq!(made.empty, 100);
+    // As constantes grandes ficam a seguir ao código, uma vez cada.
+    assert_eq!([long(&made.text, 32), long(&made.text, 40), made.text.len() as u64], [data, 0x1_2345_6789, 48]);
+
+    let file = asm::image::build(&made);
+    let program = elf::parse(&file).unwrap();
+    let [code, rest] = &program.segments[..] else { panic!("{program:?}") };
+    assert_eq!((code.address as u64, code.writable, code.executable, code.data.starts_with(&made.text)), (abi::LOADED, false, true, true));
+    assert_eq!((rest.address as u64, rest.writable, rest.executable, rest.data, rest.size), (data, true, false, &made.data[..], 132));
+    // A entrada é o que chama o programa, e o bl dela vai dar a main.
+    let at = program.entry - abi::LOADED as usize + 4;
+    let call = u32::from_le_bytes(code.data[at..at + 4].try_into().unwrap());
+    let distance = i64::from((call << 6) as i32 >> 6) * 4;
+    assert_eq!((call >> 26, (abi::LOADED as i64 + at as i64 + distance) as u64), (0x25, made.entry));
+}
+
+#[test]
+fn assembler_explains_mistakes() {
+    let wrong = |source: &str| {
+        let mistake = asm::assemble(source).err().unwrap_or_else(|| panic!("aceitou {source}"));
+        (mistake.line, mistake.text)
+    };
+    for (source, line, part) in [
+        ("nop\nadicionar x0, x1", 2, "não conheço a instrução adicionar"),
+        ("moov x0, #1", 1, "Querias mov?"),
+        ("ldr x0, =nada", 1, "não encontro nada"),
+        ("mov x31, #1", 1, "não há registo x31"),
+        ("add x0, w1, #1", 1, "mesmo tamanho"),
+        ("a: nop\na: nop", 2, "já há outro a"),
+        ("x3: nop", 1, "é um registo"),
+        (".data\nmov x0, #1", 2, "falta .text"),
+        (".bss\n.quad 1", 2, "zeros"),
+        ("nop\nb 1f", 2, "daqui para baixo"),
+        (".byte 300", 1, "não cabe"),
+        (".quad 1 / 0", 1, "dividir por zero"),
+        (".ascii \"olá", 1, "aspas"),
+        ("/* nunca acaba\nnop", 1, "*/"),
+        (".space -1", 1, "negativo"),
+        (".space 1 << 40", 1, "grande demais"),
+        (".macro a", 1, "ainda não sei"),
+    ] {
+        let (at, text) = wrong(source);
+        assert!(at == line && text.contains(part), "{source:?}: linha {at}: {text}");
+    }
+}
+
+/// O que lá estiver escrito nunca o faz rebentar.
+#[test]
+fn assembler_survives_garbage() {
+    let source = concat!(include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s"));
+    let pieces = ["x0", "x31", "[", "]", "!", "#", "-", "~", "(", ")", "=", ",", ":", "1f", "0b", ".", "9999999999999999999999", "0x", "'", "'\\", "\"", "\\", "lsl", "sp", ".quad", ".balign", ".space", ".equ", "<<", "/", "%", "/*", "é", ";", "\n", "\0", "1:", "v0", "d0", "1e999", ".double"];
+    let mut dice = Random(7);
+    for _ in 0..20_000 {
+        let mut letters: Vec<char> = source.lines().nth(dice.below(source.lines().count())).unwrap().chars().collect();
+        for _ in 0..1 + dice.below(3) {
+            let at = dice.below(letters.len() + 1);
+            match dice.below(3) {
+                0 => letters.truncate(at),
+                1 if at < letters.len() => drop(letters.remove(at)),
+                _ => drop(letters.splice(at..at, format!(" {} ", pieces[dice.below(pieces.len())]).chars())),
+            }
+        }
+        let _ = asm::assemble(&letters.into_iter().collect::<String>());
+    }
+    // Uma conta com parênteses a mais não pode encher a pilha.
+    let deep = format!(".quad {}1{}", "(".repeat(100_000), ")".repeat(100_000));
+    assert!(asm::assemble(&deep).is_err());
+    assert!(asm::assemble(&format!(".quad {}1", "-".repeat(100_000))).is_err());
+}
+
+#[test]
+fn registers_are_easy_to_read() {
+    let mut x = [0; 32];
+    (x[0], x[3], x[19], x[30], x[31]) = (5, u64::MAX, 0x44_0000_1000, 0x44_0000_0008, 9);
+    let list = registers::list(&x, 0x7f_ffff_e000);
+    assert_eq!(registers::line(&list), "x0 5  x3 -1  x19 0x4400001000");
+    assert_eq!(registers::table(&list), "  x0  5               x3  -1              x19 0x4400001000\n  x30 0x4400000008    sp  0x7fffffe000\n");
+    assert_eq!(registers::line(&registers::list(&[0; 32], 16)), "tudo a zeros");
 }
 
 #[test]

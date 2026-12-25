@@ -16,7 +16,7 @@ use crate::net;
 use crate::network::{Line, Server};
 use crate::permissions;
 use crate::profile::Watch;
-use crate::program::{self, Frame, Program};
+use crate::program::{self, Frame, Program, Refusal};
 use crate::rights::Wish;
 use crate::terminal::{self, Keyboard};
 use crate::{clipboard, clock, files, random, scheduler, sound};
@@ -127,6 +127,15 @@ pub fn answer(frame: &mut Frame) -> i64 {
         RANDOM => Ok((random::number() >> 1) as i64),
         CODE => program.copy(a, b, MAX_FILE).and_then(|code| {
             program.add_code(&code).map(|address| address as i64).ok_or(NO_ROOM)
+        }),
+        LOAD => program.copy(a, b, MAX_FILE).and_then(|image| {
+            let arguments = program.text(c, d)?;
+            let entry = program.load(&image).map_err(|refusal| match refusal {
+                Refusal::NotProgram => BAD_ARGUMENT,
+                Refusal::NoRoom => NO_ROOM,
+            })?;
+            program.arguments = arguments;
+            Ok(entry as i64)
         }),
         STACK_LIMIT => Ok(program::STACK_BOTTOM as i64),
         NET_OPEN => impatient(program, e, |program| net_open(program, a, b, c, d != 0)),

@@ -16,7 +16,7 @@ use crate::keys::UNREADABLE;
 use crate::line::History;
 use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
-use crate::rights::Rights;
+use crate::rights::{self, Rights};
 use crate::terminal::{self, Keyboard};
 use crate::{apps, archives, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
 
@@ -56,6 +56,7 @@ Sistema
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
   <ficheiro.vibe>        corre um programa escrito por ti
+  <ficheiro.s>           monta e corre Assembly; asm -o jogo jogo.s faz dele um programa
   vibe                   escreve a linguagem linha a linha e ve logo o resultado
   examples               volta a por os exemplos em /exemplos
   programs               programas que vem com o sistema; corre-se pelo nome
@@ -67,7 +68,7 @@ Sistema
   tasks, kill <id>       tarefas; acaba com uma
   open <o que for>       abre uma app, um ficheiro ou uma pasta numa janela
   pin <ficheiro.vibe>    poe um programa teu na barra de baixo; unpin tira-o
-  profile                onde gastou o tempo o ultimo programa .vibe
+  profile                onde gastou o tempo o ultimo programa que escreveste
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
   wallpaper <imagem>     muda o fundo; ou noite, mar, poente, floresta, grafite, aurora
   keyboard <pt ou us>    lingua do teclado das janelas
@@ -117,7 +118,7 @@ pub fn run(program: Option<String>) -> ! {
     let mut shell = Shell { directory: String::from("/") };
     if let Some((directory, name)) = program.as_deref().and_then(|path| path.rsplit_once('/')) {
         shell.directory = fs::clean(directory);
-        let player = if name.to_lowercase().ends_with(".wav") { "play" } else { "vibe" };
+        let player = if name.to_lowercase().ends_with(".wav") { "play" } else { rights::language(name).unwrap_or("vibe") };
         let command = alloc::format!("{player} \"{name}\"");
         show!("{name}\n");
         record(&command, || run_in_task(&mut shell, &command));
@@ -144,13 +145,13 @@ pub fn run(program: Option<String>) -> ! {
     }
 }
 
-/// Corre um programa .vibe sem haver terminal à vista. Devolve o que ele mostrou, e se
+/// Corre um programa .vibe ou .s sem haver terminal à vista. Devolve o que ele mostrou, e se
 /// correu bem. Se tentar ler do teclado, não há nada.
 pub fn run_quietly(path: &str) -> (String, bool) {
     let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mut shell = Shell { directory: fs::clean(directory) };
     terminal::join_up(Some(String::new()), true);
-    let result = shell.execute(&alloc::format!("vibe \"{name}\""), 0);
+    let result = shell.execute(&alloc::format!("{} \"{name}\"", rights::language(name).unwrap_or("vibe")), 0);
     terminal::set_command(None);
     let mut text = terminal::take_capture().unwrap_or_else(|| String::from("mostrou texto a mais"));
     terminal::join_up(None, false);
@@ -603,13 +604,13 @@ impl Shell {
     /// Há um programa com este nome, no disco ou vindo com o sistema?
     fn is_program(&self, name: &str) -> bool {
         let is_file = || files::with(|fs| fs.stat(&self.path(name))).is_ok_and(|node| node.kind == Kind::File);
-        built_in::find(name).is_some() || (name.contains('/') || name.ends_with(".vibe")) && is_file()
+        built_in::find(name).is_some() || (name.contains('/') || rights::language(name).is_some()) && is_file()
     }
 
     /// Corre um programa e espera que acabe.
     fn run_program(&self, name: &str, arguments: &str) -> Result<(), Failure> {
-        if name.ends_with(".vibe") {
-            return self.run_program("vibe", &alloc::format!("\"{name}\" {arguments}"));
+        if let Some(language) = rights::language(name) {
+            return self.run_program(language, &alloc::format!("\"{name}\" {arguments}"));
         }
         let (id, outcome) = {
             let read;
@@ -868,7 +869,7 @@ extern "C" fn stuck(_: usize) {
 /// As linhas em que o último programa mais trabalhou.
 fn show_profile() -> Result<(), Failure> {
     const SHOWN: usize = 10;
-    let nothing = || invalid("ainda nao correu nenhum programa .vibe, ou mudou entretanto");
+    let nothing = || invalid("ainda nao correu nenhum programa teu, ou mudou entretanto");
     let profile = profile::last().ok_or_else(nothing)?;
     let path = profile.name();
     let (text, node) = files::with(|fs| Ok((fs.read(path)?, fs.stat(path)?)))?;

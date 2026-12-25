@@ -1,4 +1,4 @@
-//! Onde um programa `.vibe` gasta o tempo. O relógio interrompe cada CPU cem vezes por
+//! Onde um programa gasta o tempo. O relógio interrompe cada CPU cem vezes por
 //! segundo; se apanhar um programa a trabalhar, conta-se mais uma para a linha em que
 //! ele ia. As linhas com mais contas são as que demoram.
 
@@ -179,6 +179,29 @@ impl Profile {
         let changed = now != seen.1;
         *seen = (generation, now);
         changed
+    }
+
+    /// A linha da instrução que está neste endereço, se for mesmo uma.
+    pub fn line_of(&self, address: u64) -> Option<u32> {
+        let instruction = (address.checked_sub(self.code.start).filter(|_| self.code.contains(&address))? / 4) as u32;
+        let index = self.places.binary_search_by_key(&instruction, |(start, _)| *start).ok()?;
+        Some(self.places[index].1)
+    }
+
+    /// Só o que se vê ao lado desta linha.
+    pub fn set_value(&self, line: u32, value: String) {
+        let old = {
+            let _guard = IrqGuard::new();
+            let mut values = self.values.borrow_mut();
+            match values.iter_mut().find(|(other, _)| *other == line) {
+                Some((_, old)) => Some(core::mem::replace(old, value)),
+                None => {
+                    values.push((line, value));
+                    None
+                }
+            }
+        };
+        drop(old);
     }
 
     /// Cada linha do texto é o número de uma do programa e um valor.

@@ -1,4 +1,4 @@
-//! Os programas .vibe que o utilizador pôs na barra de baixo, ao pé das apps. Correm sem
+//! Os programas que o utilizador pôs na barra de baixo, ao pé das apps. Correm sem
 //! terminal à vista, como elas.
 
 use alloc::boxed::Box;
@@ -30,7 +30,7 @@ impl Pin {
     fn new(path: String) -> Self {
         let (folder, file) = path.rsplit_once('/').unwrap_or(("", &path));
         let source = read(&path).unwrap_or_default();
-        let file = file.trim_end_matches(".vibe");
+        let file = file.trim_end_matches(".vibe").trim_end_matches(".s");
         let name = pins::title(&source).unwrap_or(file).chars().take(24).collect();
         // Uma imagem com o mesmo nome do programa ganha às que ele usa.
         let own = alloc::format!("{file}.png");
@@ -95,7 +95,7 @@ pub fn is_pinned(path: &str) -> bool {
 pub fn pin(path: &str) -> Result<(), &'static str> {
     let mut paths = desktop::pins();
     if !pins::is_fine(path) {
-        return Err("só dá para programas .vibe");
+        return Err("só dá para programas .vibe ou .s");
     }
     files::with(|fs| fs.stat(path)).map_err(files::explain)?;
     if is_pinned(path) {
