@@ -15,9 +15,14 @@ from certificates import AUTHORITY, P256, RSA, SITE, Certificates
 from vm import VM, check
 
 BIG = b"".join(hashlib.sha256(str(number).encode()).digest() for number in range(100_000))  # 3,2 MB
+LETTERS = "".join(chr(97 + number * number % 26) for number in range(5000)).encode()
 ROOT = b""
 SECURE_PORT = 0
 NETWORK = "user,id=net,hostfwd=tcp:127.0.0.1:{port}-:8000"
+
+
+# Com que se cifrou cada pedido em https.
+CIPHERS = set()
 
 
 class Pages(http.server.BaseHTTPRequestHandler):
@@ -27,6 +32,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
+        if isinstance(self.connection, ssl.SSLSocket):
+            CIPHERS.add(self.connection.cipher()[0])
         if self.path == "/para-o-seguro":
             self.send_response(302)
             self.send_header("Location", f"https://casa.teste:{SECURE_PORT}/ola")
@@ -52,6 +59,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
         if self.path == "/calado":
             time.sleep(30)
         body = {"/grande": BIG, "/ola": "Olá da rede!\n".encode(), "/ola?x=1": b"cheguei\n", "/raiz.pem": ROOT}.get(self.path)
+        if self.path.startswith("/letras/"):
+            body = LETTERS[: int(self.path[8:])]
         self.send_response(200 if body else 404)
         self.send_header("Content-Length", str(len(body or b"")))
         self.end_headers()
@@ -81,28 +90,65 @@ def visit(door: int, patient: bool) -> str:
     raise SystemExit("FALHOU: a porta nunca abriu")
 
 
-def secure_pages(folder: str) -> int:
-    """As mesmas páginas em https, com um certificado que só vale para casa.teste."""
+def spoiler(port: int) -> int:
+    """Passa tudo de um lado para o outro, mas troca um bit a meio da resposta."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pour(source: socket.socket, target: socket.socket, spoil_at: int) -> None:
+        passed = 0
+        while data := bytearray(source.recv(65536)):
+            if passed <= spoil_at < passed + len(data):
+                data[spoil_at - passed] ^= 4
+            passed += len(data)
+            target.sendall(data)
+
+    def serve() -> None:
+        while True:
+            client, _ = listener.accept()
+            site = socket.create_connection(("127.0.0.1", port))
+            for source, target, spoil_at in [(client, site, 1 << 40), (site, client, 200_000)]:
+                threading.Thread(target=ignore(pour), args=(source, target, spoil_at), daemon=True).start()
+
+    def ignore(action):
+        def run(*arguments: object) -> None:
+            try:
+                action(*arguments)
+            except OSError:
+                pass
+        return run
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+def secure_pages(folder: str) -> tuple[int, int]:
+    """As mesmas páginas em https, com um certificado que só vale para casa.teste. Na
+    primeira porta é o servidor que escolhe a cifra, na outra é quem liga."""
     global ROOT
     make = Certificates(folder)
     make.make("raiz", RSA, AUTHORITY)
     make.make("meio", P256, AUTHORITY, "raiz")
     make.make("casa", P256, SITE + "DNS:casa.teste", "meio")
     ROOT = pathlib.Path(make.path("raiz.pem")).read_bytes()
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(*make.chain("casa", "meio"))
-    pages = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
-    pages.socket = context.wrap_socket(pages.socket, server_side=True)
-    # O aperto de mão falha de propósito em alguns testes.
-    pages.handle_error = lambda *_: None
-    threading.Thread(target=pages.serve_forever, daemon=True).start()
-    return pages.server_port
+    ports = []
+    for choose in (True, False):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        if not choose:
+            context.options &= ~ssl.OP_CIPHER_SERVER_PREFERENCE
+        context.load_cert_chain(*make.chain("casa", "meio"))
+        pages = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+        pages.socket = context.wrap_socket(pages.socket, server_side=True)
+        # O aperto de mão falha de propósito em alguns testes.
+        pages.handle_error = lambda *_: None
+        threading.Thread(target=pages.serve_forever, daemon=True).start()
+        ports.append(pages.server_port)
+    return ports[0], ports[1]
 
 
 def main(qemu: str, image: str) -> None:
     global SECURE_PORT
     with tempfile.TemporaryDirectory() as folder:
-        SECURE_PORT = secure_pages(folder)
+        SECURE_PORT, aes_port = secure_pages(folder)
     pages = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=pages.serve_forever, daemon=True).start()
     dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -142,6 +188,19 @@ def main(qemu: str, image: str) -> None:
         start = time.monotonic()
         check("uma página grande em https", f"{len(BIG)} bytes" in vm.run(f"fetch {safe}/grande grande.bin", timeout=60))
         print(f"    {len(BIG) / 1e6 / (time.monotonic() - start):.1f} MB/s")
+        check("cifrada com ChaCha20", CIPHERS == {"TLS_CHACHA20_POLY1305_SHA256"}, CIPHERS)
+        CIPHERS.clear()
+        fast = f"https://casa.teste:{aes_port}"
+        sizes = [1, 15, 16, 17, 47, 63, 64, 65, 200, 5000]
+        shown = [vm.run(f"fetch {fast}/letras/{size}").rstrip("\n").encode() for size in sizes]
+        check("cifrada com AES, de vários tamanhos", shown == [LETTERS[:size] for size in sizes], shown)
+        start = time.monotonic()
+        check("uma página grande com AES", f"{len(BIG)} bytes" in vm.run(f"fetch {fast}/grande grande.bin", timeout=60))
+        print(f"    {len(BIG) / 1e6 / (time.monotonic() - start):.1f} MB/s")
+        check("cifrada mesmo com AES", CIPHERS == {"TLS_AES_128_GCM_SHA256"}, CIPHERS)
+        for port in (SECURE_PORT, aes_port):
+            shown = vm.run(f"fetch https://casa.teste:{spoiler(port)}/grande estragado.bin", timeout=60)
+            check("um bit trocado pelo caminho nota-se", "ERRO" in shown and "nao existe" in vm.run("cat estragado.bin"), shown)
         check("um endereço mal escrito", "bem escrito" in vm.run("fetch ftp://a/"))
         vm.save("rede.vibe", f'print(fetch("{home}/ola"), len(fetch("{home}/grande")))\nprint(fetch("{home}/nada", "nada feito"), fetch("{safe}/ola"))\nfetch("{home}/nada")')
         shown = vm.run("rede.vibe", timeout=60)

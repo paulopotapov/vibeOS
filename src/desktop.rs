@@ -8,7 +8,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::abi::WAVE_SINE;
+use crate::abi::{WAVE_NOISE, WAVE_SINE};
 use crate::apps::{self, APPS};
 use crate::arch::IrqGuard;
 use crate::calendar::Date;
@@ -20,7 +20,7 @@ use crate::keys::Key;
 use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
-use crate::{clock, memory, settings, sound, virtio};
+use crate::{clock, files, fs, memory, picture_writer, settings, sound, virtio};
 
 /// As cores de tudo o que o sistema desenha.
 pub mod theme {
@@ -135,6 +135,8 @@ struct Desktop {
     keyboard: Keyboard,
     /// Quando e onde foi o último clique num título, para o duplo clique.
     last_click: (u64, WindowId),
+    /// Esconde o rato, enquanto se tira uma fotografia.
+    posing: bool,
     /// O aviso à vista e até quando.
     notice: Option<(Text<120>, u64)>,
 }
@@ -151,6 +153,55 @@ pub fn notify(content: core::fmt::Arguments<'_>) {
     let _guard = IrqGuard::new();
     unsafe { NOTICE = Text::new(content) };
     signal();
+}
+
+/// Uma fotografia pedida à tarefa do ecrã, que é quem o sabe pintar.
+enum Photo {
+    Nobody,
+    Wanted,
+    Ready(Canvas),
+}
+
+static PHOTO: Mutex<Photo> = Mutex::new(Photo::Nobody);
+
+/// O ecrã tal como está, mas sem o rato. `None` se não houver ecrã.
+pub fn photograph() -> Option<Canvas> {
+    if !is_running() {
+        return None;
+    }
+    *PHOTO.lock() = Photo::Wanted;
+    signal();
+    for _ in 0..300 {
+        scheduler::sleep_ms(10);
+        let mut photo = PHOTO.lock();
+        if matches!(*photo, Photo::Ready(_)) {
+            let Photo::Ready(canvas) = core::mem::replace(&mut *photo, Photo::Nobody) else { return None };
+            return Some(canvas);
+        }
+    }
+    None
+}
+
+/// Tira uma fotografia ao ecrã e guarda-a. Devolve o nome do ficheiro.
+pub fn save_photograph(path: Option<&str>) -> Result<String, fs::Error> {
+    let photo = photograph().ok_or(fs::Error::NotFound)?;
+    let path = path.map_or_else(|| alloc::format!("/capturas/{}.png", Date(clock::date()).stamp()), String::from);
+    let picture = picture_writer::png(photo.bounds().w as usize, photo.pixels());
+    files::with(|fs| {
+        if path.starts_with("/capturas/") && fs.stat("/capturas").is_err() {
+            fs.make_directory("/capturas")?;
+        }
+        fs.write(&path, &picture)
+    })?;
+    Ok(path)
+}
+
+extern "C" fn photographer(_: usize) {
+    sound::chirp(WAVE_NOISE, &[(4000, 0, 30), (6000, 70, 40)]);
+    match save_photograph(None) {
+        Ok(path) => notify(format_args!("Ficou em {path}")),
+        Err(error) => notify(format_args!("Nao guardei a fotografia: {}", files::explain(error))),
+    }
 }
 
 fn take_notice() -> Option<Text<120>> {
@@ -224,6 +275,7 @@ pub fn init() -> bool {
         grab: Grab::Nothing,
         keyboard: Keyboard::new(layout),
         last_click: (0, 0),
+        posing: false,
         notice: None,
     });
     front.fill(bounds, 0);
@@ -307,6 +359,15 @@ extern "C" fn run(parts: usize) {
             if second != last_second {
                 desktop.damage(Rect { h: BAR, ..desktop.bounds });
             }
+            let mut photo = PHOTO.lock();
+            if matches!(*photo, Photo::Wanted) {
+                let mut canvas = Canvas::new(desktop.bounds.w, desktop.bounds.h);
+                desktop.posing = true;
+                desktop.compose(&mut canvas, &wallpaper, &mut letters);
+                desktop.posing = false;
+                *photo = Photo::Ready(canvas);
+            }
+            drop(photo);
             let area = core::mem::take(&mut desktop.dirty).meet(&desktop.bounds);
             if !area.is_empty() {
                 front.set_clip(area);
@@ -465,6 +526,14 @@ impl Desktop {
 
     fn key(&mut self, code: u16, down: bool) {
         const F4: u16 = 62;
+        const F12: u16 = 88;
+        const PRINT_SCREEN: u16 = 99;
+        if matches!(code, F12 | PRINT_SCREEN) {
+            if down {
+                scheduler::spawn("fotografia", photographer, 0);
+            }
+            return;
+        }
         let keys = self.keyboard.press(code, down);
         let shift = self.keyboard.shift;
         if down && self.keyboard.alt && code == keyboard::TAB {
@@ -628,7 +697,9 @@ impl Desktop {
             front.rounded(Rect { w: 6, ..area }, 3, theme::WARNING, 255);
             front.text(glyphs, area.x + 20, area.y + 12, text.as_str(), Style::new(16, theme::TEXT));
         }
-        draw_pointer(front, self.pointer);
+        if !self.posing {
+            draw_pointer(front, self.pointer);
+        }
     }
 
     /// O altifalante na barra. Vazio se não houver som.

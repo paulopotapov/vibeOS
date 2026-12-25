@@ -56,6 +56,7 @@ macro_rules! all_builtins {
 
             "input" = input(Any) -> Text;
             "input" = input_plain() -> Text;
+            "lines" = given_lines() -> Texts;
             "args" = arguments() -> Texts;
             "exit" = exit() -> Nothing;
             "sleep" = sleep(Int) -> Nothing;

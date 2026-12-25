@@ -41,6 +41,7 @@ mod net;
 mod network;
 mod nic;
 mod paging;
+mod pipes;
 mod program;
 mod random;
 mod scheduler;
@@ -48,6 +49,8 @@ mod screen;
 mod settings;
 mod shell;
 mod sound;
+#[path = "picture/write.rs"]
+mod picture_writer;
 mod sync;
 mod syscalls;
 mod terminal;

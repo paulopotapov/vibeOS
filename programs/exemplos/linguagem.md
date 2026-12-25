@@ -55,7 +55,8 @@ Traz tudo o que está no outro ficheiro, que se procura a partir da pasta deste.
 
 ## O que já vem feito
 
-Terminal: print, write (sem mudar de linha), input(pergunta), args()
+Terminal: print, write (sem mudar de linha), input(pergunta), args(),
+  lines() (o que o comando anterior mostrou, como em ls | meu.vibe)
 Passar de um tipo a outro: int, float, text, is_number(texto), fixed(2.5, 1)
 Números: abs min max sqrt sin cos tan atan exp ln pow floor round random(n) pi
 Textos: len upper lower trim split join replace starts_with ends_with repeat

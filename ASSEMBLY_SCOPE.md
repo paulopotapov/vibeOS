@@ -11,7 +11,8 @@ Quase tudo *pode* ser escrito em Assembly. Esta é a lista das peças em que Ass
 | Estado completo para preempção | Feito em `irq.s` | Guarda também ELR e SPSR na pilha da tarefa interrompida, que assim pode ficar parada e ser retomada mais tarde na instrução exata. |
 | Entrada e saída de EL0, chamadas de sistema | Feito em `irq.s`; os pedidos são tratados em Rust, em `syscalls.rs` | O limite entre aplicações e kernel exige transições de privilégio e validação rigorosa. |
 | Arranque dos outros CPUs e cadeado do kernel | Feito em `cpus.s` | Cada CPU começa sem MMU nem pilha, tal como o primeiro. O cadeado usa LDAXR/STXR e WFE para os outros esperarem a descansar. |
-| Mistura do som | Feito em `sound.s` | Não é obrigatório: é a única peça aqui por rapidez. As instruções NEON somam oito amostras de cada vez e cortam sozinhas o que passa do máximo. As notas são feitas em Rust. |
+| Mistura do som | Feito em `sound.s` | Não é obrigatório: está aqui só por rapidez. As instruções NEON somam oito amostras de cada vez e cortam sozinhas o que passa do máximo. As notas são feitas em Rust. |
+| Cifra AES-GCM | Feito em `aes.s` | As instruções AESE e PMULL demoram sempre o mesmo. Feito com tabelas, em Rust, o tempo de cada conta podia deixar adivinhar a chave. Só se usa se o processador as tiver. |
 | Ativar a MMU, invalidar TLB, barreiras | Feito em `mmu.s` e em instruções inline | São instruções privilegiadas pequenas. A construção das tabelas fica em Rust, em `paging.rs`. |
 | Espera, despertar e chamadas de firmware (WFE/SEV, PSCI) | Feito em `cpus.s` e em instruções inline | O firmware (PSCI) liga os outros CPUs; um CPU sem trabalho dorme com `WFI`. |
 

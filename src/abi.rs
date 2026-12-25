@@ -7,7 +7,8 @@
 pub const EXIT: u64 = 0;
 /// write(texto, tamanho): mostra texto UTF-8 no terminal.
 pub const WRITE: u64 = 1;
-/// read_line(destino, espaço): uma linha escrita no terminal, sem o Enter.
+/// read_line(destino, espaço): uma linha escrita no terminal, sem o Enter. A seguir a um
+/// |, uma linha do que o comando anterior mostrou, ou `NOT_FOUND` quando acabarem.
 pub const READ_LINE: u64 = 2;
 /// sleep(milissegundos)
 pub const SLEEP: u64 = 3;
@@ -76,6 +77,10 @@ pub const SOUND_STOP: u64 = 29;
 
 /// report(texto, tamanho): deixa um recado a quem pôs o programa a correr.
 pub const REPORT: u64 = 30;
+
+/// given(destino, espaço): mais um bocado do que o comando anterior mostrou, se este
+/// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
+pub const GIVEN: u64 = 31;
 
 /// Com isto à frente dos argumentos, o `vibe` só confere o programa que vem a seguir.
 pub const CHECK: &str = "--conferir\n";

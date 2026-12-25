@@ -2,6 +2,7 @@
 //! fica no registo.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::hint::spin_loop;
@@ -16,7 +17,7 @@ use crate::line::History;
 use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, scheduler, settings, show, sound};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, pipes, scheduler, settings, show, sound};
 
 const HELP: &str = "\
 Ficheiros
@@ -30,6 +31,10 @@ Ficheiros
   mv <de> <para>         muda o nome ou o sitio
   cp <de> <para>         copia
   cd [pasta], pwd        muda de pasta, mostra a atual
+  find <texto> [ficheiro ou pasta]   as linhas onde aparece
+  sort, unique, count, first [n], last [n]   por ordem, sem repetir, contar, pontas
+  a | b                  da ao segundo o que o primeiro mostra: ls | find vibe
+  a > ficheiro           guarda o que o comando mostra; >> acrescenta
   run <ficheiro>         corre os comandos de um ficheiro, um por linha
 Rede
   net                    endereco e o que ja passou pela rede
@@ -52,6 +57,7 @@ Sistema
   programs               programas que vem com o sistema; corre-se pelo nome
   tasks, kill <id>       tarefas; acaba com uma
   open <app ou ficheiro> abre uma janela, se houver ecra
+  screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
   keyboard <pt ou us>    lingua do teclado das janelas
   log                    ultimos acontecimentos
   sleep <ms>, echo <texto>, ticks
@@ -161,6 +167,8 @@ fn run_in_task(shell: &mut Shell, command: &str) -> Result<(), Failure> {
     };
     scheduler::join(id);
     terminal::set_command(None);
+    // Se o interromperam a meio, pode ter ficado isto por arrumar.
+    terminal::join_up(None, false);
     job.result.take().unwrap_or_else(|| {
         // Desfaz o que o comando possa ter deixado no ecrã.
         show!("\x1b[?1049l\x1b[?25h\x1b[0m^C\n");
@@ -170,7 +178,7 @@ fn run_in_task(shell: &mut Shell, command: &str) -> Result<(), Failure> {
 
 extern "C" fn run_job(job: usize) {
     let job = unsafe { &mut *(job as *mut Job) };
-    job.result = Some(job.shell.execute(job.command, 0));
+    job.result = Some(job.shell.execute_line(job.command, 0));
 }
 
 /// Separa as palavras. Entre aspas, um nome pode ter espaços.
@@ -208,6 +216,31 @@ impl Shell {
         fs::clean(&whole)
     }
 
+    /// Uma linha inteira, que pode ter vários comandos.
+    fn execute_line(&mut self, line: &str, depth: usize) -> Result<(), Failure> {
+        let pipeline = pipes::split(line).ok_or_else(|| invalid("falta um comando a volta de |, ou um nome a seguir a >"))?;
+        let mut text = None;
+        for (index, command) in pipeline.commands.iter().enumerate() {
+            let captures = index + 1 < pipeline.commands.len() || pipeline.file.is_some();
+            // Um ficheiro de comandos no meio pode mexer nisto, por isso é sempre à volta
+            // de um comando de cada vez.
+            terminal::join_up(text.take(), captures);
+            let result = self.execute(command, depth);
+            let shown = if captures { terminal::take_capture() } else { None };
+            terminal::join_up(None, false);
+            if result.is_err() {
+                // O que ele disse pode explicar o que correu mal.
+                show!("{}", shown.unwrap_or_default());
+                return result;
+            }
+            if captures {
+                text = Some(shown.ok_or_else(|| failure(Error::NoRoom, "e texto a mais para passar de um comando para outro"))?);
+            }
+        }
+        let Some((name, append)) = pipeline.file else { return Ok(()) };
+        self.put(&first_word(name).0, append, &text.unwrap_or_default())
+    }
+
     /// `depth` conta os ficheiros de comandos que se chamam uns aos outros.
     fn execute(&mut self, command: &str, depth: usize) -> Result<(), Failure> {
         #[cfg(crash_test)]
@@ -218,6 +251,7 @@ impl Shell {
         let (name, argument) = command.split_once(' ').unwrap_or((command, ""));
         let argument = argument.trim();
         match name {
+            "find" | "sort" | "count" | "first" | "last" | "unique" => return self.use_text(name, &words(argument)),
             "ls" | "cat" | "edit" | "mkdir" | "rm" | "mv" | "cp" | "cd" => return self.use_files(name, &words(argument)),
             "write" | "append" => return self.write(name == "append", argument),
             "run" => return self.run_file(argument, depth),
@@ -274,6 +308,13 @@ impl Shell {
                 _ if argument.is_empty() => show!("{}\n", sound::volume().0),
                 _ => return Err(invalid("usa volume <0 a 100>")),
             },
+            "screenshot" => {
+                let path = (!argument.is_empty()).then(|| self.path(&first_word(argument).0));
+                if !desktop::is_running() {
+                    return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
+                }
+                show!("{}\n", desktop::save_photograph(path.as_deref())?);
+            }
             "programs" if argument.is_empty() => built_in::PROGRAMS.iter().for_each(|(name, _)| show!("{name}\n")),
             _ if self.is_program(name) => self.run_program(name, argument)?,
             // Os restantes não aceitam nada a seguir ao nome.
@@ -338,6 +379,7 @@ impl Shell {
         match (name, &arguments[..]) {
             ("ls", []) => list(&self.directory)?,
             ("ls", [path]) => list(&self.path(path))?,
+            ("cat", []) => show_text(&self.text(None)?),
             ("cat", [path]) => {
                 let data = files::with(|fs| fs.read(&self.path(path)))?;
                 show_text(&String::from_utf8_lossy(&data));
@@ -373,6 +415,49 @@ impl Shell {
                 self.directory = path;
             }
             _ => return Err(invalid("faltam ou sobram nomes; ve com help")),
+        }
+        Ok(())
+    }
+
+    /// O texto de um ficheiro ou, sem nome, o que o comando anterior mostrou.
+    fn text(&self, name: Option<&str>) -> Result<String, Failure> {
+        let Some(name) = name else {
+            return terminal::given().ok_or_else(|| invalid("diz um ficheiro, ou junta com | a seguir a outro comando"));
+        };
+        let data = files::with(|fs| fs.read(&self.path(name)))?;
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    /// Comandos que leem texto e mostram uma parte dele.
+    fn use_text(&self, name: &str, arguments: &[String]) -> Result<(), Failure> {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let number = |text: &str| text.parse::<usize>().ok();
+        match (name, &arguments[..]) {
+            ("find", [wanted]) => pipes::find(&self.text(None)?, wanted).for_each(|(_, line)| show_text(line)),
+            ("find", [wanted, place]) => {
+                let path = self.path(place);
+                if files::with(|fs| fs.stat(&path))?.kind == Kind::Directory {
+                    return search(&path, wanted, 0);
+                }
+                pipes::find(&self.text(Some(place))?, wanted).for_each(|(_, line)| show_text(line));
+            }
+            ("sort", [] | [_]) => pipes::sort(&self.text(arguments.first().copied())?).into_iter().for_each(show_text),
+            ("unique", [] | [_]) => {
+                let text = self.text(arguments.first().copied())?;
+                let mut seen = BTreeSet::new();
+                text.lines().filter(|line| seen.insert(*line)).for_each(show_text);
+            }
+            ("count", [] | [_]) => {
+                let (lines, words, letters) = pipes::count(&self.text(arguments.first().copied())?);
+                show!("{lines} linhas, {words} palavras, {letters} letras\n");
+            }
+            ("first" | "last", [] | [_] | [_, _]) => {
+                let count = arguments.iter().find_map(|word| number(word)).unwrap_or(10);
+                let text = self.text(arguments.iter().find(|word| number(word).is_none()).copied())?;
+                let skip = if name == "last" { text.lines().count().saturating_sub(count) } else { 0 };
+                text.lines().skip(skip).take(count).for_each(show_text);
+            }
+            _ => return Err(invalid("faltam ou sobram coisas; ve com help")),
         }
         Ok(())
     }
@@ -437,14 +522,18 @@ impl Shell {
         if name.is_empty() {
             return Err(invalid("falta o nome do ficheiro"));
         }
-        let path = self.path(&name);
+        self.put(&name, append, &alloc::format!("{text}\n"))
+    }
+
+    fn put(&self, name: &str, append: bool, text: &str) -> Result<(), Failure> {
+        let path = self.path(name);
         files::with(|fs| {
             let mut data = match fs.read(&path) {
                 Ok(data) if append => data,
                 Err(error) if append && error != fs::Error::NotFound => return Err(error),
                 _ => Vec::new(),
             };
-            data.extend(text.bytes().chain([b'\n']));
+            data.extend(text.bytes());
             fs.write(&path, &data)
         })?;
         Ok(())
@@ -462,7 +551,7 @@ impl Shell {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            self.execute(line, depth + 1).map_err(|Failure { error, reason }| {
+            self.execute_line(line, depth + 1).map_err(|Failure { error, reason }| {
                 failure(error, alloc::format!("linha {}, \"{line}\": {reason}", number + 1))
             })?;
         }
@@ -476,6 +565,24 @@ fn inside<D: fs::Disk>(fs: &mut fs::Fs<D>, to: String, from: &str) -> String {
         (Ok(node), Some(name)) if node.kind == Kind::Directory => alloc::format!("{to}/{name}"),
         _ => to,
     }
+}
+
+/// Procura em todos os ficheiros de texto de uma pasta e das que estão lá dentro.
+fn search(path: &str, wanted: &str, depth: usize) -> Result<(), Failure> {
+    for entry in files::with(|fs| fs.list(path))? {
+        let inside = fs::clean(&alloc::format!("{path}/{}", entry.name));
+        if entry.node.kind == Kind::Directory {
+            // Pastas assim tão fundas não foram feitas por gente.
+            if depth < 30 {
+                search(&inside, wanted, depth + 1)?;
+            }
+            continue;
+        }
+        if let Ok(text) = String::from_utf8(files::with(|fs| fs.read(&inside))?) {
+            pipes::find(&text, wanted).for_each(|(number, line)| show_text(&alloc::format!("{inside}:{number}: {line}")));
+        }
+    }
+    Ok(())
 }
 
 /// Mostra texto de fora sem deixar que ele mexa no terminal.

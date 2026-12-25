@@ -30,6 +30,8 @@ mod secure;
 #[path = "../src/abi.rs"]
 #[allow(dead_code)]
 mod abi;
+#[path = "../src/pipes.rs"]
+mod pipes;
 mod sound;
 #[path = "../src/tls/mod.rs"]
 mod tls;
@@ -934,6 +936,24 @@ fn elf_is_never_trusted() {
             }
         }
     }
+}
+
+#[test]
+fn pipes_split_and_filter() {
+    let split = |line| pipes::split(line).map(|pipeline| (pipeline.commands, pipeline.file));
+    assert_eq!(split("ls /a | find \"b | c\" |count"), Some((vec!["ls /a", "find \"b | c\"", "count"], None)));
+    assert_eq!(split("date > a b"), Some((vec!["date"], Some(("a b", false)))));
+    assert_eq!(split("ls | sort >> x.txt"), Some((vec!["ls", "sort"], Some(("x.txt", true)))));
+    // Escrever um programa não é juntar comandos.
+    assert_eq!(split("write a.vibe fn f() -> int { return 1 | 2 }"), Some((vec!["write a.vibe fn f() -> int { return 1 | 2 }"], None)));
+    assert_eq!(split("cat a | play do | mi"), Some((vec!["cat a", "play do | mi"], None)));
+    for wrong in ["", "|", "ls |", "| ls", "ls || ls", "ls >", "> a", "ls >>> a", "ls > a | sort", "ls > a > b"] {
+        assert_eq!(split(wrong), None, "{wrong}");
+    }
+    assert_eq!(pipes::find("Olá\nmundo\nOLÁ!", "olá").collect::<Vec<_>>(), [(1, "Olá"), (3, "OLÁ!")]);
+    assert_eq!(pipes::sort("10 a\n9 b\n-1.5"), ["-1.5", "9 b", "10 a"]);
+    assert_eq!(pipes::sort("b\nA\nc\n10"), ["10", "A", "b", "c"]);
+    assert_eq!(pipes::count("um dois\ntrês"), (2, 3, 12));
 }
 
 #[test]

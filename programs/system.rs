@@ -100,12 +100,23 @@ pub fn report(text: &str) {
     call(REPORT, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0]);
 }
 
-/// Espera por uma linha escrita no terminal.
-pub fn read_line() -> Option<String> {
-    let mut data = alloc::vec![0; 4096];
-    let len = check(call(READ_LINE, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0])).ok()?;
+/// Espera por uma linha escrita no terminal, ou lê a seguinte do comando anterior. O
+/// erro é `NOT_FOUND` se já não houver mais.
+pub fn read_line() -> Result<String, i64> {
+    let mut data = alloc::vec![0; 1 << 16];
+    let len = check(call(READ_LINE, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0]))?;
     data.truncate(len as usize);
-    String::from_utf8(data).ok()
+    Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
+/// O que o comando anterior mostrou, se este estiver a seguir a um |.
+pub fn given() -> Vec<u8> {
+    let mut all = Vec::new();
+    let mut part = alloc::vec![0; 1 << 16];
+    while let Ok(count @ 1..) = check(call(GIVEN, [part.as_mut_ptr() as u64, part.len() as u64, 0, 0, 0, 0])) {
+        all.extend_from_slice(&part[..count as usize]);
+    }
+    all
 }
 
 pub fn sleep(milliseconds: u64) {

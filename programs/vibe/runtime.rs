@@ -966,9 +966,15 @@ extern "C" fn input(question: &Object) -> *mut Object {
 
 extern "C" fn input_plain() -> *mut Object {
     match system::read_line() {
-        Some(line) => new_text(line),
-        None => system::exit(130),
+        Ok(line) => new_text(line),
+        // Leu-se tudo o que o comando anterior tinha mostrado.
+        Err(abi::NOT_FOUND) => system::exit(0),
+        Err(_) => system::exit(130),
     }
+}
+
+extern "C" fn given_lines() -> *mut Object {
+    new_texts(String::from_utf8_lossy(&system::given()).lines().map(String::from))
 }
 
 extern "C" fn arguments() -> *mut Object {

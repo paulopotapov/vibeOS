@@ -162,6 +162,10 @@ pub fn answer(frame: &mut Frame) -> i64 {
             program.report(text);
             0
         }),
+        GIVEN => match terminal::given_part((b as usize).min(MAX_TEXT)) {
+            Some(text) => program.give(&text, a, b),
+            None => Err(NOT_FOUND),
+        },
         DATE => Ok(clock::date() as i64),
         WINDOW_TITLE => program.text(a, b).and_then(|title| {
             program.window()?.set_title(&clean_title(&title));
@@ -237,6 +241,10 @@ impl Program {
 }
 
 fn read_line(program: &mut Program, address: u64, room: u64) -> Answer {
+    if let Some(line) = terminal::given_line() {
+        let line = line.ok_or(NOT_FOUND)?;
+        return program.give(line.as_bytes(), address, room);
+    }
     let line = Keyboard::default().read_line("", &History::EMPTY);
     match line {
         Some(line) => program.give(line.as_bytes(), address, room),

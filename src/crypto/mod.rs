@@ -1,9 +1,10 @@
 //! As contas da criptografia, feitas a partir das normas. Não sabe nada do kernel:
 //! corre nos testes do computador contra valores conhecidos.
 //!
-//! O que mexe em segredos (`x25519`, `chacha`) demora sempre o mesmo, seja qual for o
+//! O que mexe em segredos (`x25519`, `chacha`, `aes`) demora sempre o mesmo, seja qual for o
 //! segredo. `signature` só confirma assinaturas, que são públicas.
 
+pub mod aes;
 pub mod chacha;
 pub mod hash;
 pub mod signature;

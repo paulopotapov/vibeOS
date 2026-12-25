@@ -26,7 +26,8 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 - **Navegador**: páginas da internet ou do disco, com imagens (PNG, JPEG e GIF parado), ligações, tabelas, formulários e procura. Não corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.
 - **Som**: a app Música faz batidas e melodias em quadrados. No terminal, `play do re mi:2` toca notas e `play musica.wav` um ficheiro; os programas `.vibe` também podem tocar. O volume está na barra de cima. Precisa da QEMU 8.2 ou mais nova.
 - **Ficheiros com versões**: o disco guarda versões inteiras e volta a qualquer uma, com `save`, `versions` e `restore` ou no botão Versões. Apagar uma pasta guarda uma versão antes. Desligar a meio de uma escrita não estraga nada.
-- **Terminal**: histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
+- **Fotografias ao ecrã**: F12, ou `screenshot` no terminal. Ficam em `/capturas`, em PNG.
+- **Terminal**: comandos que se juntam (`ls | find vibe | count`, `date > hoje.txt`), histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
 - **Crashes à vista**: se o kernel parar, o motivo e os últimos acontecimentos aparecem no ecrã e na porta série.
 
 As outras apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, quase sempre acaba só ela, mas não há nada que a impeça de estragar memória dos outros.
@@ -44,6 +45,7 @@ Assembly, onde o processador obriga ou onde compensa ([porquê](ASSEMBLY_SCOPE.m
 - `exceptions.s` trata `svc` e manda os erros do processador para uma pilha própria, onde o kernel ainda consegue explicar o que aconteceu.
 - `irq.s` guarda o estado completo da tarefa interrompida e faz a entrada e a saída dos programas em EL0; `context_switch.s` troca de tarefa.
 - `sound.s` mistura os sons, oito amostras de cada vez.
+- `aes.s` cifra e marca o que passa em https, com as instruções próprias do processador.
 - `demo_kernel.s` é a demonstração antiga, só em Assembly.
 
 Rust, em `src/`:
@@ -53,7 +55,7 @@ Rust, em `src/`:
 - **Ficheiros**: `fs` nunca escreve por cima do que está em uso (copy-on-write) e confirma uma soma de cada bloco que lê. `disk` e `virtio` falam com o disco.
 - **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos, `vibe/` é o compilador da linguagem e `navegador/` lê o HTML e arruma a página.
 - **Rede**: `net/` são os protocolos, do ARP ao TCP, sem saber nada da placa: os testes ligam dois por um cabo simulado que perde pacotes. `nic` é o driver, `network` a tarefa que trata de tudo e `http` pede as páginas.
-- **https**: `crypto/` são as contas (SHA-2, ChaCha20-Poly1305, X25519, e confirmar assinaturas RSA e ECDSA), `tls/` a conversa e os certificados. `random` faz números secretos a partir do acaso que a VM dá. `tools/roots.py` renova a lista de autoridades.
+- **https**: `crypto/` são as contas (SHA-2, ChaCha20-Poly1305, AES-GCM, X25519, e confirmar assinaturas RSA e ECDSA), `tls/` a conversa e os certificados. `random` faz números secretos a partir do acaso que a VM dá. `tools/roots.py` renova a lista de autoridades.
 - **Ecrã**: `gpu` e `input` são os drivers; `canvas` desenha; `font` são letras próprias, feitas de traços; `desktop` junta as janelas. Cada app em `src/apps/` corre na sua tarefa e pinta a sua janela: se encravar, o resto continua e o segundo clique em fechar acaba com ela.
 - **Som**: em `sound/`, `mixer` faz as notas e junta tudo o que está a tocar, e `card` é o driver. As notas escritas em texto são lidas do lado dos programas, em `programs/music.rs`.
 - **Texto**: `editor` é o núcleo comum ao editor da janela e ao do terminal. `screen` é o ecrã de um terminal. `keyboard` e `keys` transformam teclas em letras.

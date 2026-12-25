@@ -1,6 +1,7 @@
 //! Data e hora: o relógio PL031 da máquina conta segundos desde 1970, sempre no
 //! fuso UTC. Aqui transformam-se em dia, mês e ano.
 
+use alloc::string::String;
 use core::fmt;
 
 pub struct Date(pub u64);
@@ -16,6 +17,15 @@ fn date(days: u64) -> (u64, u64, u64) {
     let day = day - (153 * month + 2) / 5 + 1;
     let month = if month < 10 { month + 3 } else { month - 9 };
     (day, month, era * 400 + year + u64::from(month <= 2))
+}
+
+impl Date {
+    /// Para o nome de um ficheiro: por ordem alfabética ficam por ordem de tempo.
+    pub fn stamp(&self) -> String {
+        let (day, month, year) = date(self.0 / 86_400);
+        let seconds = self.0 % 86_400;
+        alloc::format!("{year}-{month:02}-{day:02}-{:02}{:02}{:02}", seconds / 3_600, seconds / 60 % 60, seconds % 60)
+    }
 }
 
 impl fmt::Display for Date {

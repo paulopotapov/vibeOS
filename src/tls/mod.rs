@@ -1,8 +1,9 @@
 //! Ligações seguras (TLS 1.3, RFC 8446): ninguém pelo caminho lê nem muda o que passa,
 //! e quem atende prova que é mesmo o site que se pediu.
 //!
-//! Só o lado de quem liga, e só uma forma de cifrar: X25519 com ChaCha20-Poly1305. Não
-//! sabe por onde passam os bytes, tal como `http`.
+//! Só o lado de quem liga. As chaves combinam-se com X25519, e cifra-se com
+//! ChaCha20-Poly1305 ou, se o processador ajudar, com AES-128-GCM. Não sabe por onde
+//! passam os bytes, tal como `http`.
 
 pub mod x509;
 
@@ -10,7 +11,7 @@ use alloc::vec::Vec;
 
 use crate::crypto::hash::{expand, hmac, sha256, Hash, Sha256};
 use crate::crypto::signature::Curve;
-use crate::crypto::{chacha, same, x25519};
+use crate::crypto::{aes, chacha, same, x25519};
 use crate::http::Stream;
 use x509::{Doubt, Key, Root};
 
@@ -45,10 +46,25 @@ pub enum Error<E> {
     Cut,
 }
 
+/// As formas de cifrar, pelos números da norma. As duas usam SHA-256.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cipher {
+    Aes = 0x1301,
+    ChaCha = 0x1303,
+}
+
+enum Lock {
+    Aes(aes::Key),
+    ChaCha([u8; 32]),
+}
+
+const TAG: usize = 16;
+const _: () = assert!(TAG == chacha::TAG && TAG == aes::TAG);
+
 /// As chaves de um dos sentidos.
 struct Direction {
     secret: [u8; 32],
-    key: [u8; 32],
+    lock: Lock,
     iv: [u8; 12],
     count: u64,
 }
@@ -65,8 +81,31 @@ fn label<const N: usize>(secret: &[u8; 32], name: &str, context: &[u8]) -> [u8; 
 }
 
 impl Direction {
-    fn new(secret: [u8; 32]) -> Self {
-        Self { secret, key: label(&secret, "key", &[]), iv: label(&secret, "iv", &[]), count: 0 }
+    fn new(cipher: Cipher, secret: [u8; 32]) -> Self {
+        let lock = match cipher {
+            Cipher::Aes => Lock::Aes(aes::Key::new(&label(&secret, "key", &[]))),
+            Cipher::ChaCha => Lock::ChaCha(label(&secret, "key", &[])),
+        };
+        Self { secret, lock, iv: label(&secret, "iv", &[]), count: 0 }
+    }
+
+    /// Cifra no sítio e devolve a marca.
+    fn seal(&mut self, head: &[u8], data: &mut [u8]) -> Option<[u8; TAG]> {
+        let nonce = self.nonce()?;
+        Some(match &self.lock {
+            Lock::Aes(key) => key.seal(&nonce, head, data),
+            Lock::ChaCha(key) => chacha::seal(key, &nonce, head, data),
+        })
+    }
+
+    /// Decifra no sítio, se ninguém tiver mexido.
+    fn open(&mut self, head: &[u8], data: &mut [u8], tag: &[u8]) -> Option<()> {
+        let nonce = self.nonce()?;
+        let good = match &self.lock {
+            Lock::Aes(key) => key.open(&nonce, head, data, tag),
+            Lock::ChaCha(key) => chacha::open(key, &nonce, head, data, tag),
+        };
+        good.then_some(())
     }
 
     /// Cada pacote usa um número diferente. `None` se já não houver mais.
@@ -78,7 +117,8 @@ impl Direction {
     }
 
     fn renew(&mut self) {
-        *self = Self::new(label(&self.secret, "traffic upd", &[]));
+        let cipher = if matches!(self.lock, Lock::Aes(_)) { Cipher::Aes } else { Cipher::ChaCha };
+        *self = Self::new(cipher, label(&self.secret, "traffic upd", &[]));
     }
 }
 
@@ -151,13 +191,15 @@ where
         };
         let mut secret = [0; 32];
         secret.copy_from_slice(&random[64..]);
-        let hello = client_hello(host, &random[..32], &random[32..64], &x25519::public(&secret));
+        // Com as instruções próprias, o AES é o mais rápido.
+        let ciphers: &[Cipher] = if aes::is_available() { &[Cipher::Aes, Cipher::ChaCha] } else { &[Cipher::ChaCha] };
+        let hello = client_hello(ciphers, host, &random[..32], &random[32..64], &x25519::public(&secret));
         let mut heard = Sha256::new();
         heard.add(&hello);
         line.send(HANDSHAKE, &hello)?;
 
         let message = line.message(&mut heard)?;
-        let public = server_hello(&message, &random[32..64])?;
+        let (cipher, public) = server_hello(&message, &random[32..64], ciphers)?;
         let shared = x25519::multiply_point(&secret, &public);
         if same(&shared, &[0; 32]) || !line.messages.is_empty() {
             return Err(Error::Broken);
@@ -168,8 +210,8 @@ where
         let so_far = heard.clone().finish();
         let ours: [u8; 32] = label(&handshake, "c hs traffic", &so_far);
         let theirs: [u8; 32] = label(&handshake, "s hs traffic", &so_far);
-        line.reading = Some(Direction::new(theirs));
-        line.writing = Some(Direction::new(ours));
+        line.reading = Some(Direction::new(cipher, theirs));
+        line.writing = Some(Direction::new(cipher, ours));
 
         let message = line.message(&mut heard)?;
         encrypted_extensions(&message).ok_or(Error::Broken)?;
@@ -212,28 +254,27 @@ where
         let mut message = Vec::from([FINISHED]);
         put_list(&mut message, 3, &mark);
         line.send(HANDSHAKE, &message)?;
-        line.reading = Some(Direction::new(label(&master, "s ap traffic", &whole)));
-        line.writing = Some(Direction::new(label(&master, "c ap traffic", &whole)));
+        line.reading = Some(Direction::new(cipher, label(&master, "s ap traffic", &whole)));
+        line.writing = Some(Direction::new(cipher, label(&master, "c ap traffic", &whole)));
         Ok(line)
     }
 
     /// Manda um pacote, cifrado se já houver chaves.
     fn send(&mut self, kind: u8, data: &[u8]) -> Outcome<(), S> {
-        let mut record = Vec::with_capacity(data.len() + 5 + 1 + chacha::TAG);
+        let mut record = Vec::with_capacity(data.len() + 5 + 1 + TAG);
         match &mut self.writing {
             None => {
                 record.extend([kind, 3, 3]);
                 put_list(&mut record, 2, data);
             }
             Some(keys) => {
-                let len = (data.len() + 1 + chacha::TAG) as u16;
+                let len = (data.len() + 1 + TAG) as u16;
                 let head = [DATA, 3, 3, (len >> 8) as u8, len as u8];
                 record.extend(head);
                 record.extend(data);
                 // O tipo verdadeiro vai lá dentro, no fim.
                 record.push(kind);
-                let nonce = keys.nonce().ok_or(Error::Broken)?;
-                let tag = chacha::seal(&keys.key, &nonce, &head, &mut record[5..]);
+                let tag = keys.seal(&head, &mut record[5..]).ok_or(Error::Broken)?;
                 record.extend(tag);
             }
         }
@@ -277,14 +318,11 @@ where
             let Some(keys) = &mut self.reading else {
                 return if head[0] == DATA || len > MAX_RECORD { Err(Error::Broken) } else { Ok((head[0], data)) };
             };
-            if head[0] != DATA || len < chacha::TAG {
+            if head[0] != DATA || len < TAG {
                 return Err(Error::Broken);
             }
-            let tag = data.split_off(len - chacha::TAG);
-            let nonce = keys.nonce().ok_or(Error::Broken)?;
-            if !chacha::open(&keys.key, &nonce, &head, &mut data, &tag) {
-                return Err(Error::Broken);
-            }
+            let tag = data.split_off(len - TAG);
+            keys.open(&head, &mut data, &tag).ok_or(Error::Broken)?;
             // Pode vir cheio de zeros no fim, para esconder o tamanho.
             let end = data.iter().rposition(|byte| *byte != 0).ok_or(Error::Broken)?;
             let kind = data[end];
@@ -413,7 +451,7 @@ where
 }
 
 /// A primeira mensagem: o que aqui se sabe fazer e metade da chave.
-fn client_hello(host: &str, random: &[u8], session: &[u8], public: &[u8; 32]) -> Vec<u8> {
+fn client_hello(ciphers: &[Cipher], host: &str, random: &[u8], session: &[u8], public: &[u8; 32]) -> Vec<u8> {
     let mut extensions = Vec::new();
     let mut add = |kind: u16, content: &[u8]| {
         extensions.extend(kind.to_be_bytes());
@@ -441,7 +479,8 @@ fn client_hello(host: &str, random: &[u8], session: &[u8], public: &[u8; 32]) ->
     let mut content = Vec::from([3, 3]);
     content.extend(random);
     put_list(&mut content, 1, session);
-    put_list(&mut content, 2, &[0x13, 0x03]); // ChaCha20-Poly1305 com SHA-256
+    let ciphers: Vec<u8> = ciphers.iter().flat_map(|cipher| (*cipher as u16).to_be_bytes()).collect();
+    put_list(&mut content, 2, &ciphers);
     put_list(&mut content, 1, &[0]);
     put_list(&mut content, 2, &extensions);
     let mut message = Vec::from([CLIENT_HELLO]);
@@ -449,8 +488,9 @@ fn client_hello(host: &str, random: &[u8], session: &[u8], public: &[u8; 32]) ->
     message
 }
 
-/// Confirma que o servidor escolheu o que se propôs. Devolve a metade dele da chave.
-fn server_hello<E>(message: &[u8], session: &[u8]) -> Result<[u8; 32], Error<E>> {
+/// Confirma que o servidor escolheu o que se propôs. Devolve a cifra e a metade
+/// dele da chave.
+fn server_hello<E>(message: &[u8], session: &[u8], ciphers: &[Cipher]) -> Result<(Cipher, [u8; 32]), Error<E>> {
     /// O SHA-256 de "HelloRetryRequest": quer outra curva, que não há.
     const RETRY: [u8; 32] = [
         0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
@@ -487,8 +527,9 @@ fn server_hello<E>(message: &[u8], session: &[u8]) -> Result<[u8; 32], Error<E>>
         if !modern || random == RETRY {
             return Some(None);
         }
-        (version == 0x0303 && echo == session && cipher == 0x1303 && compression == 0).then_some(())?;
-        Some(Some(public?))
+        (version == 0x0303 && echo == session && compression == 0).then_some(())?;
+        let cipher = *ciphers.iter().find(|known| **known as usize == cipher)?;
+        Some(Some((cipher, public?)))
     };
     parse().ok_or(Error::Broken)?.ok_or(Error::NoAgreement)
 }

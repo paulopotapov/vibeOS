@@ -37,13 +37,20 @@ struct Terminal {
     /// O ecrã, se for um terminal numa janela, e a janela que o mostra.
     screen: Option<Box<Screen>>,
     viewer: WindowId,
+    /// O que se mostra fica aqui em vez de aparecer, para dar ao comando seguinte.
+    capture: Option<String>,
+    /// O que o comando anterior mostrou, e até onde já foi lido.
+    given: Option<(String, usize)>,
 }
+
+/// O que um comando pode mostrar para outro ler.
+const MAX_CAPTURE: usize = 8 << 20;
 
 /// O kernel parou: tudo o que se mostrar vai para a porta série.
 static CRASHED: AtomicBool = AtomicBool::new(false);
 
 static mut TERMINALS: [Terminal; MAX_TERMINALS] =
-    [const { Terminal { bytes: [0; 256], first: 0, len: 0, command: None, raw: false, screen: None, viewer: 0 } }; MAX_TERMINALS];
+    [const { Terminal { bytes: [0; 256], first: 0, len: 0, command: None, raw: false, screen: None, viewer: 0, capture: None, given: None } }; MAX_TERMINALS];
 
 /// O nome daquilo que se espera, para o escalonador: uma tecla neste terminal.
 fn address(number: Number) -> usize {
@@ -136,6 +143,54 @@ pub fn set_command(command: Option<Id>) {
     if let Some(command) = stopped {
         scheduler::kill(command);
     }
+}
+
+/// Prepara o terminal desta tarefa para um comando que está junto com outros por `|`.
+pub fn join_up(given: Option<String>, capture: bool) {
+    let old = with(scheduler::terminal(), |terminal| {
+        let capture = capture.then(String::new);
+        (core::mem::replace(&mut terminal.given, given.map(|text| (text, 0))), core::mem::replace(&mut terminal.capture, capture))
+    });
+    drop(old);
+}
+
+/// O que se mostrou desde `join_up`. `None` se foi demais, e ficou cortado.
+pub fn take_capture() -> Option<String> {
+    let text = with(scheduler::terminal(), |terminal| terminal.capture.take()).unwrap_or_default();
+    (text.len() < MAX_CAPTURE).then_some(text)
+}
+
+/// Tudo o que veio do comando anterior e ainda não foi lido. `None` se não houver
+/// comando anterior.
+pub fn given() -> Option<String> {
+    with(scheduler::terminal(), |terminal| {
+        let (text, at) = terminal.given.as_mut()?;
+        let rest = String::from(&text[*at..]);
+        *at = text.len();
+        Some(rest)
+    })
+}
+
+/// Um bocado do que veio do comando anterior, até este tamanho. Vazio é o fim.
+pub fn given_part(room: usize) -> Option<Vec<u8>> {
+    with(scheduler::terminal(), |terminal| {
+        let (text, at) = terminal.given.as_mut()?;
+        // Nunca se corta uma letra ao meio.
+        let end = (*at..=text.len().min(at.saturating_add(room))).rev().find(|end| text.is_char_boundary(*end))?;
+        let part = Vec::from(&text.as_bytes()[*at..end]);
+        *at = end;
+        Some(part)
+    })
+}
+
+/// A linha seguinte do que veio do comando anterior: `Some(None)` se já acabou.
+pub fn given_line() -> Option<Option<String>> {
+    with(scheduler::terminal(), |terminal| {
+        let (text, at) = terminal.given.as_mut()?;
+        let line = text[*at..].split_inclusive('\n').next();
+        *at += line.map_or(0, str::len);
+        Some(line.map(|line| String::from(line.trim_end_matches('\n'))))
+    })
 }
 
 /// O comando deste terminal trata ele próprio do Ctrl+C, até acabar.
@@ -285,6 +340,15 @@ impl Keyboard {
     }
 }
 
+fn capture_text(capture: &mut String, text: &str) {
+    if capture.len() + text.len() <= MAX_CAPTURE && capture.try_reserve(text.len()).is_ok() {
+        capture.push_str(text);
+    } else {
+        // Cheio de propósito: `take_capture` nota que não coube tudo.
+        capture.extend((capture.len()..MAX_CAPTURE).map(|_| ' '));
+    }
+}
+
 /// O texto sai inteiro: nenhuma outra tarefa consegue escrever a meio.
 pub fn write_str(text: &str) {
     let _guard = IrqGuard::new();
@@ -293,6 +357,8 @@ pub fn write_str(text: &str) {
         uart::write_str(text);
         // Só resta uma tarefa, com as IRQs bloqueadas.
         let _ = fmt::Write::write_str(unsafe { &mut *(&raw mut LAST_WORDS) }, text);
+    } else if with(number, |terminal| terminal.capture.as_mut().map(|capture| capture_text(capture, text))).is_some() {
+        // Vai para o comando seguinte.
     } else if number == SERIAL {
         uart::write_str(text);
     } else if with_screen(number, |screen| screen.write(text)).is_some() {

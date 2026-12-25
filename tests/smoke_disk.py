@@ -5,6 +5,7 @@ import random
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from vm import VM, check
@@ -24,6 +25,37 @@ def new_disk(folder: Path, name: str) -> Path:
     return path
 
 
+def pipes(vm: VM) -> None:
+    """Comandos juntos com | e >. Não deixa nada no disco."""
+    vm.run("mkdir juntos")
+    vm.save("juntos/a", "banana\npera\nBanana\n10\n9")
+    check("find num ficheiro", vm.run("find banana juntos/a") == "banana\nBanana\n")
+    check("find numa pasta", vm.run("find PERA juntos") == "/juntos/a:2: pera\n")
+    check("três comandos juntos", vm.run("cat juntos/a | find an | count") == "2 linhas, 2 palavras, 14 letras\n")
+    check("first, last e sort", vm.run("cat juntos/a | sort | first 3 | last 2") == "9\nbanana\n")
+    vm.run("echo um > juntos/b")
+    vm.run("echo dois | cat >> juntos/b")
+    vm.run("cat juntos/b | cat | sort > juntos/b")
+    check("> guarda e >> acrescenta", vm.run("cat juntos/b") == "dois\num\n")
+    shown = vm.run("echo x | cat nada | count > juntos/c")
+    check("um erro a meio para tudo", "ERRO" in shown and "ERRO" in vm.run("cat juntos/c"), shown)
+    check("e o terminal fica bom", vm.run("echo ola") == "ola\n" and "ERRO" in vm.run("count"))
+    vm.save("juntos/soma.vibe", 'let soma = 0\nfor linha in lines() { if is_number(linha) { soma += int(linha) } }\nprint("soma {soma}")')
+    check("um programa recebe o que vem de trás", vm.run("cat juntos/a | juntos/soma.vibe") == "soma 19\n")
+    vm.save("juntos/eco.vibe", 'while true { print("<{input()}>") }')
+    check("linha a linha também", vm.run("cat juntos/a | first 2 | juntos/eco.vibe | last 1") == "<pera>\n")
+    vm.save("juntos/sem_fim.vibe", 'while true { print("sem fim") }')
+    vm.send("juntos/sem_fim.vibe | count\r")
+    vm.until("count\n")
+    time.sleep(0.3)
+    vm.send("\x03")
+    vm.until("vibeOS> ")
+    check("Ctrl+C a meio não estraga o terminal", vm.run("echo ola") == "ola\n")
+    vm.save("juntos/comandos", "echo a | cat\necho b")
+    check("um ficheiro de comandos no meio", vm.run("run juntos/comandos | sort") == "a\nb\n")
+    vm.run("rm -r juntos")
+
+
 def names(listing: str) -> list[str]:
     return re.findall(r"^\S+ \S+ +(?:\d+|pasta)  (.+)$", listing, re.M)
 
@@ -39,6 +71,7 @@ def everyday(qemu: str, image: str, path: Path) -> None:
         vm.run("mkdir pasta")
         check("cp para uma pasta", vm.run("cp ola.txt pasta") == "")
         check("mv muda o nome", vm.run('mv ola.txt "nome com espaços"') == "")
+        pipes(vm)
         check("ls", names(vm.run("ls")) == ["nome com espaços", "pasta/"])
         vm.send("cd pasta\r")
         check("cd muda o prompt", "vibeOS /pasta> " in vm.until("/pasta> "))

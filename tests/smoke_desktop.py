@@ -201,6 +201,16 @@ def music(vm: Desktop) -> None:
     check("e volta a abrir como estava", vm.run("cat /batida.musica") == written.replace("mi5", "-  ", 1))
 
 
+def photograph(vm: Desktop) -> None:
+    vm.keys("f12")
+    eventually("F12 guarda uma fotografia do ecrã", lambda: ".png" in vm.run("ls /capturas"))
+    check("screenshot também", vm.run("screenshot foto.png") == "/foto.png\n")
+    x, y = opening(vm, "avegador", lambda: vm.run("open foto.png"))
+    paper = vm.picture().at(x + 20, y + 100)
+    eventually("e abre-se no Navegador", lambda: vm.picture().count(paper, (x + 100, y + 100, 600, 300)) == 0)
+    close(vm, "avegador")
+
+
 def snake(vm: Desktop) -> None:
     open_app(vm, SNAKE, "Cobra")
     before = vm.picture().pixels
@@ -264,6 +274,7 @@ def main() -> None:
         browser(vm)
         paint(vm)
         music(vm)
+        photograph(vm)
         snake(vm)
         memory(vm)
         windows(vm)

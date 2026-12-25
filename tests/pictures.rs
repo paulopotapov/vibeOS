@@ -3,6 +3,9 @@
 
 use crate::picture::{decode, inflate, Picture};
 
+#[path = "../src/picture/write.rs"]
+mod write;
+
 const LIMIT: usize = 1 << 20;
 
 fn samples() -> Vec<(String, Vec<u8>, Vec<u8>)> {
@@ -74,4 +77,35 @@ fn pictures_change_size() {
     assert_eq!(picture.scaled(1, 1, 0xffffff), [0x7f7f7f]);
     assert_eq!(picture.scaled(4, 2, 0)[..4], [0xff0000, 0xff0000, 0x0000ff, 0x0000ff]);
     assert_eq!(picture.scaled(0, 7, 0).len(), 7);
+}
+
+#[test]
+fn written_pictures_read_back() {
+    let mut random = crate::Random(5);
+    let mut texts = vec![vec![], b"a".to_vec(), vec![7; 100_000], (0..70_000).map(|_| random.next() as u8).collect()];
+    // Bocados repetidos, perto e longe, com todos os tamanhos e distâncias.
+    for _ in 0..200 {
+        let mut text: Vec<u8> = (0..5).map(|_| random.next() as u8).collect();
+        while text.len() < 60_000 {
+            let len = 1 + random.below(300);
+            if random.below(3) == 0 {
+                text.extend((0..len.min(20)).map(|_| random.next() as u8));
+            } else {
+                let far = 1 + (1 << random.below(16));
+                let start = text.len() - 1 - random.below(text.len().min(far));
+                (0..len).for_each(|index| text.push(text[start + index]));
+            }
+        }
+        texts.push(text);
+    }
+    for text in texts {
+        assert!(inflate::zlib(&write::zlib(&text), 1 << 20).unwrap() == text);
+    }
+    assert!(write::zlib(&vec![7; 100_000]).len() < 1_000);
+
+    let pixels: Vec<u32> = (0..60 * 40).map(|at| if at % 60 < 30 { 0x14161f } else { random.next() as u32 & 0xff_ffff }).collect();
+    let data = write::png(60, &pixels);
+    let picture = decode(&data, LIMIT).unwrap();
+    assert_eq!((picture.width, picture.height), (60, 40));
+    assert!(picture.pixels.iter().zip(&pixels).all(|(got, wanted)| *got == wanted | 0xff00_0000));
 }
