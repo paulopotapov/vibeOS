@@ -20,8 +20,12 @@ mod keys;
 mod line;
 #[path = "navegador/page.rs"]
 mod page;
+#[path = "../src/picture/mod.rs"]
+mod picture;
 
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -30,7 +34,8 @@ use html::Document;
 use http::{Cookies, Response, Stream, Url};
 use keys::Key;
 use line::Line;
-use page::{colors, Field, Item, Kind, Layout, Value, Values};
+use page::{colors, Field, Item, Kind, Layout, Sizes, Value, Values};
+use picture::Picture;
 use system::{abi, Connection, Window};
 
 const TITLE: &str = "Navegador";
@@ -39,6 +44,11 @@ const SCROLL: i32 = 12;
 const STEP: i32 = 60;
 /// Quantas páginas para trás ficam guardadas.
 const MAX_BACK: usize = 20;
+/// Limites das imagens: quantas por página, e quantos pontos cada uma.
+const MAX_PICTURES: usize = 80;
+const MAX_DOTS: usize = 6 << 20;
+/// Os pontos que uma página pode guardar ao todo.
+const MAX_PAGE_DOTS: usize = 6 << 20;
 /// Para onde vai o que não se sabe mostrar.
 const DOWNLOADS: &str = "/transferencias";
 
@@ -67,7 +77,7 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
 <tr><td><code>Escape</code><td>desistir de uma página que não chega</table>
-<p><small>Não corre JavaScript nem mostra imagens, por isso há sites que não funcionam aqui.</small></p>";
+<p><small>Não corre JavaScript, por isso há sites que não funcionam aqui.</small></p>";
 
 #[derive(Clone, PartialEq)]
 enum Place {
@@ -108,6 +118,18 @@ struct Page {
     layout: Layout,
     scroll: i32,
     title: String,
+    /// As imagens que faltam: de onde vêm e em que nós aparecem.
+    waiting: VecDeque<(Place, Vec<usize>)>,
+    sizes: Sizes,
+    /// Já no tamanho em que se mostram; a chave é o nó.
+    pictures: BTreeMap<usize, Rc<Shown>>,
+    dots: usize,
+}
+
+/// Uma imagem pronta a mostrar.
+struct Shown {
+    width: i32,
+    pixels: Vec<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -143,8 +165,10 @@ enum Next {
     Go(Place, Option<String>),
 }
 
-/// Uma ligação que, entre bocados, vê se a pessoa já desistiu.
+/// Uma ligação que, entre bocados, vê se a pessoa já desistiu. A de uma imagem para
+/// logo que haja outra coisa para fazer.
 struct Watched<'a, 'b> {
+    is_picture: bool,
     connection: Connection,
     window: &'a RefCell<&'b mut Window>,
     received: usize,
@@ -158,6 +182,9 @@ const CLOSED: i64 = -100;
 
 impl Watched<'_, '_> {
     fn look(&mut self) -> Result<(), i64> {
+        if self.is_picture {
+            return Ok(());
+        }
         let mut window = self.window.borrow_mut();
         while let Some((kind, a, _)) = window.wait(0) {
             match kind {
@@ -280,6 +307,7 @@ impl Painter<'_> {
                     }
                 }
                 Kind::Fill(color) => window.fill(item.x, y, item.w, item.h, *color),
+                Kind::Picture(node) => self.picture(item, *node, y),
                 Kind::Dot => window.circle(item.x, y, item.w, colors::DIM),
                 Kind::Field => self.field(item, y),
                 Kind::Anchor => {}
@@ -287,6 +315,22 @@ impl Painter<'_> {
         }
         if let Some((top, height)) = thumb(window, self.page) {
             window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
+        }
+    }
+
+    fn picture(&self, item: &Item, node: usize, y: i32) {
+        let window = self.window;
+        match self.page.pictures.get(&node) {
+            Some(shown) if shown.width == item.w => {
+                // Só as linhas que se veem.
+                let first = (BAR - y).clamp(0, item.h);
+                let last = (window.height - y).clamp(first, item.h);
+                let part = &shown.pixels[(first * item.w) as usize..(last * item.w) as usize];
+                if !part.is_empty() {
+                    window.pixels(item.x, y + first, item.w, part);
+                }
+            }
+            _ => window.fill(item.x, y, item.w, item.h, colors::BOX),
         }
     }
 
@@ -392,6 +436,10 @@ impl Browser {
                 layout: Layout::default(),
                 scroll: 0,
                 title: String::new(),
+                waiting: VecDeque::new(),
+                sizes: Sizes::new(),
+                pictures: BTreeMap::new(),
+                dots: 0,
             },
             back: Vec::new(),
             forward: Vec::new(),
@@ -410,14 +458,94 @@ impl Browser {
     fn build(&self, place: Place, source: &str) -> Page {
         let document = Document::parse(source);
         let values = page::first_values(&document);
-        let layout = page::arrange(&document, self.window.width - SCROLL, self.size);
+        let sizes = Sizes::new();
+        let layout = page::arrange(&document, &sizes, self.window.width - SCROLL, self.size);
         let title = document.title().unwrap_or_else(|| place.show());
-        Page { place, document, values, layout, scroll: 0, title }
+        let waiting = pictures_of(&document, &place);
+        Page { place, document, values, layout, scroll: 0, title, waiting, sizes, pictures: BTreeMap::new(), dots: 0 }
+    }
+
+    /// Vai buscar a próxima imagem que falta. Se entretanto houver algo para fazer, fica
+    /// para depois.
+    fn load_picture(&mut self) {
+        let Some((place, nodes)) = self.page.waiting.pop_front() else { return };
+        let data = match &place {
+            Place::File(path) => system::read_file(path).map_err(http::Error::Network),
+            Place::Web(url) => self.ask(url.clone(), None, true).map(|(_, response)| response.body),
+            Place::Home => return,
+        };
+        if matches!(data, Err(http::Error::Network(GAVE_UP))) {
+            return self.page.waiting.push_front((place, nodes));
+        }
+        self.place_picture(data.ok().as_deref(), &nodes);
+    }
+
+    fn place_picture(&mut self, data: Option<&[u8]>, nodes: &[usize]) {
+        let room = MAX_PAGE_DOTS.saturating_sub(self.page.dots);
+        let picture = data.and_then(|data| picture::decode(data, MAX_DOTS));
+        let size = picture.as_ref().map_or((0, 0), |picture| (picture.width as i32, picture.height as i32));
+        let known = |page: &Page, node: &usize| page.layout.items.iter().any(|item| item.kind == Kind::Picture(*node));
+        // Se a página já guardou lugar para ela, não é preciso arrumar tudo outra vez.
+        let ready = size.0 > 0 && nodes.iter().all(|node| known(&self.page, node));
+        self.page.sizes.extend(nodes.iter().map(|node| (*node, size)));
+        if !ready {
+            self.arrange_around(self.page.scroll);
+        }
+        if let Some(picture) = picture {
+            self.keep(&picture, nodes, room);
+        }
+    }
+
+    /// Guarda a imagem no tamanho em que cada nó a mostra.
+    fn keep(&mut self, picture: &Picture, nodes: &[usize], room: usize) {
+        let mut done: Vec<((i32, i32), Rc<Shown>)> = Vec::new();
+        for item in &self.page.layout.items {
+            let Kind::Picture(node) = item.kind else { continue };
+            if !nodes.contains(&node) {
+                continue;
+            }
+            let shown = match done.iter().find(|(size, _)| *size == (item.w, item.h)) {
+                Some((_, shown)) => shown.clone(),
+                None => {
+                    let count = (item.w * item.h) as usize;
+                    if count > room.min(MAX_PAGE_DOTS.saturating_sub(self.page.dots)) {
+                        continue;
+                    }
+                    self.page.dots += count;
+                    let shown = Rc::new(Shown { width: item.w, pixels: picture.scaled(item.w as usize, item.h as usize, colors::PAPER) });
+                    done.push(((item.w, item.h), shown.clone()));
+                    shown
+                }
+            };
+            self.page.pictures.insert(node, shown);
+        }
+    }
+
+    /// Arruma a página outra vez sem que o que se está a ler fuja do sítio.
+    fn arrange_around(&mut self, line: i32) {
+        // O primeiro texto que se vê serve de referência.
+        let texts = |layout: &Layout| -> Vec<i32> { layout.items.iter().filter(|item| matches!(item.kind, Kind::Text { .. })).map(|item| item.y).collect() };
+        let before = texts(&self.page.layout);
+        let mark = before.iter().position(|y| *y >= line).filter(|_| line > 0);
+        self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
+        let after = texts(&self.page.layout);
+        if let Some(moved) = mark.and_then(|mark| Some(after.get(mark)? - before[mark])).filter(|_| before.len() == after.len()) {
+            self.page.scroll += moved;
+        }
+        self.scroll_by(0);
     }
 
     fn arrange(&mut self) {
         let old = self.page.layout.height.max(1);
-        self.page.layout = page::arrange(&self.page.document, self.window.width - SCROLL, self.size);
+        self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
+        // As imagens que mudaram de tamanho pedem-se outra vez.
+        let pictures = &self.page.pictures;
+        let changed = |item: &Item| matches!(item.kind, Kind::Picture(node) if pictures.get(&node).is_some_and(|shown| shown.width != item.w));
+        if self.page.layout.items.iter().any(changed) {
+            self.page.waiting = pictures_of(&self.page.document, &self.page.place);
+            self.page.pictures.clear();
+            self.page.dots = 0;
+        }
         // Continua-se mais ou menos no mesmo sítio da página.
         self.page.scroll = (i64::from(self.page.scroll) * i64::from(self.page.layout.height) / i64::from(old)) as i32;
         self.scroll_by(0);
@@ -485,10 +613,16 @@ impl Browser {
             _ => String::new(),
         };
         self.draw();
+        // Uma imagem aberta sozinha já veio com o pedido.
+        let mut picture = None;
         let page = match place {
             Place::Home => self.build(Place::Home, HOME),
             Place::File(path) => {
                 let source = match system::read_file(&path) {
+                    Ok(data) if is_picture(&data) => {
+                        picture = Some(data);
+                        picture_page(&path, &path)
+                    }
                     Ok(data) => source_of(&path, "", &Response { status: 200, headers: Vec::new(), body: data }),
                     Err(_) => message("Não há nada aqui", &format!("{path} não existe, ou é uma pasta.")),
                 };
@@ -497,7 +631,12 @@ impl Browser {
             Place::Web(url) => match self.load(url.clone(), form.as_deref()) {
                 Ok((url, response)) => {
                     let kind = response.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
-                    let source = source_of(&url.path, &kind, &response);
+                    let source = if is_picture(&response.body) {
+                        picture = Some(response.body);
+                        picture_page(&url.path, &url.show())
+                    } else {
+                        source_of(&url.path, &kind, &response)
+                    };
                     self.build(Place::Web(url), &source)
                 }
                 Err(http::Error::Network(CLOSED)) => {
@@ -524,27 +663,33 @@ impl Browser {
             self.forward.clear();
         }
         self.window.set_title(&title_of(&self.page));
+        if let Some(data) = picture {
+            self.page.waiting.clear();
+            let nodes: Vec<usize> = (0..self.page.document.nodes.len()).filter(|node| self.page.document.nodes[*node].name == "img").collect();
+            self.place_picture(Some(&data), &nodes);
+        }
         if !fragment.is_empty() {
             self.jump(fragment);
         }
         self.scroll_by(0);
     }
 
-    fn load(&mut self, mut url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {
+    fn ask(&mut self, url: Url, form: Option<&str>, is_picture: bool) -> Result<(Url, Response), http::Error<i64>> {
         let window = RefCell::new(&mut self.window);
-        let mut ask = |url: Url| {
-            http::send(url, form, &mut self.cookies, |url| {
-                let connection = Connection::open(&url.host, url.port, url.secure)?;
-                let mut watched = Watched { connection, window: &window, received: 0, shown: system::time() };
-                watched.look()?;
-                Ok(watched)
-            })
-        };
-        let result = ask(url.clone());
+        http::send(url, form, &mut self.cookies, |url| {
+            let connection = Connection::open_impatiently(&url.host, url.port, url.secure, if is_picture { 2 } else { 1 })?;
+            let mut watched = Watched { is_picture, connection, window: &window, received: 0, shown: system::time() };
+            watched.look()?;
+            Ok(watched)
+        })
+    }
+
+    fn load(&mut self, mut url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {
+        let result = self.ask(url.clone(), form, false);
         // Há sites pequenos que só têm http. Isso vê-se depois na barra.
         if matches!(result, Err(http::Error::Network(abi::NOBODY_THERE))) && url.secure && url.port == 443 && form.is_none() {
             (url.secure, url.port) = (false, 80);
-            return ask(url);
+            return self.ask(url, None, false);
         }
         result
     }
@@ -796,9 +941,13 @@ impl Browser {
         while !self.closed {
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
-            let Some((kind, a, b)) = self.window.wait(if old { 0 } else { 60_000 }) else {
+            let is_loading = !self.page.waiting.is_empty();
+            let Some((kind, a, b)) = self.window.wait(if old || is_loading { 0 } else { 60_000 }) else {
                 if core::mem::take(&mut old) {
                     self.draw();
+                } else if is_loading {
+                    self.load_picture();
+                    old = true;
                 }
                 continue;
             };
@@ -833,11 +982,42 @@ impl Browser {
     }
 }
 
+/// As imagens de uma página, cada uma com os nós onde aparece.
+fn pictures_of(document: &Document, place: &Place) -> VecDeque<(Place, Vec<usize>)> {
+    let mut found: VecDeque<(Place, Vec<usize>)> = VecDeque::new();
+    for (index, node) in document.nodes.iter().enumerate().filter(|(_, node)| node.name == "img") {
+        // Muitos sites só põem a imagem verdadeira quando se chega perto dela.
+        let real = node.attribute("src").filter(|link| !link.starts_with("data:"));
+        let Some(link) = real.or(node.attribute("data-src")).or(node.attribute("data-original")) else { continue };
+        let name = link.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+        if [".svg", ".webp", ".avif", ".ico"].iter().any(|end| name.ends_with(end)) {
+            continue;
+        }
+        let Some(from) = place.join(link) else { continue };
+        match found.iter().position(|(other, _)| *other == from) {
+            Some(known) => found[known].1.push(index),
+            None if found.len() < MAX_PICTURES => found.push_back((from, Vec::from([index]))),
+            None => {}
+        }
+    }
+    found
+}
+
 fn title_of(page: &Page) -> String {
     if page.title.is_empty() { TITLE.to_string() } else { format!("{} - {TITLE}", page.title) }
 }
 
 /// O HTML a mostrar para o que veio do servidor ou do disco.
+fn is_picture(data: &[u8]) -> bool {
+    [&b"\x89PNG\r\n"[..], b"\xff\xd8\xff", b"GIF8"].iter().any(|start| data.starts_with(start))
+}
+
+/// Uma página só com esta imagem.
+fn picture_page(path: &str, address: &str) -> String {
+    let name = path.split('?').next().and_then(|path| path.rsplit('/').next()).unwrap_or("");
+    format!("<title>{}</title><img src=\"{}\" alt=\"Esta imagem está estragada\">", escape(name), escape(address))
+}
+
 fn source_of(path: &str, kind: &str, response: &Response) -> String {
     let name = path.split('?').next().and_then(|path| path.rsplit('/').next()).unwrap_or("");
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();

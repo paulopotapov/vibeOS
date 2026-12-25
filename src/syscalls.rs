@@ -38,6 +38,7 @@ fn network_code(error: net::Error) -> i64 {
         net::Error::NotReady => NO_NETWORK,
         net::Error::NoSuchName => NO_SUCH_NAME,
         net::Error::NoAnswer => NO_ANSWER,
+        net::Error::GaveUp => INTERRUPTED,
         net::Error::TooMany => NO_ROOM,
         net::Error::Refused => NOBODY_THERE,
         net::Error::Reset => CUT,
@@ -98,15 +99,15 @@ pub fn answer(frame: &mut Frame) -> i64 {
             program.add_code(&code).map(|address| address as i64).ok_or(NO_ROOM)
         }),
         STACK_LIMIT => Ok(program::STACK_BOTTOM as i64),
-        NET_OPEN => net_open(program, a, b, c, d != 0),
-        NET_READ => {
+        NET_OPEN => impatient(program, e, |program| net_open(program, a, b, c, d != 0)),
+        NET_READ => impatient(program, d, |program| {
             let mut data = Vec::new();
             data.try_reserve_exact((c as usize).min(MAX_TEXT)).map_err(|_| NO_ROOM).and_then(|()| {
                 data.resize((c as usize).min(MAX_TEXT), 0);
                 let count = program.connection(a)?.read(&mut data).map_err(network_code)?;
                 program.give(&data[..count], b, c)
             })
-        }
+        }),
         NET_WRITE => program.copy(b, c, MAX_TEXT).and_then(|data| {
             program.connection(a)?.write(&data).map_err(network_code)?;
             Ok(0)
@@ -206,6 +207,15 @@ fn read_line(program: &mut Program, address: u64, room: u64) -> Answer {
         Some(line) => program.give(line.as_bytes(), address, room),
         None => Err(INTERRUPTED),
     }
+}
+
+/// Faz algo que espera pela rede, com a impaciência que o programa pediu.
+fn impatient(program: &mut Program, level: u64, action: impl FnOnce(&mut Program) -> Answer) -> Answer {
+    let window = program.window.as_deref().filter(|_| level > 0).map(|window| window.id());
+    scheduler::set_impatience(window.map(|window| (window, level > 1)));
+    let answer = action(program);
+    scheduler::set_impatience(None);
+    answer
 }
 
 fn net_open(program: &mut Program, name: u64, len: u64, port: u64, secure: bool) -> Answer {

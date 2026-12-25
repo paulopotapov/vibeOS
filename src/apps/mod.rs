@@ -79,7 +79,7 @@ pub fn open_file(path: &str) {
     let name = path.to_lowercase();
     let app = match name.rsplit_once('.') {
         Some((_, "bmp")) => PAINT,
-        Some((_, "html" | "htm")) => INTERNET,
+        Some((_, "html" | "htm" | "png" | "jpg" | "jpeg" | "gif")) => INTERNET,
         _ => EDITOR,
     };
     start(app, Some(path));

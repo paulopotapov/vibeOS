@@ -5,7 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::html::{is_block, Document};
+use super::html::{is_block, Document, Node};
 
 pub mod colors {
     pub const PAPER: u32 = 0xfbfbfd;
@@ -23,6 +23,8 @@ pub enum Kind {
     /// Um retângulo de uma cor.
     Fill(u32),
     Dot,
+    /// Uma imagem, pelo nó dela.
+    Picture(usize),
     /// Um campo de um formulário.
     Field,
     /// Um sítio com nome, para onde uma ligação pode saltar.
@@ -190,8 +192,12 @@ fn width(text: &str, size: i32) -> i32 {
     text.chars().count() as i32 * (size / 2)
 }
 
+/// O tamanho das imagens que já chegaram. Zero por zero são as que nunca vão chegar.
+pub type Sizes = BTreeMap<usize, (i32, i32)>;
+
 struct Flow<'a> {
     document: &'a Document,
+    sizes: &'a Sizes,
     items: Vec<Item>,
     left: i32,
     right: i32,
@@ -220,12 +226,13 @@ const MARGIN: i32 = 20;
 const MAX_WIDTH: i32 = 860;
 
 /// Arruma a página numa folha desta largura, com letras deste tamanho.
-pub fn arrange(document: &Document, page_width: i32, base: i32) -> Layout {
+pub fn arrange(document: &Document, sizes: &Sizes, page_width: i32, base: i32) -> Layout {
     let room = (page_width - 2 * MARGIN).clamp(60, MAX_WIDTH);
     let left = (page_width - room) / 2;
     let style = Style { size: base, bold: false, color: colors::TEXT, struck: false, link: None, exact: false, centered: false };
     let mut flow = Flow {
         document,
+        sizes,
         items: Vec::new(),
         left,
         right: left + room,
@@ -406,7 +413,14 @@ impl Flow<'_> {
             }
             "table" => self.table(index),
             "img" => {
-                // Ainda não se veem imagens: fica o que dizem ser.
+                if let Some((w, h)) = picture_size(node, self.sizes.get(&index).copied(), self.right - self.left) {
+                    // As de um ponto só servem para contar quem passa.
+                    if w > 2 && h > 2 {
+                        self.add_box(w, h, self.style.link, Kind::Picture(index));
+                    }
+                    return self.style = before;
+                }
+                // Sem imagem, fica o que dizem que ela é.
                 let text = node.attribute("alt").unwrap_or("").trim();
                 if !text.is_empty() {
                     if self.style.link.is_none() {
@@ -503,11 +517,22 @@ impl Flow<'_> {
         self.widest = self.widest.max(end);
         let shift = if self.style.centered { ((self.right - end) / 2).max(0) } else { 0 };
         let tallest = line.iter().map(|piece| piece.h).max().unwrap_or(0);
-        let height = tallest * if self.style.exact { 5 } else { 11 } / if self.style.exact { 4 } else { 8 };
-        // As letras assentam a três quartos da altura delas, e as dos campos a meio.
-        let has_field = line.iter().any(|piece| piece.kind == Kind::Field);
+        let room = |piece: &Piece| match piece.kind {
+            Kind::Text { .. } if self.style.exact => piece.h * 5 / 4,
+            Kind::Text { .. } => piece.h * 11 / 8,
+            _ => piece.h + 10,
+        };
+        let height = line.iter().map(room).max().unwrap_or(0);
+        // As letras assentam a três quartos da altura delas, as que têm campos ao lado a
+        // meio, e as que têm imagens no fundo.
+        let quarters = line.iter().map(|piece| match piece.kind {
+            Kind::Picture(_) => 4,
+            Kind::Field => 2,
+            _ => 3,
+        });
+        let quarters = if quarters.clone().any(|quarters| quarters == 4) { 4 } else { quarters.min().unwrap_or(3) };
         for piece in line {
-            let y = self.y + (height - tallest) / 2 + (tallest - piece.h) * if has_field { 2 } else { 3 } / 4;
+            let y = self.y + (height - tallest) / 2 + (tallest - piece.h) * quarters / 4;
             self.items.push(Item { x: piece.x + shift, y, w: piece.w, h: piece.h, node: piece.node, kind: piece.kind });
         }
         self.y += height;
@@ -616,15 +641,19 @@ impl Flow<'_> {
                 (width(&label, self.base) + 28, self.base + 12)
             }
         };
-        let w = w.min(self.right - self.left);
-        let space = if self.space && !self.line.is_empty() { letter } else { 0 };
+        self.add_box(w.min(self.right - self.left), h, Some(index), Kind::Field);
+    }
+
+    /// Junta à linha algo que não é texto.
+    fn add_box(&mut self, w: i32, h: i32, node: Option<usize>, kind: Kind) {
+        let space = if self.space && !self.line.is_empty() { self.base / 2 } else { 0 };
         if self.x + space + w > self.right && !self.line.is_empty() {
             self.finish_line();
         } else {
             self.x += space;
         }
         self.space = false;
-        self.line.push(Piece { x: self.x, w, h, node: Some(index), kind: Kind::Field });
+        self.line.push(Piece { x: self.x, w, h, node, kind });
         self.x += w;
     }
 
@@ -719,6 +748,7 @@ impl Flow<'_> {
         }
         let mut inside = Flow {
             document: self.document,
+            sizes: self.sizes,
             items: Vec::new(),
             left: 0,
             right: w.max(8),
@@ -740,6 +770,27 @@ impl Flow<'_> {
         inside.finish_line();
         (inside.items, inside.y, inside.widest)
     }
+}
+
+/// O tamanho com que uma imagem aparece, se já se souber.
+fn picture_size(node: &Node, real: Option<(i32, i32)>, room: i32) -> Option<(i32, i32)> {
+    let css = node.attribute("style").unwrap_or("").to_ascii_lowercase().replace(' ', "");
+    let asked = |name: &str| {
+        let own = css.split(';').find_map(|rule| rule.strip_prefix(name)?.strip_prefix(':')?.strip_suffix("px")?.parse::<f32>().ok());
+        own.map(|size| size as i32).or_else(|| node.attribute(name)?.trim().trim_end_matches("px").parse().ok()).filter(|size| (0..=10_000).contains(size))
+    };
+    if real == Some((0, 0)) {
+        return None;
+    }
+    let (w, h) = match (asked("width"), asked("height"), real) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((real_w, real_h))) => (w, w * real_h / real_w),
+        (None, Some(h), Some((real_w, real_h))) => (h * real_w / real_h, h),
+        (None, None, real) => real?,
+        _ => return None,
+    };
+    // Se não couber, encolhe toda por igual.
+    Some(if w > room { (room, (h * room / w).max(1)) } else { (w, h) })
 }
 
 pub fn button_label(document: &Document, index: usize) -> String {

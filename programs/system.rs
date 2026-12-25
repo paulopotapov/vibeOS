@@ -157,33 +157,43 @@ pub fn clipboard() -> String {
 }
 
 /// Uma ligação a outro computador.
-pub struct Connection(u64);
+pub struct Connection {
+    number: u64,
+    impatience: u64,
+}
 
 impl Connection {
     pub fn open(name: &str, port: u16, secure: bool) -> Result<Self, i64> {
-        check(call(NET_OPEN, [name.as_ptr() as u64, name.len() as u64, port.into(), secure.into(), 0, 0])).map(Self)
+        Self::open_impatiently(name, port, secure, 0)
+    }
+
+    /// Com 1, desiste se carregarem em Escape ou fecharem a janela; com 2, se acontecer
+    /// alguma coisa na janela. O erro é `INTERRUPTED`.
+    pub fn open_impatiently(name: &str, port: u16, secure: bool, impatience: u64) -> Result<Self, i64> {
+        let arguments = [name.as_ptr() as u64, name.len() as u64, port.into(), secure.into(), impatience, 0];
+        check(call(NET_OPEN, arguments)).map(|number| Self { number, impatience })
     }
 
     /// Espera no máximo este tempo por alguém que ligue para a porta de `listen`.
     pub fn accept(milliseconds: u64) -> Option<Self> {
-        check(call(NET_ACCEPT, [milliseconds, 0, 0, 0, 0, 0])).ok().map(Self)
+        check(call(NET_ACCEPT, [milliseconds, 0, 0, 0, 0, 0])).ok().map(|number| Self { number, impatience: 0 })
     }
 
     /// Zero é o fim.
     pub fn read(&mut self, data: &mut [u8]) -> Result<usize, i64> {
-        check(call(NET_READ, [self.0, data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0])).map(|count| count as usize)
+        check(call(NET_READ, [self.number, data.as_mut_ptr() as u64, data.len() as u64, self.impatience, 0, 0])).map(|count| count as usize)
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<(), i64> {
         data.chunks(60_000).try_for_each(|part| {
-            check(call(NET_WRITE, [self.0, part.as_ptr() as u64, part.len() as u64, 0, 0, 0])).map(drop)
+            check(call(NET_WRITE, [self.number, part.as_ptr() as u64, part.len() as u64, 0, 0, 0])).map(drop)
         })
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        call(NET_CLOSE, [self.0, 0, 0, 0, 0, 0]);
+        call(NET_CLOSE, [self.number, 0, 0, 0, 0, 0]);
     }
 }
 

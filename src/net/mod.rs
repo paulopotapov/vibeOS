@@ -40,6 +40,8 @@ pub enum Error {
     /// Esse nome não existe.
     NoSuchName,
     NoAnswer,
+    /// Quem estava à espera tem mais que fazer.
+    GaveUp,
     /// Há ligações a mais.
     TooMany,
     Refused,

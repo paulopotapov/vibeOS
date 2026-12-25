@@ -189,6 +189,16 @@ fn with<T>(action: impl FnOnce(&mut Desktop) -> T) -> Option<T> {
     DESKTOP.lock().as_mut().map(action)
 }
 
+/// Se esta janela tem algo por ler: qualquer coisa, ou só um Escape ou o fechar.
+pub fn is_wanted(id: WindowId, anything: bool) -> bool {
+    let quits = |event: &Event| matches!(event, Event::Close | Event::Key(Key::Escape, _));
+    with(|desktop| {
+        let events = desktop.position(id).map(|index| &desktop.windows[index].events);
+        events.is_none_or(|events| events.iter().any(|event| anything || quits(event)))
+    })
+    .unwrap_or(false)
+}
+
 pub fn set_layout(layout: Layout) {
     with(|desktop| desktop.keyboard.layout = layout);
 }

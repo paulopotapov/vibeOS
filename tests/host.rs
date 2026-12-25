@@ -23,6 +23,9 @@ mod http;
 mod net;
 #[path = "../programs/navegador/page.rs"]
 mod page;
+#[path = "../src/picture/mod.rs"]
+mod picture;
+mod pictures;
 mod secure;
 #[path = "../src/tls/mod.rs"]
 mod tls;

@@ -8,16 +8,29 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 
 from certificates import AUTHORITY, P256, RSA, SITE, Certificates
 from smoke_desktop import corner, eventually
 from vm import Desktop, check
 
-LINK, GOOD, WARNING, PAPER = 0xB9B3EE, 0x4FD18B, 0xF2B84B, 0xFBFBFD
+LINK, GOOD, WARNING, PAPER, PLUM = 0xB9B3EE, 0x4FD18B, 0xF2B84B, 0xFBFBFD, 0x8E4585
 # A ligação é a primeira coisa de cada página, para se saber onde clicar.
 INDEX = """<!doctype html><title>Início</title><a href="pasta/dois.html">Página dois</a>
 <form action=/procura><input name=q placeholder="procura"><input type=hidden name=h value="a&amp;b"></form>
 <form action=/entrar method=post><input name=nome><input type=password name=chave><button name=b value=1>Entrar</button></form>""" + "<p>linha" * 100
+
+
+def png(width: int, height: int, color: int) -> bytes:
+    """Uma imagem toda da mesma cor."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    size = width.to_bytes(4, "big") + height.to_bytes(4, "big")
+    rows = (b"\0" + color.to_bytes(3, "big") * width) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size + b"\x08\2\0\0\0") + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
 PAGES = {
     "/": ("text/html; charset=utf-8", INDEX),
     "/pasta/dois.html": ("text/html", "<title>Dois</title><p><a href='../tres'>Três</a>"),
@@ -25,6 +38,8 @@ PAGES = {
     "/ficheiro.bin": ("application/octet-stream", "\0\1\2dados"),
     "/estragada": ("text/html", "<table><tr><td>" * 3000 + "</b></p><select><option>&#xffffffff;<!-- "),
     "/raiz.pem": ("text/plain", ""),
+    "/fotos": ("text/html", "<img src=ameixa.png width=200 height=100><img src=ameixa.png width=50><img src=falta.png alt=falta><img src=lenta>"),
+    "/ameixa.png": ("image/png", png(100, 60, PLUM)),
 }
 asked: list[str] = []
 
@@ -42,7 +57,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Set-Cookie", "visto=sim")
         self.end_headers()
-        self.wfile.write(text.encode())
+        self.wfile.write(text if isinstance(text, bytes) else text.encode())
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
@@ -132,6 +147,20 @@ def run(qemu: str, image: str, folder: str) -> None:
 
         went("https", "/", lambda: address(f"https://{secure}/"))
         check("mostra que é seguro", vm.picture().count(GOOD, bar) > 8 and vm.picture().count(WARNING, bar) == 0)
+
+        # A de um lado ao outro, a encolhida pela largura, e uma que nunca chega.
+        plum = lambda size: lambda: vm.picture().count(PLUM, (x, y, 960, 500)) == size
+        vm.move(x + 700, y + 400)
+        went("uma página com imagens", "/fotos", lambda: address(f"{home}/fotos"))
+        eventually("mostra-as no tamanho certo", plum(200 * 100 + 50 * 30))
+        check("pede cada uma só uma vez", asked.count("/ameixa.png") == 1, str(asked))
+        eventually("uma que não chega", lambda: "/lenta" in asked)
+        went("não encrava nada", "/ameixa.png", lambda: address(f"{home}/ameixa.png"))
+        eventually("uma imagem sozinha", plum(100 * 60))
+        vm.run(f"fetch http://{home}/ameixa.png /ameixa.png")
+        address("/ameixa.png")
+        time.sleep(0.5)
+        check("e uma do disco", plum(100 * 60)())
 
         asked.clear()
         address(f"{home}/lenta")

@@ -40,10 +40,11 @@ pub const CODE: u64 = 15;
 /// stack_limit(): o endereço mais baixo da pilha.
 pub const STACK_LIMIT: u64 = 16;
 
-/// net_open(nome, tamanho, porta, segura): liga a outro computador, com a ligação cifrada se
-/// `segura` não for zero. Devolve o número da ligação.
+/// net_open(nome, tamanho, porta, segura, impaciente): liga a outro computador, com a
+/// ligação cifrada se `segura` não for zero. Devolve o número da ligação. Se `impaciente`
+/// for 1, um Escape ou o fechar da janela dá `INTERRUPTED`; se for 2, qualquer coisa.
 pub const NET_OPEN: u64 = 17;
-/// net_read(ligação, destino, espaço): espera por dados. Zero é o fim.
+/// net_read(ligação, destino, espaço, impaciente): espera por dados. Zero é o fim.
 pub const NET_READ: u64 = 18;
 /// net_write(ligação, dados, tamanho)
 pub const NET_WRITE: u64 = 19;

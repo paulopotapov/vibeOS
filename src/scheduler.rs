@@ -58,6 +58,8 @@ struct Task {
     expendable: bool,
     /// Terminal onde escreve e de onde lê.
     terminal: terminal::Number,
+    /// Ver `set_impatience`.
+    impatience: Option<(u32, bool)>,
     /// CPU gasto, em unidades do contador.
     runtime: u64,
     /// Igual a `runtime`, mas acertado quando a tarefa acorda. Corre sempre a
@@ -89,6 +91,7 @@ const NO_TASK: Task = Task {
     doomed: false,
     expendable: false,
     terminal: terminal::SERIAL,
+    impatience: None,
     runtime: 0,
     turn: 0,
     stack: 0,
@@ -356,6 +359,16 @@ pub fn can_lose_current() -> bool {
 /// espera em nome de um programa deve desistir.
 pub fn is_doomed() -> bool {
     with(|scheduler| scheduler.tasks[scheduler.current].doomed)
+}
+
+/// Até se dizer o contrário, a tarefa atual desiste de esperar pela rede quando a
+/// janela com este número tiver algo para ela: tudo, ou só um Escape ou o fechar.
+pub fn set_impatience(impatience: Option<(u32, bool)>) {
+    with(|scheduler| scheduler.tasks[scheduler.current].impatience = impatience);
+}
+
+pub fn impatience() -> Option<(u32, bool)> {
+    with(|scheduler| scheduler.tasks[scheduler.current].impatience)
 }
 
 pub fn current_id() -> Id {

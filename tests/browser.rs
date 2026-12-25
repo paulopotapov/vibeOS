@@ -1,10 +1,10 @@
 //! O navegador sem a janela: ler HTML, arrumar a página e mandar formulários.
 
 use crate::html::{decode, Document};
-use crate::page::{arrange, encode_form, first_values, Item, Kind};
+use crate::page::{arrange, encode_form, first_values, Item, Kind, Sizes};
 
 fn items(source: &str, width: i32) -> Vec<Item> {
-    arrange(&Document::parse(source), width, 16).items
+    arrange(&Document::parse(source), &Sizes::new(), width, 16).items
 }
 
 /// O texto tal como se lê na página, de cima para baixo e da esquerda para a direita.
@@ -66,10 +66,23 @@ fn tables_have_columns() {
 #[test]
 fn links_and_places() {
     let document = Document::parse("<h2 id=topo>T</h2><a href='/x?a=1&amp;b=2'>vai <b>ali</b></a> <a name=fim>f</a>");
-    let layout = arrange(&document, 800, 16);
+    let layout = arrange(&document, &Sizes::new(), 800, 16);
     let links: Vec<_> = layout.items.iter().filter_map(|item| document.nodes[item.node?].attribute("href")).collect();
     assert_eq!(links, ["/x?a=1&b=2", "/x?a=1&b=2"]);
     assert_eq!(layout.items.iter().filter(|item| item.kind == Kind::Anchor).count(), 2);
+}
+
+#[test]
+fn pictures_take_their_place() {
+    let document = Document::parse("<a href=x><img src=a alt=A></a><img src=b width=50><img src=c width=30 height=20><img src=d width=1 height=1><img src=e alt=E>");
+    let images: Vec<usize> = (0..document.nodes.len()).filter(|node| document.nodes[*node].name == "img").collect();
+    let show = |sizes: &Sizes| -> Vec<(i32, i32)> {
+        let items = arrange(&document, sizes, 240, 16).items;
+        items.into_iter().filter(|item| matches!(item.kind, Kind::Picture(_))).map(|item| (item.w, item.h)).collect()
+    };
+    assert_eq!(show(&Sizes::new()), [(30, 20)]);
+    let sizes = Sizes::from([(images[0], (400, 100)), (images[1], (100, 60)), (images[4], (0, 0))]);
+    assert_eq!(show(&sizes), [(200, 50), (50, 30), (30, 20)]);
 }
 
 #[test]
@@ -101,11 +114,11 @@ fn any_garbage_is_a_page() {
         let source: String = (0..random.below(60)).map(|_| parts[random.below(parts.len())]).collect();
         let document = Document::parse(&source);
         let width = [1, 40, 300, 1200][round % 4];
-        let layout = arrange(&document, width, 16);
+        let layout = arrange(&document, &Sizes::new(), width, 16);
         assert!(layout.items.iter().all(|item| item.h >= 0 && item.y >= 0 && item.y <= layout.height), "{source}");
         first_values(&document);
         assert_eq!(document.inside(0).len(), document.nodes.len());
     }
     let deep = "<div><table><tr><td>".repeat(50_000);
-    arrange(&Document::parse(&deep), 800, 16);
+    arrange(&Document::parse(&deep), &Sizes::new(), 800, 16);
 }

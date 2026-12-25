@@ -230,7 +230,7 @@ pub fn send<S: Stream>(
         let end = if form.is_some() { "" } else { "\r\n" };
         let request = alloc::format!(
             "{method} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n\
-             Accept: text/html, text/plain, */*\r\nAccept-Language: pt-PT, pt, en\r\n{}Connection: close\r\n{end}{body}",
+             Accept: text/html, text/plain, image/png, image/jpeg, image/gif, */*;q=0.1\r\nAccept-Language: pt-PT, pt, en\r\n{}Connection: close\r\n{end}{body}",
             url.path,
             url.host,
             cookies.header(&url),

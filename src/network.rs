@@ -15,7 +15,7 @@ use crate::scheduler::{self, Id};
 use crate::sync::Mutex;
 use crate::tls::x509::{self, Doubt, Root};
 use crate::tls::{self, Secure};
-use crate::{clock, files, random, settings, virtio};
+use crate::{clock, desktop, files, random, settings, virtio};
 
 const CONNECT_MS: u64 = 15_000;
 /// Quanto se espera por um servidor que não diz nada.
@@ -144,6 +144,7 @@ fn with<T>(action: impl FnOnce(&mut Network, u64) -> Result<T, Error>) -> Result
 /// tarefa.
 fn wait<T>(timeout: u64, mut ready: impl FnMut(&mut Network, u64) -> Option<Result<T, Error>>) -> Result<T, Error> {
     let deadline = scheduler::deadline(timeout);
+    let impatience = scheduler::impatience();
     loop {
         let seen = CHANGES.load(Ordering::Relaxed);
         if let Some(result) = with(|network, now| Ok(ready(network, now)))? {
@@ -152,9 +153,17 @@ fn wait<T>(timeout: u64, mut ready: impl FnMut(&mut Network, u64) -> Option<Resu
         if scheduler::is_doomed() || clock::counter() >= deadline {
             return Err(Error::NoAnswer);
         }
+        // A janela não avisa quem espera pela rede: vai-se vendo.
+        let mut next = deadline;
+        if let Some((window, anything)) = impatience {
+            if desktop::is_wanted(window, anything) {
+                return Err(Error::GaveUp);
+            }
+            next = deadline.min(scheduler::deadline(30));
+        }
         let _guard = IrqGuard::new();
         if CHANGES.load(Ordering::Relaxed) == seen {
-            scheduler::wait_on(&raw const CHANGES as usize, Some(deadline));
+            scheduler::wait_on(&raw const CHANGES as usize, Some(next));
         }
     }
 }
@@ -419,6 +428,7 @@ pub fn explain(error: Error) -> &'static str {
         Error::NotReady => "ainda nao ha rede",
         Error::NoSuchName => "esse nome nao existe",
         Error::NoAnswer => "nao respondeu",
+        Error::GaveUp => "desistiu-se de esperar",
         Error::TooMany => "ha ligacoes a mais, ou a porta ja esta a uso",
         Error::Refused => "ninguem atende nessa porta",
         Error::NotSecure => "esse site nao sabe a mesma forma de cifrar que o vibeOS",
