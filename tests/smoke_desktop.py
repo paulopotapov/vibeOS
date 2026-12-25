@@ -175,6 +175,15 @@ def crashes(qemu: str, image: str, folder: str) -> None:
             eventually(f"crash {kind}: o ecrã diz o que aconteceu", lambda: vm.picture().count(0x3A1B2B, (100, 400, 100, 100)) == 10_000)
 
 
+def memory(vm: Desktop) -> None:
+    # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
+    before = used_memory(vm)
+    for index, name in enumerate(["Ficheiros", "Editor", "linha de comandos", "Calculadora", "Desenho", "Cobra", "Tarefas"]):
+        open_app(vm, index, name)
+        close(vm, name)
+    check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)
+
+
 def windows(vm: Desktop) -> None:
     x, y = open_app(vm, TASKS, "Tarefas")
     vm.drag((x + 200, y - 16), (x + 300, y + 34))
@@ -201,14 +210,12 @@ def main() -> None:
         check("arranca com ecrã", "\nECRA OK\n" in vm.boot())
         time.sleep(0.5)
         calculator(vm)
-        before = used_memory(vm)
-        calculator(vm)
         terminal(vm)
         editor(vm)
         browser(vm)
         paint(vm)
         snake(vm)
-        check("fechar as janelas devolve a memória", used_memory(vm) - before < 300, used_memory(vm) - before)
+        memory(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
     with tempfile.TemporaryDirectory() as folder:

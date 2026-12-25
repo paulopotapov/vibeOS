@@ -11,10 +11,10 @@ Quase tudo *pode* ser escrito em Assembly. Esta é a lista das peças em que Ass
 | Estado completo para preempção | Feito em `irq.s` | Guarda também ELR e SPSR na pilha da tarefa interrompida, que assim pode ficar parada e ser retomada mais tarde na instrução exata. |
 | Entrada e saída de EL0, chamadas de sistema | Depois de haver processos e proteção de memória | O limite entre aplicações e kernel exige transições de privilégio e validação rigorosa. |
 | Arranque dos outros CPUs | Depois de existir estado por CPU | Cada CPU precisará de pilha e dados próprios antes de correr Rust. Hoje os CPUs secundários ficam parados. |
-| Ativar MMU, invalidar TLB, barreiras e manutenção de cache | Quando houver tabelas de páginas e dispositivos que precisem disto | São instruções privilegiadas pequenas. A política e a construção das tabelas ficam em Rust. |
+| Ativar a MMU, invalidar TLB, barreiras | Feito em `mmu.s` e em instruções inline | São instruções privilegiadas pequenas. A construção das tabelas fica em Rust, em `paging.rs`. |
 | Espera, despertar e chamadas de firmware (WFE/SEV, PSCI) | `WFI` usado em `sleep`; resto mais tarde | Instruções inline pequenas bastam para esperar por uma IRQ. |
 
-O escalonador, alocador de memória, drivers, teclado, terminal, ficheiros, rede, interface gráfica e integração do TSK devem ficar em Rust ou noutra linguagem de nível superior. Aritmética, cópias de memória e locks devem começar com código e primitivas normais da linguagem; só faria sentido substituí-los por Assembly depois de medir um problema real.
+O escalonador, alocador de memória, drivers, teclado, terminal, ficheiros, rede, interface gráfica e integração do TSK ficam ou devem ficar em Rust ou noutra linguagem de nível superior. Aritmética, cópias de memória e locks devem começar com código e primitivas normais da linguagem; só faria sentido substituí-los por Assembly depois de medir um problema real.
 
 ## Contrato da troca atual
 
