@@ -20,7 +20,7 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 
 - **Ambiente de trabalho**: janelas que se arrastam, mudam de tamanho e se encostam aos lados (com o rato ou `Alt` e uma seta), doca, `Alt+Tab`, `Alt+F4`. Teclado português ou americano (`keyboard pt`, `keyboard us`).
 - **Apps**: Ficheiros, Navegador, Editor, Terminal, Calculadora, Desenho, Música, Cobra e Tarefas.
-- **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. O Editor mostra os erros enquanto se escreve, completa os nomes com `Tab` e lembra o que cada função recebe. No terminal, `vibe` sozinho corre cada linha assim que se escreve. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
+- **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. O Editor mostra os erros enquanto se escreve, completa os nomes com `Tab` e lembra o que cada função recebe. No terminal, `vibe` sozinho corre cada linha assim que se escreve. Os jogos podem usar imagens feitas no Desenho. Há exemplos em `/exemplos`, como `invasores.vibe`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
 - **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
 - **Permissões**: um programa mexe à vontade na pasta dele. Para ler ou mudar outras, ligar-se a um site ou atender ligações, o sistema pergunta-te: não, só desta vez ou sempre. `permissions` mostra o que deixaste, `permissions allow jogo.vibe` deixa tudo e `permissions forget jogo.vibe` volta atrás.
 - **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr e autorizado, abre `http://localhost:8000` no teu computador.
@@ -46,6 +46,7 @@ Assembly, onde o processador obriga ou onde compensa ([porquê](ASSEMBLY_SCOPE.m
 - `exceptions.s` trata `svc` e manda os erros do processador para uma pilha própria, onde o kernel ainda consegue explicar o que aconteceu.
 - `irq.s` guarda o estado completo da tarefa interrompida e faz a entrada e a saída dos programas em EL0; `context_switch.s` troca de tarefa.
 - `sound.s` mistura os sons, oito amostras de cada vez.
+- `canvas.s` pinta imagens com partes transparentes, oito pontos de cada vez.
 - `aes.s` cifra e marca o que passa em https, com as instruções próprias do processador.
 - `demo_kernel.s` é a demonstração antiga, só em Assembly.
 

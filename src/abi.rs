@@ -123,6 +123,8 @@ pub const LINE: u64 = 3;
 pub const TEXT: u64 = 4;
 /// Uma imagem: um número 0xRRGGBB por ponto, linha a linha.
 pub const PIXELS: u64 = 5;
+/// Igual, mas 0xAARRGGBB: com A abaixo de 255 vê-se o que está por baixo.
+pub const SPRITE: u64 = 6;
 
 /// Erros.
 pub const BAD_ARGUMENT: i64 = -1;
@@ -152,6 +154,7 @@ pub const EVENT_RELEASE: u64 = 4;
 pub const EVENT_WHEEL: u64 = 5;
 pub const EVENT_RESIZED: u64 = 6; // a: largura; b: altura
 pub const EVENT_CLOSE: u64 = 7;
+pub const EVENT_LIFT: u64 = 8; // a: a tecla que se largou
 
 pub const fn event(kind: u64, a: i32, b: i32) -> u64 {
     const MASK: u64 = (1 << 28) - 1;

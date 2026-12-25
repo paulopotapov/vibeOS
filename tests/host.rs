@@ -26,6 +26,8 @@ mod page;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 mod pictures;
+#[path = "../programs/vibe/sprites.rs"]
+mod sprites;
 mod secure;
 #[path = "../src/abi.rs"]
 #[allow(dead_code)]

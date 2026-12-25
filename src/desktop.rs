@@ -56,6 +56,8 @@ pub type WindowId = u32;
 pub enum Event {
     /// Uma tecla, e se o shift estava em baixo.
     Key(Key, bool),
+    /// Largaram a tecla. Vai sempre para a janela onde se carregou nela.
+    Lift(Key),
     Press(i32, i32),
     Drag(i32, i32),
     Release(i32, i32),
@@ -144,6 +146,8 @@ struct Desktop {
     /// Para onde vai a janela que se arrasta, se a largarem encostada a um lado.
     landing: Option<Side>,
     keyboard: Keyboard,
+    /// As teclas em baixo: o número, a janela que as recebeu e o que lá deram.
+    held: Vec<(u16, WindowId, Key)>,
     /// Quando e onde foi o último clique num título, para o duplo clique.
     last_click: (u64, WindowId),
     /// Esconde o rato, enquanto se tira uma fotografia.
@@ -197,7 +201,7 @@ pub fn photograph() -> Option<Canvas> {
 pub fn save_photograph(path: Option<&str>) -> Result<String, fs::Error> {
     let photo = photograph().ok_or(fs::Error::NotFound)?;
     let path = path.map_or_else(|| alloc::format!("/capturas/{}.png", Date(clock::date()).stamp()), String::from);
-    let picture = picture_writer::png(photo.bounds().w as usize, photo.pixels());
+    let picture = picture_writer::png(photo.bounds().w as usize, photo.pixels(), false);
     files::with(|fs| {
         if path.starts_with("/capturas/") && fs.stat("/capturas").is_err() {
             fs.make_directory("/capturas")?;
@@ -286,6 +290,7 @@ pub fn init() -> bool {
         grab: Grab::Nothing,
         landing: None,
         keyboard: Keyboard::new(layout),
+        held: Vec::new(),
         last_click: (0, 0),
         posing: false,
         notice: None,
@@ -556,6 +561,12 @@ impl Desktop {
                 return self.stand(last);
             }
         }
+        if let Some(index) = self.held.iter().position(|(other, ..)| !down && *other == code) {
+            let (_, id, key) = self.held.swap_remove(index);
+            if let Some(index) = self.position(id) {
+                self.windows[index].send(Event::Lift(key));
+            }
+        }
         let keys = self.keyboard.press(code, down);
         let shift = self.keyboard.shift;
         if down && self.keyboard.alt && code == keyboard::TAB {
@@ -571,6 +582,9 @@ impl Desktop {
             return;
         }
         if let Some(window) = self.windows.last_mut() {
+            if let (Some(key), true) = (keys[0], self.held.iter().all(|(other, ..)| *other != code)) {
+                self.held.push((code, window.id, key));
+            }
             keys.into_iter().flatten().for_each(|key| window.send(Event::Key(key, shift)));
         }
     }

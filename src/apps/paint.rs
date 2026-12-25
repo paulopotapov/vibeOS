@@ -45,6 +45,8 @@ struct State {
     stroke: Option<((i32, i32), (i32, i32))>,
     /// Que parte da folha se vê, se ela for maior do que a janela.
     pan: (i32, i32),
+    /// O papel à volta do desenho não se guarda: fica transparente.
+    cut: bool,
     path: Option<String>,
     changed: bool,
     asking: Option<(Asking, Field)>,
@@ -69,14 +71,16 @@ fn draw_stroke(canvas: &mut Canvas, from: (i32, i32), to: (i32, i32), size: i32,
     }
 }
 
-/// Uma imagem em qualquer formato conhecido, com papel branco onde for transparente.
-fn decode(data: &[u8]) -> Option<Canvas> {
+/// Uma imagem em qualquer formato conhecido, com papel branco onde for transparente, e se
+/// tinha partes dessas.
+fn decode(data: &[u8]) -> Option<(Canvas, bool)> {
     if let Some(picture) = bitmap::decode(data) {
-        return Some(Canvas::from_pixels(picture.width as i32, picture.height as i32, picture.pixels));
+        return Some((Canvas::from_pixels(picture.width as i32, picture.height as i32, picture.pixels), false));
     }
     let picture = picture::decode(data, MAX_DOTS)?;
     let (width, height) = (picture.width, picture.height);
-    Some(Canvas::from_pixels(width as i32, height as i32, picture.scaled(width, height, PAPER)))
+    let cut = picture.pixels.iter().any(|dot| dot >> 24 == 0);
+    Some((Canvas::from_pixels(width as i32, height as i32, picture.scaled(width, height, PAPER)), cut))
 }
 
 fn between(a: (i32, i32), b: (i32, i32)) -> Rect {
@@ -107,6 +111,7 @@ impl State {
             size: 1,
             stroke: None,
             pan: (0, 0),
+            cut: false,
             path: None,
             changed: false,
             asking: None,
@@ -121,8 +126,8 @@ impl State {
 
     fn open(&mut self, path: String) {
         match files::with(|fs| fs.read(&path)).map(|data| decode(&data)) {
-            Ok(Some(image)) => {
-                (self.image, self.path, self.changed, self.pan) = (image, Some(path), false, (0, 0));
+            Ok(Some((image, cut))) => {
+                (self.image, self.cut, self.path, self.changed, self.pan) = (image, cut, Some(path), false, (0, 0));
                 self.undo.clear();
                 self.redo.clear();
             }
@@ -249,6 +254,9 @@ impl State {
                 self.size = size;
             } else if let Some(color) = (0..COLORS.len()).find(|index| color_area(*index).contains(x, y)) {
                 self.color = color;
+            } else if cut_area().contains(x, y) {
+                self.cut = !self.cut;
+                self.changed = true;
             }
             return;
         }
@@ -308,7 +316,12 @@ impl State {
         };
         let bounds = self.image.bounds();
         let data = if path.to_lowercase().ends_with(".png") {
-            picture_writer::png(bounds.w as usize, self.image.pixels())
+            let (width, pixels) = (bounds.w as usize, self.image.pixels());
+            if self.cut {
+                picture_writer::png(width, &picture_writer::without_paper(width, pixels, PAPER), true)
+            } else {
+                picture_writer::png(width, pixels, false)
+            }
         } else {
             bitmap::encode(&Bitmap { width: bounds.w as usize, height: bounds.h as usize, pixels: self.image.pixels().to_vec() })
         };
@@ -427,6 +440,8 @@ impl State {
                 }
                 canvas.rounded(area, 5, *color, 255);
             }
+            canvas.rounded(cut_area(), 7, if self.cut { theme::ACCENT } else { theme::BUTTON }, 255);
+            canvas.text(&mut glyphs, cut_area().x + 8, cut_area().y + 5, "Sem fundo", Style::new(16, theme::TEXT));
             draw_toolbar(canvas, &mut glyphs, &BUTTONS);
             let size = alloc::format!("{}×{}", self.image.bounds().w, self.image.bounds().h);
             match (&self.asking, &self.message) {
@@ -449,6 +464,10 @@ fn size_area(index: usize) -> Rect {
 
 fn color_area(index: usize) -> Rect {
     Rect::new(10 + (index % 4) as i32 * 23, TOOLBAR + 270 + (index / 4) as i32 * 23, 19, 19)
+}
+
+fn cut_area() -> Rect {
+    Rect::new(8, TOOLBAR + 370, SIDE - 16, 27)
 }
 
 pub extern "C" fn run(argument: usize) {

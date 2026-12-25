@@ -127,24 +127,44 @@ fn part(out: &mut Vec<u8>, name: &[u8; 4], content: &[u8]) {
     out.extend((!sum).to_be_bytes());
 }
 
-/// Os pontos são 0xRRGGBB, linha a linha.
-pub fn png(width: usize, pixels: &[u32]) -> Vec<u8> {
+/// Só guarda o que está pintado: o que tiver a cor do papel e estiver ligado à beira da
+/// folha fica transparente. Dá pontos 0xAARRGGBB, para `png` com `see_through`.
+pub fn without_paper(width: usize, pixels: &[u32], paper: u32) -> Vec<u32> {
+    let mut out: Vec<u32> = pixels.iter().map(|dot| dot | 0xff00_0000).collect();
+    let last = pixels.len() - width;
+    let sides = (0..pixels.len()).step_by(width).flat_map(|start| [start, start + width - 1]);
+    let mut waiting: Vec<usize> = (0..width).chain(last..pixels.len()).chain(sides).collect();
+    while let Some(at) = waiting.pop() {
+        if out[at] != paper | 0xff00_0000 {
+            continue;
+        }
+        out[at] = 0;
+        let x = at % width;
+        let around = [(x > 0, at.wrapping_sub(1)), (x + 1 < width, at + 1), (at >= width, at.wrapping_sub(width)), (at < last, at + width)];
+        waiting.extend(around.into_iter().filter(|(inside, next)| *inside && out[*next] >> 24 != 0).map(|(_, next)| next));
+    }
+    out
+}
+
+/// Os pontos são 0xRRGGBB, linha a linha, ou 0xAARRGGBB se tiver partes transparentes.
+pub fn png(width: usize, pixels: &[u32], see_through: bool) -> Vec<u8> {
     let height = pixels.len() / width;
-    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
+    let channels: &[u32] = if see_through { &[16, 8, 0, 24] } else { &[16, 8, 0] };
+    let mut raw = Vec::with_capacity((width * channels.len() + 1) * height);
     for y in 0..height {
         // Cada linha é a diferença para a de cima: onde nada muda, fica tudo a zeros.
         raw.push(2);
         for x in 0..width {
             let here = pixels[y * width + x];
             let above = if y > 0 { pixels[(y - 1) * width + x] } else { 0 };
-            raw.extend([16, 8, 0].map(|shift| ((here >> shift) as u8).wrapping_sub((above >> shift) as u8)));
+            raw.extend(channels.iter().map(|shift| ((here >> shift) as u8).wrapping_sub((above >> shift) as u8)));
         }
     }
     let mut out = Vec::from(*b"\x89PNG\r\n\x1a\n");
     let mut head = Vec::new();
     head.extend((width as u32).to_be_bytes());
     head.extend((height as u32).to_be_bytes());
-    head.extend([8, 2, 0, 0, 0]);
+    head.extend([8, if see_through { 6 } else { 2 }, 0, 0, 0]);
     part(&mut out, b"IHDR", &head);
     part(&mut out, b"IDAT", &zlib(&raw));
     part(&mut out, b"IEND", &[]);

@@ -1,0 +1,160 @@
+# Trava os invasores antes que cheguem cá abaixo. As setas andam, o espaço dispara.
+# As imagens são os .png desta pasta: abre-os no Desenho e muda-os como quiseres.
+
+let LARGURA = 560
+let ALTURA = 440
+let CHAO = ALTURA - 60
+
+struct Coisa { x: float, y: float, tempo: int }
+
+let nave = 256.0
+let invasores: [Coisa] = []
+let tiros: [Coisa] = []
+let bombas: [Coisa] = []
+let explosoes: [Coisa] = []
+let estrelas: [Coisa] = []
+let lado = 1.0          # para onde vão os invasores
+let nivel = 1
+let pontos = 0
+let vidas = 3
+let espera = 0          # até poder disparar outra vez
+let relogio = 0
+let fim = false
+
+fn coisa(x: float, y: float, tempo: int) -> Coisa {
+    return Coisa { x: x, y: y, tempo: tempo }
+}
+
+fn nova_vaga() {
+    tiros.clear()
+    bombas.clear()
+    lado = 1
+    for linha in 0..4 {
+        for coluna in 0..8 { invasores.push(coisa(30 + coluna * 52, 44 + linha * 38, linha)) }
+    }
+}
+
+fn recomeca() {
+    invasores.clear()
+    nivel = 1
+    pontos = 0
+    vidas = 3
+    fim = false
+    nova_vaga()
+}
+
+fn rebenta(x: float, y: float) {
+    explosoes.push(coisa(x, y, 24))
+    sound(140, 90)
+}
+
+fn anda_a_nave() {
+    if held("left") { nave = max(4, nave - 4) }
+    if held("right") { nave = min(LARGURA - 52, nave + 4) }
+    espera -= 1
+    if held(" ") and espera <= 0 {
+        tiros.push(coisa(nave + 22, CHAO - 10, 0))
+        espera = 18
+        sound(880, 40)
+    }
+}
+
+fn andam_os_invasores() {
+    let vira = false
+    # Quantos menos forem, mais depressa andam.
+    let passo = lado * (0.3 + nivel * 0.15 + (32 - len(invasores)) * 0.05)
+    for invasor in invasores {
+        invasor.x += passo
+        if invasor.x < 6 or invasor.x > LARGURA - 42 { vira = true }
+        if invasor.y > CHAO - 24 { fim = true }
+        if random(2400) < nivel { bombas.push(coisa(invasor.x + 16, invasor.y + 26, 0)) }
+    }
+    if vira {
+        lado = -lado
+        for invasor in invasores {
+            invasor.x -= passo
+            invasor.y += 12
+        }
+    }
+}
+
+# Tira da lista o que o tiro acertou.
+fn acertou(tiro: Coisa) -> bool {
+    for i, invasor in invasores {
+        if tiro.x > invasor.x - 4 and tiro.x < invasor.x + 36 and tiro.y > invasor.y - 6 and tiro.y < invasor.y + 26 {
+            rebenta(invasor.x + 18, invasor.y + 13)
+            pontos += (4 - invasor.tempo) * 10
+            invasores.remove(i)
+            return true
+        }
+    }
+    return false
+}
+
+fn voa_tudo() {
+    # Tira-se cada um do fim da lista, e os que continuam voltam para o princípio.
+    for i in 1..=len(tiros) {
+        let tiro = tiros.pop()
+        tiro.y -= 8
+        if tiro.y > 0 and not acertou(tiro) { tiros.insert(0, tiro) }
+    }
+    for i in 1..=len(bombas) {
+        let bomba = bombas.pop()
+        bomba.y += 3
+        if bomba.y > CHAO + 6 and bomba.y < CHAO + 36 and bomba.x > nave and bomba.x < nave + 48 {
+            vidas -= 1
+            rebenta(nave + 24, CHAO + 18)
+            if vidas == 0 { fim = true }
+        } else if bomba.y < ALTURA { bombas.insert(0, bomba) }
+    }
+}
+
+fn desenha() {
+    clear(0x0b0d18)
+    for estrela in estrelas {
+        estrela.y += estrela.tempo * 0.3
+        if estrela.y > ALTURA { estrela.y = 0 }
+        let luz = 50 + estrela.tempo * 50
+        rect(estrela.x, estrela.y, 2, 2, rgb(luz, luz, luz))
+    }
+    let imagem = "invasor1.png"
+    if relogio / 24 % 2 == 1 { imagem = "invasor2.png" }
+    for invasor in invasores { draw(imagem, invasor.x, invasor.y, 36, 27) }
+    for tiro in tiros { rect(tiro.x, tiro.y, 4, 12, yellow) }
+    for bomba in bombas { circle(bomba.x, bomba.y, 4, orange) }
+    if vidas > 0 { draw("nave.png", nave, CHAO, 48, 39) }
+    # Uma explosão cresce até desaparecer, e deixa ver o que está por trás.
+    for i in 1..=len(explosoes) {
+        let explosao = explosoes.pop()
+        let tamanho = 72 - explosao.tempo * 2
+        draw("explosao.png", explosao.x - tamanho / 2, explosao.y - tamanho / 2, tamanho, tamanho)
+        explosao.tempo -= 1
+        if explosao.tempo > 0 { explosoes.insert(0, explosao) }
+    }
+    label(12, 8, "{pontos} pontos", 16, white)
+    label(LARGURA / 2 - 32, 8, "nível {nivel}", 16, gray)
+    for i in 0..vidas { draw("nave.png", LARGURA - 30 - i * 28, 8, 24, 20) }
+    if fim {
+        label(LARGURA / 2 - 88, 190, "Fim do jogo", 32, white)
+        label(LARGURA / 2 - 116, 236, "Enter para jogar outra vez", 16, gray)
+    }
+}
+
+window("Invasores", LARGURA, ALTURA)
+for i in 0..70 { estrelas.push(coisa(random(LARGURA), random(ALTURA), 1 + random(3))) }
+recomeca()
+while frame(16) {
+    relogio += 1
+    if fim {
+        if held("enter") { recomeca() }
+    } else {
+        anda_a_nave()
+        andam_os_invasores()
+        voa_tudo()
+        if len(invasores) == 0 {
+            nivel += 1
+            nova_vaga()
+        }
+    }
+    desenha()
+}

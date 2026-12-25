@@ -305,6 +305,7 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
     let event = match happened {
         None => 0,
         Some(Event::Key(key, shift)) => event(EVENT_KEY, key_number(key) as i32, shift.into()),
+        Some(Event::Lift(key)) => event(EVENT_LIFT, key_number(key) as i32, 0),
         Some(Event::Press(x, y)) => event(EVENT_PRESS, x, y),
         Some(Event::Drag(x, y)) => event(EVENT_DRAG, x, y),
         Some(Event::Release(x, y)) => event(EVENT_RELEASE, x, y),
@@ -353,15 +354,21 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
             let mut glyphs = desktop::glyphs();
             program.window()?.canvas.text(&mut glyphs, x, y, &text, Style { height: h as usize, bold: w & 1 == 1, color });
         }
-        PIXELS => {
+        PIXELS | SPRITE => {
             if area.is_empty() || len != w as u64 * h as u64 {
                 return Err(BAD_ARGUMENT);
             }
             let data = program.copy(data, len * 4, MAX_FILE)?;
             let mut pixels = Vec::new();
             pixels.try_reserve_exact(len as usize).map_err(|_| NO_ROOM)?;
-            pixels.extend(data.chunks_exact(4).map(|dot| u32::from_le_bytes([dot[0], dot[1], dot[2], 0])));
-            program.window()?.canvas.copy(&Canvas::from_pixels(w, h, pixels), x, y);
+            let top = if shape == SPRITE { 0xffff_ffff } else { 0xff_ffff };
+            pixels.extend(data.chunks_exact(4).map(|dot| u32::from_le_bytes([dot[0], dot[1], dot[2], dot[3]]) & top));
+            let canvas = &mut program.window()?.canvas;
+            if shape == SPRITE {
+                canvas.blend(&pixels, w, x, y);
+            } else {
+                canvas.copy(&Canvas::from_pixels(w, h, pixels), x, y);
+            }
         }
         FILL => program.window()?.canvas.fill(area, color),
         ROUNDED => program.window()?.canvas.rounded(area, 8, color, 255),

@@ -324,6 +324,13 @@ impl Window {
         let len = (width * height) as u64;
         call(DRAW, [PIXELS, pair(x, y), pair(width, height), 0, pixels.as_ptr() as u64, len]);
     }
+
+    /// Igual, mas cada ponto é 0xAARRGGBB e pode deixar ver o que está por baixo.
+    pub fn sprite(&self, x: i32, y: i32, width: i32, pixels: &[u32]) {
+        let height = pixels.len() as i32 / width.max(1);
+        let len = (width * height) as u64;
+        call(DRAW, [SPRITE, pair(x, y), pair(width, height), 0, pixels.as_ptr() as u64, len]);
+    }
 }
 
 /// A memória do programa: pede ao kernel aos bocados e reparte-a aqui. Só há um fio

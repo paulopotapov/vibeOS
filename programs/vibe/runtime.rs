@@ -11,6 +11,8 @@ use core::ptr::null_mut;
 use super::builtins::{self, all_builtins};
 use super::compiler::{Compiled, Structure, Type};
 use super::http::{self, Url};
+use super::picture::Picture;
+use super::sprites::Sprites;
 use super::{maths, music, sources};
 use super::system::{self, abi, Connection, Window};
 
@@ -68,7 +70,10 @@ struct Runtime {
     closed: bool,
     last_frame: u64,
     keys: Vec<String>,
+    /// As que estão em baixo agora.
+    held: Vec<String>,
     mouse: Mouse,
+    sprites: Sprites,
     arguments: Vec<String>,
     /// A porta onde se atende, ou zero, e quem está à espera de resposta.
     port: i64,
@@ -163,6 +168,8 @@ pub fn prepare(arguments: Vec<String>) {
         closed: false,
         last_frame: 0,
         keys: Vec::new(),
+        held: Vec::new(),
+        sprites: Sprites::default(),
         mouse: Mouse::default(),
         arguments,
         port: 0,
@@ -1317,9 +1324,17 @@ extern "C" fn frame(milliseconds: i64) -> bool {
         let mouse = &mut state.mouse;
         match kind {
             abi::EVENT_KEY => {
-                if state.keys.len() < MAX_KEYS {
-                    state.keys.extend(key_name(a as u32));
+                let Some(name) = key_name(a as u32) else { continue };
+                if !state.held.contains(&name) {
+                    state.held.push(name.clone());
                 }
+                if state.keys.len() < MAX_KEYS {
+                    state.keys.push(name);
+                }
+            }
+            abi::EVENT_LIFT => {
+                let name = key_name(a as u32);
+                state.held.retain(|other| Some(other) != name.as_ref());
             }
             abi::EVENT_PRESS => (mouse.x, mouse.y, mouse.down, mouse.clicked) = (a, b, true, true),
             abi::EVENT_DRAG => (mouse.x, mouse.y) = (a, b),
@@ -1346,6 +1361,12 @@ extern "C" fn height() -> i64 {
 extern "C" fn key() -> *mut Object {
     let keys = &mut runtime().keys;
     new_text(if keys.is_empty() { String::new() } else { keys.remove(0) })
+}
+
+/// A tecla está em baixo? Uma letra conta com e sem shift.
+extern "C" fn held(name: &Object) -> bool {
+    let name = name.text().to_lowercase();
+    runtime().held.iter().any(|key| key.to_lowercase() == name)
 }
 
 extern "C" fn clicked() -> bool {
@@ -1409,6 +1430,53 @@ extern "C" fn image(x: u64, y: u64, width: i64, dots_list: &Object, kind: usize)
     room(&mut pixels, dots_list.len);
     pixels.extend(dots_list.values().iter().map(|color| *color as u32));
     the_window().pixels(dots(x), dots(y), width as i32, &pixels);
+}
+
+/// Uma imagem do disco, lida só da primeira vez.
+fn picture(name: &str) -> &'static Picture {
+    let read = || {
+        // Primeiro ao pé do programa, porque as imagens costumam vir com ele.
+        let near = runtime().names.first().map_or(name.into(), |program| sources::beside(program, name));
+        system::read_file(&near).or_else(|error| if error == abi::NOT_FOUND { system::read_file(name) } else { Err(error) }).map_err(|error| match error {
+            abi::NOT_FOUND => "não existe",
+            abi::DENIED => "não deste autorização",
+            _ => "não é um ficheiro",
+        })
+    };
+    runtime().sprites.original(name, read).unwrap_or_else(|reason| fail(&alloc::format!("não consegui abrir a imagem {name}: {reason}")))
+}
+
+fn draw_at(name: &str, x: i32, y: i32, width: i32, height: i32) {
+    let window = the_window();
+    let is_outside = x >= window.width || y >= window.height || x + width.abs() <= 0 || y + height.abs() <= 0;
+    if width == 0 || height == 0 || is_outside {
+        return;
+    }
+    if width.abs() > 4096 || height.abs() > 4096 {
+        fail("uma imagem não pode ter mais de 4096 pontos de lado");
+    }
+    let sprite = runtime().sprites.sized(name, width, height);
+    let draw = if sprite.is_solid { Window::pixels } else { Window::sprite };
+    draw(window, x, y, sprite.width as i32, &sprite.pixels);
+}
+
+extern "C" fn draw(name: &Object, x: u64, y: u64) {
+    let picture = picture(name.text());
+    draw_at(name.text(), dots(x), dots(y), picture.width as i32, picture.height as i32);
+}
+
+/// Com uma medida negativa, a imagem fica virada ao contrário.
+extern "C" fn draw_sized(name: &Object, x: u64, y: u64, width: u64, height: u64) {
+    picture(name.text());
+    draw_at(name.text(), dots(x), dots(y), dots(width), dots(height));
+}
+
+extern "C" fn picture_width(name: &Object) -> i64 {
+    picture(name.text()).width as i64
+}
+
+extern "C" fn picture_height(name: &Object) -> i64 {
+    picture(name.text()).height as i64
 }
 
 extern "C" fn rgb(red: i64, green: i64, blue: i64) -> i64 {

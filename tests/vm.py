@@ -144,6 +144,10 @@ class Desktop(VM):
             for part in reversed(parts):
                 self.events({"type": "key", "data": {"key": {"type": "qcode", "data": part}, "down": False}})
 
+    def hold(self, name: str, down: bool) -> None:
+        """Deixa uma tecla em baixo, ou larga-a."""
+        self.events({"type": "key", "data": {"key": {"type": "qcode", "data": name}, "down": down}})
+
     def type(self, text: str) -> None:
         """Escreve letras, algarismos e espaços."""
         self.keys(*({" ": "spc", ".": "dot", ",": "comma", "-": "slash", "\n": "ret"}.get(letter, letter) for letter in text))

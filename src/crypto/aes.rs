@@ -12,7 +12,7 @@ pub struct Key {
     h: [u8; 16],
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "none")]
 unsafe extern "C" {
     fn aes_expand(key: *const u8, rounds: *mut u8);
     fn aes_counter(rounds: *const u8, counter: *mut u8, data: *mut u8, len: usize);
@@ -20,7 +20,7 @@ unsafe extern "C" {
 }
 
 /// Se este processador tem as instruções.
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "none")]
 pub fn is_available() -> bool {
     let features: u64;
     unsafe { core::arch::asm!("mrs {}, id_aa64isar0_el1", out(reg) features, options(nomem, nostack)) };
@@ -28,15 +28,15 @@ pub fn is_available() -> bool {
 }
 
 // No computador dos testes não há `aes.s`; quem a experimenta é `smoke_network.py`.
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(target_os = "none"))]
 pub fn is_available() -> bool {
     false
 }
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(target_os = "none"))]
 unsafe fn aes_expand(_: *const u8, _: *mut u8) {}
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(target_os = "none"))]
 unsafe fn aes_counter(_: *const u8, _: *mut u8, _: *mut u8, _: usize) {}
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(target_os = "none"))]
 unsafe fn ghash(_: *mut u8, _: *const u8, _: *const u8, _: usize) {}
 
 impl Key {

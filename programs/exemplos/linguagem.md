@@ -117,6 +117,12 @@ Desenhar: clear(cor), rect e box (x, y, largura, altura, cor; box tem os cantos
   label(x, y, texto, tamanho, cor), image(x, y, largura, lista de cores)
 Cores: black white gray red green blue yellow orange purple pink brown,
   rgb(255, 128, 0) ou 0xff8000
+Imagens: draw("nave.png", x, y) desenha um ficheiro PNG, JPEG ou GIF, que se procura
+  primeiro na pasta do programa. draw("nave.png", x, y, largura, altura) muda-lhe o
+  tamanho; uma medida negativa vira-a ao contrário. O que é transparente deixa ver o que
+  está por baixo: no Desenho, "Sem fundo" guarda só o que se pintou.
+  picture_width("nave.png") e picture_height("nave.png") dizem o tamanho.
 Teclas: key() dá a próxima, ou "" se não houver: "a", " ", "left", "enter", ...
+  held("left") diz se uma está em baixo agora; é o melhor para andar num jogo
 Rato: clicked() mouse_down() mouse_x() mouse_y() wheel()
 Tamanho: width() height()

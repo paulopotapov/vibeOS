@@ -18,6 +18,11 @@ mod compiler;
 mod http;
 #[path = "vibe/lexer.rs"]
 mod lexer;
+#[path = "../src/picture/mod.rs"]
+#[allow(dead_code)] // Cada programa usa só uma parte.
+mod picture;
+#[path = "vibe/sprites.rs"]
+mod sprites;
 #[path = "vibe/live.rs"]
 mod live;
 #[path = "../src/maths.rs"]

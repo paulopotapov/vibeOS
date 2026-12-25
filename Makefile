@@ -34,6 +34,9 @@ build/sound.o: sound.s | build
 build/aes.o: aes.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
+build/canvas.o: canvas.s | build
+	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
+
 build/mmu.o: mmu.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
@@ -54,11 +57,11 @@ build/libvibeos.a: $(RUST_SOURCES) $(PROGRAMS) | build
 build/libvibeos-crash.a: $(RUST_SOURCES) $(PROGRAMS) | build
 	$(RUSTC) $(RUST_FLAGS) --cfg crash_test -o $@ src/main.rs
 
-build/vibeos.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/libvibeos.a linker.ld
-	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/libvibeos.a
+build/vibeos.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/canvas.o build/libvibeos.a linker.ld
+	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/canvas.o build/libvibeos.a
 
-build/vibeos-crash.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/libvibeos-crash.a linker.ld
-	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/libvibeos-crash.a
+build/vibeos-crash.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/canvas.o build/libvibeos-crash.a linker.ld
+	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/mmu.o build/cpus.o build/sound.o build/aes.o build/canvas.o build/libvibeos-crash.a
 
 build/vibeos-asm.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o linker.ld
 	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o

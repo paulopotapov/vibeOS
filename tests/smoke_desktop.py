@@ -5,6 +5,8 @@ import re
 import sys
 import tempfile
 import time
+import zlib
+from pathlib import Path
 
 from vm import Desktop, Picture, check
 
@@ -125,6 +127,15 @@ def programs(vm: Desktop) -> None:
     vm.click(x + 18, y - 16)
     eventually("fecha e segue até ao fim", lambda: "100" in vm.run("cat fim.txt"))
     eventually("o terminal passa para a frente", lambda: corner(vm) not in (None, (x, y)))
+    close(vm, "Terminal")
+    close(vm, "Editor")
+
+
+def end_program(vm: Desktop) -> None:
+    """Fecha um programa corrido do Editor, e o terminal que abriu com ele."""
+    before = vm.window()
+    close(vm, "vibe")
+    eventually("fica o terminal", lambda: corner(vm) not in (None, before))
     close(vm, "Terminal")
     close(vm, "Editor")
 
@@ -250,12 +261,70 @@ def paint(vm: Desktop) -> None:
     eventually("guarda em PNG", lambda: "corte.png" in vm.run("ls"))
     vm.keys("ctrl-z")
     eventually("desfaz o recorte", lambda: vm.picture().count(0xE5484D, (sheet[0], sheet[1], 160, 125)) > 5000)
+    vm.click(x + 40, y + 44 + 370 + 12)  # sem fundo
+    vm.keys("ctrl-shift-s")
+    vm.keys(*["backspace"] * 9)
+    vm.type("exemplos")
+    vm.keys("shift-7")
+    vm.type("solto\n")
+    eventually("guarda sem o papel à volta", lambda: "solto.png" in vm.run("ls exemplos"))
     vm.keys("ctrl-o")
     vm.type("corte.png\n")
     vm.keys("ctrl-o")
     vm.type("corte.png\n")
     eventually("e abre o PNG", lambda: vm.picture().count(0xE5484D, (sheet[0], sheet[1], 160, 125)) == 40 * 30)
+
     close(vm, "Desenho")
+
+
+def sprites(vm: Desktop) -> None:
+    """Imagens com partes transparentes, desenhadas por um programa."""
+    vm.save("exemplos/imagens.vibe", 'window("Imagens", 420, 300)\nlet n = 0\nwhile frame(16) {\nif held("a") and n < 100 { n += 1 }\nclear(0x2060c0)\nrect(0, 0, 420, 90, 0xf0e010)\ndraw("explosao.png", 13, 50, 72, -72)\ndraw("explosao.png", 401, 10)\ndraw("nave.png", 200 + n, 200)\ndraw("solto.png", 40, 130, 320, 210)\nlabel(10, 260, "{picture_width("nave.png")}", 16, white)\n}')
+    opening(vm, "Editor", lambda: vm.run("open exemplos/imagens.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    time.sleep(0.3)
+    # Está guardada sem filtros: cada linha é um zero e os pontos.
+    data = Path("programs/exemplos/explosao.png").read_bytes()
+    start = data.index(b"IDAT")
+    raw = zlib.decompress(data[start + 4:start + 4 + int.from_bytes(data[start - 4:start], "big")])
+    boom = [[raw[row * 97 + 1 + column * 4:][:4] for column in range(24)] for row in range(24)]
+
+    def mixed(under: int, dot: bytes) -> int:
+        return sum((dot[index] * dot[3] + (under >> shift & 255) * (255 - dot[3]) + 127) // 255 << shift for index, shift in enumerate((16, 8, 0)))
+
+    def wrong(left: int, top: int, size: int, flipped: bool) -> int:
+        shown, bad = vm.picture(), 0
+        for row in range(size):
+            for column in range(min(size, 420 - left)):
+                across, down = column * 24 // size, row * 24 // size
+                under = 0xF0E010 if top + row < 90 else 0x2060C0
+                bad += shown.at(x + left + column, y + top + row) != mixed(under, boom[23 - down if flipped else down][across])
+        return bad
+
+    check("mistura uma imagem com o que está por baixo", wrong(13, 50, 72, True) == 0, wrong(13, 50, 72, True))
+    check("e corta-a na beira da janela", wrong(401, 10, 24, False) == 0)
+    shown = vm.picture()
+    check("do Desenho vem só o que se pintou", (shown.at(x + 45, y + 135), shown.at(x + 90, y + 170)) == (0x2060C0, 0xE5484D), hex(shown.at(x + 90, y + 170)))
+    ship = lambda left: vm.picture().at(x + left + 7, y + 200)
+    check("desenha no sítio", ship(200) == 0xECF0FF)
+    vm.hold("a", True)
+    eventually("uma tecla em baixo conta enquanto lá estiver", lambda: ship(300) == 0xECF0FF)
+    vm.hold("a", False)
+    end_program(vm)
+    vm.run("rm exemplos/imagens.vibe exemplos/solto.png")
+
+
+def invaders(vm: Desktop) -> None:
+    opening(vm, "Editor", lambda: vm.run("open exemplos/invasores.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    vm.hold("spc", True)
+    vm.hold("left", True)
+    points = (x + 12, y + 8, 30, 20)
+    empty = vm.picture().count(0xFFFFFF, points)
+    eventually("a nave dispara e faz pontos", lambda: vm.picture().count(0xFFFFFF, points) not in (0, empty), 20)
+    vm.hold("spc", False)
+    vm.hold("left", False)
+    end_program(vm)
 
 
 def music(vm: Desktop) -> None:
@@ -357,6 +426,8 @@ def main() -> None:
         guesses(vm)
         browser(vm)
         paint(vm)
+        sprites(vm)
+        invaders(vm)
         music(vm)
         photograph(vm)
         snake(vm)

@@ -309,4 +309,35 @@ impl Canvas {
             self.row(row, area.x, area.right()).copy_from_slice(&other.pixels[start..start + area.w as usize]);
         }
     }
+    /// Pinta uma imagem por cima. Cada ponto é 0xAARRGGBB, com A a dizer quanto tapa, e
+    /// `width` é a largura dela.
+    pub fn blend(&mut self, pixels: &[u32], width: i32, x: i32, y: i32) {
+        let bounds = Rect::new(0, 0, width, pixels.len() as i32 / width.max(1));
+        let area = bounds.moved(x, y).meet(&self.clip);
+        if area.is_empty() {
+            return;
+        }
+        for row in area.y..area.bottom() {
+            let start = ((row - y) * width + area.x - x) as usize;
+            blend_over(self.row(row, area.x, area.right()), &pixels[start..start + area.w as usize]);
+        }
+    }
+}
+
+#[cfg(target_os = "none")]
+fn blend_over(under: &mut [Color], top: &[u32]) {
+    unsafe extern "C" {
+        fn blend_row(under: *mut u32, top: *const u32, count: usize);
+    }
+    unsafe { blend_row(under.as_mut_ptr(), top.as_ptr(), under.len().min(top.len())) };
+}
+
+/// O mesmo que `canvas.s`, para os testes que correm noutros computadores.
+#[cfg(not(target_os = "none"))]
+fn blend_over(under: &mut [Color], top: &[u32]) {
+    for (under, top) in under.iter_mut().zip(top) {
+        let alpha = top >> 24;
+        let mix = |shift: u32| ((top >> shift & 255) * alpha + (*under >> shift & 255) * (255 - alpha) + 127) / 255 << shift;
+        *under = mix(16) | mix(8) | mix(0);
+    }
 }

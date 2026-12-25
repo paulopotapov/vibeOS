@@ -2,6 +2,7 @@
 //! ao lado de cada uma está um `.rgba` com os pontos certos.
 
 use crate::picture::{decode, inflate, Picture};
+use crate::sprites::resize;
 
 #[path = "../src/picture/write.rs"]
 mod write;
@@ -104,8 +105,51 @@ fn written_pictures_read_back() {
     assert!(write::zlib(&vec![7; 100_000]).len() < 1_000);
 
     let pixels: Vec<u32> = (0..60 * 40).map(|at| if at % 60 < 30 { 0x14161f } else { random.next() as u32 & 0xff_ffff }).collect();
-    let data = write::png(60, &pixels);
+    let data = write::png(60, &pixels, false);
     let picture = decode(&data, LIMIT).unwrap();
     assert_eq!((picture.width, picture.height), (60, 40));
     assert!(picture.pixels.iter().zip(&pixels).all(|(got, wanted)| *got == wanted | 0xff00_0000));
+
+    let pixels: Vec<u32> = (0..60 * 40).map(|_| random.next() as u32).collect();
+    assert_eq!(decode(&write::png(60, &pixels, true), LIMIT).unwrap().pixels, pixels);
+}
+
+#[test]
+fn only_the_paper_outside_the_drawing_goes_away() {
+    // Um anel: o buraco do meio é papel, mas faz parte do desenho.
+    let drawn = |art: &str| -> Vec<u32> { art.bytes().filter(|dot| *dot != b'/').map(|dot| match dot { b'#' => 0xff12_3456, b'.' => 0xffff_ffff, _ => 0 }).collect() };
+    let before: Vec<u32> = drawn("......./..###../..#.#../..###.#/.......").iter().map(|dot| dot & 0xff_ffff).collect();
+    assert_eq!(write::without_paper(7, &before, 0xff_ffff), drawn("       /  ###  /  #.#  /  ### #/       "));
+    assert_eq!(write::without_paper(1, &[1, 0xff_ffff, 2], 0xff_ffff), [0xff00_0001, 0, 0xff00_0002]);
+}
+
+#[test]
+fn sprites_change_size() {
+    let picture = Picture { width: 2, height: 2, pixels: vec![0xff00_0010, 0x0012_3456, 0xff00_0030, 0x8000_0040] };
+    let [a, b, c, d] = picture.pixels[..] else { unreachable!() };
+    assert_eq!(resize(&picture, 2, 2), [a, b, c, d]);
+    assert_eq!(resize(&picture, -2, 2), [b, a, d, c]);
+    assert_eq!(resize(&picture, 2, -2), [c, d, a, b]);
+    assert_eq!(resize(&picture, 4, 2), [a, a, b, b, c, c, d, d]);
+    assert_eq!(resize(&picture, 3, 1).len(), 3);
+    // A cor do que não se vê não entra na média.
+    assert_eq!(resize(&picture, 1, 1), [((255 + 255 + 128) / 4) << 24 | (0x10 * 255 + 0x30 * 255 + 0x40 * 128) / (255 + 255 + 128)]);
+    for size in 1..40 {
+        assert_eq!(resize(&picture, size, 41 - size).len() as i32, size * (41 - size));
+    }
+}
+
+#[test]
+fn pictures_mix_with_what_is_below() {
+    use crate::canvas::{Canvas, Rect};
+    let mut canvas = Canvas::new(300, 3);
+    canvas.fill(canvas.bounds(), 0x20_80ff);
+    let top: Vec<u32> = (0..256).map(|alpha| alpha << 24 | 0xff_0080).collect();
+    canvas.set_clip(Rect::new(0, 0, 290, 3));
+    canvas.blend(&top, 256, 40, 1);
+    canvas.blend(&top, 256, -10, 2);
+    let row = |y: usize| &canvas.pixels()[y * 300..(y + 1) * 300];
+    assert!(row(0).iter().all(|dot| *dot == 0x20_80ff));
+    assert_eq!((row(1)[39], row(1)[40], row(1)[40 + 128], row(1)[289], row(1)[290]), (0x20_80ff, 0x20_80ff, 0x90_40bf, 0xfa_0383, 0x20_80ff));
+    assert_eq!((row(2)[0], row(2)[245], row(2)[246]), (row(1)[50], 0xff_0080, 0x20_80ff));
 }

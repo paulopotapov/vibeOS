@@ -163,6 +163,11 @@ macro_rules! all_builtins {
             "line" = line(Float, Float, Float, Float, Int) -> Nothing;
             "label" = label(Float, Float, Any, Int, Int) -> Nothing;
             "image" = image(Float, Float, Int, List) -> Nothing;
+            "draw" = draw(Text, Float, Float) -> Nothing;
+            "draw" = draw_sized(Text, Float, Float, Float, Float) -> Nothing;
+            "picture_width" = picture_width(Text) -> Int;
+            "picture_height" = picture_height(Text) -> Int;
+            "held" = held(Text) -> Bool;
             "rgb" = rgb(Int, Int, Int) -> Int;
         }
     };

@@ -57,11 +57,11 @@ fn format(disk: Disk) -> Files {
 
 macro_rules! example {
     ($name:literal) => {
-        ($name, include_str!(concat!("../programs/exemplos/", $name)))
+        ($name, include_bytes!(concat!("../programs/exemplos/", $name)) as &[u8])
     };
 }
 
-const EXAMPLES: [(&str, &str); 10] = [
+const EXAMPLES: [(&str, &[u8]); 15] = [
     example!("linguagem.md"),
     example!("ola.vibe"),
     example!("adivinha.vibe"),
@@ -72,6 +72,11 @@ const EXAMPLES: [(&str, &str); 10] = [
     example!("palavras.vibe"),
     example!("piano.vibe"),
     example!("servidor.vibe"),
+    example!("invasores.vibe"),
+    example!("nave.png"),
+    example!("invasor1.png"),
+    example!("invasor2.png"),
+    example!("explosao.png"),
 ];
 
 /// Põe os exemplos em /exemplos. Os que já lá estiverem ficam como novos.
@@ -79,7 +84,7 @@ pub fn add_examples(fs: &mut Fs<Disk>) -> Result<(), Error> {
     if fs.stat("/exemplos").is_err() {
         fs.make_directory("/exemplos")?;
     }
-    EXAMPLES.iter().try_for_each(|(name, text)| fs.write(&alloc::format!("/exemplos/{name}"), text.as_bytes()))
+    EXAMPLES.iter().try_for_each(|(name, data)| fs.write(&alloc::format!("/exemplos/{name}"), data))
 }
 
 /// Usa os ficheiros. Mais nenhuma tarefa lhes mexe até `action` acabar.

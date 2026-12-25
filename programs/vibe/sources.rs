@@ -34,7 +34,7 @@ pub fn whereabouts(names: &[String], line: u32) -> String {
 }
 
 /// `name`, escrito num ficheiro chamado `from`, visto de onde este se vê.
-fn beside(from: &str, name: &str) -> String {
+pub fn beside(from: &str, name: &str) -> String {
     let folder = from.rfind('/').map_or("", |at| &from[..at]);
     let full = if name.starts_with('/') || folder.is_empty() && !from.starts_with('/') { String::from(name) } else { alloc::format!("{folder}/{name}") };
     // Dois caminhos para o mesmo sítio têm de ficar iguais, ou lia-se duas vezes.

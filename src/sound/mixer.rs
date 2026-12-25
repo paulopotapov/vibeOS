@@ -191,29 +191,29 @@ impl Mixer {
 }
 
 /// `sound.s` faz estas contas mais depressa; aqui estão por extenso, para os testes.
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(target_os = "none"))]
 fn add(sum: &mut [i32], samples: &[i16]) {
     sum.iter_mut().zip(samples).for_each(|(sum, sample)| *sum += i32::from(*sample));
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(target_os = "none"))]
 pub fn finish(out: &mut [i16], sum: &[i32], volume: u32) {
     out.iter_mut().zip(sum).for_each(|(out, sum)| *out = (sum * volume as i32 >> 8).clamp(-32_768, 32_767) as i16);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "none")]
 unsafe extern "C" {
     fn mix_samples(sum: *mut i32, samples: *const i16, count: usize);
     fn finish_samples(out: *mut i16, sum: *const i32, count: usize, volume: u32);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "none")]
 fn add(sum: &mut [i32], samples: &[i16]) {
     unsafe { mix_samples(sum.as_mut_ptr(), samples.as_ptr(), sum.len().min(samples.len())) };
 }
 
 /// Passa a soma a valores para a placa. `volume` vai de 0 a 256.
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "none")]
 pub fn finish(out: &mut [i16], sum: &[i32], volume: u32) {
     unsafe { finish_samples(out.as_mut_ptr(), sum.as_ptr(), out.len().min(sum.len()), volume) };
 }
