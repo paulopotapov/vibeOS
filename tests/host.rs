@@ -50,6 +50,8 @@ mod crc;
 mod zip;
 #[path = "../src/menu.rs"]
 mod menu;
+#[path = "../src/literal.rs"]
+mod literal;
 #[path = "../src/tidy.rs"]
 mod tidy;
 #[path = "../src/pins.rs"]

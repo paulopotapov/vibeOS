@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use super::checker::Checker;
 use super::field::{Answer, Field};
+use super::knob::{Change, Knob};
 use super::{draw_status, draw_toolbar, ink_color, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
@@ -14,7 +15,7 @@ use crate::fs::Node;
 use crate::keys::Key;
 use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
-use crate::{clipboard, clock, files, scheduler, tidy};
+use crate::{clipboard, clock, files, literal, scheduler, tidy};
 
 const BUTTONS: [&str; 8] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar", "Tempo"];
 const LETTER: i32 = 8;
@@ -25,6 +26,8 @@ const GLANCE: u64 = 300;
 /// A cor do que valem as variáveis, ao lado da linha onde se fizeram.
 const VALUE: Color = 0x4aa3a8;
 const START: u64 = 4000;
+/// De quanto em quanto o programa a correr vê o número por que se puxa, em milissegundos.
+const PULL: u64 = 120;
 
 enum Asking {
     SaveAs,
@@ -55,6 +58,10 @@ struct State {
     /// Até quando se espera por um programa acabado de lançar, e o que o fez parar.
     launched: u64,
     failure: Option<(usize, String)>,
+    /// Para mudar com o rato o número em que se carregou.
+    knob: Option<Knob>,
+    /// Quando se guardou o que o rato mudou, se há um programa a correr que o mostre já.
+    live: Option<u64>,
     /// Fecha-se a janela assim que ficar guardado.
     closing: bool,
 }
@@ -84,6 +91,8 @@ impl State {
             timing: false,
             launched: 0,
             failure: None,
+            knob: None,
+            live: None,
             closing: false,
         };
         // Pode vir com uma linha, a contar do zero, a seguir ao nome.
@@ -195,13 +204,20 @@ impl State {
                     let start = if index == from.line { x(from.column) } else { gutter };
                     canvas.fill(Rect::new(start.max(gutter), y, end - start.max(gutter), LINE), 0x3f3a78);
                 }
+                let is_vibe = program.is_some_and(|path| path.ends_with(".vibe"));
+                let mut colors = literal::literals(line);
+                colors.retain(|literal| is_vibe && literal.color.is_some());
+                for color in &colors {
+                    let start = x(color.from).max(gutter);
+                    canvas.rounded(Rect::new(start, y + LINE - 3, x(color.to) - start, 3), 1, color.color.unwrap_or(0), 255);
+                }
                 let inks = program.map_or_else(alloc::vec::Vec::new, |path| editor::inks(path, line));
                 for (column, letter) in line.chars().enumerate().skip(self.editor.left).take(columns) {
                     let (letter, replaced) = editor::shown(letter);
                     let ink = if replaced { 0x3d4359 } else { ink_color(inks.get(column).copied().unwrap_or(Ink::Plain)) };
                     canvas.text(&mut glyphs, x(column), y + 1, letter.encode_utf8(&mut [0; 4]), Style::new(16, ink));
                 }
-                if let Some((_, value)) = values.iter().find(|(line, _)| *line == index).filter(|(_, value)| !line.ends_with(value.as_str())) {
+                if let Some((_, value)) = values.iter().find(|(line, _)| *line == index).filter(|(_, value)| colors.is_empty() && !line.ends_with(value.as_str())) {
                     let start = x(line.chars().count() + 2).max(gutter);
                     let room = ((bounds.w - 14 - start) / LETTER).max(0) as usize;
                     let value: String = "→ ".chars().chain(value.chars()).take(room).map(|letter| editor::shown(letter).0).collect();
@@ -219,6 +235,11 @@ impl State {
                 let start = cursor.column - completion::prefix(&self.editor.lines()[cursor.line], cursor.column);
                 let x = gutter + (start as i32 - self.editor.left as i32) * LETTER;
                 draw_suggestions(canvas, &mut glyphs, &self.suggestions, self.chosen, x, TOOLBAR + 4 + (cursor.line - self.editor.top) as i32 * LINE);
+            }
+            if let Some(knob) = &mut self.knob {
+                let x = gutter + (knob.column() as i32 - self.editor.left as i32) * LETTER;
+                let limits = Rect::new(8, TOOLBAR + 4, bounds.w - 16, bounds.h - TOOLBAR - STATUS - 8);
+                knob.draw(canvas, x, TOOLBAR + 4 + (knob.line as i32 - self.editor.top as i32) * LINE, LINE, limits);
             }
             let reminder = self.is_vibe().then(|| completion::enclosing(self.editor.lines(), cursor.line, cursor.column)).flatten();
             let place = alloc::format!("linha {}, coluna {}", cursor.line + 1, cursor.column + 1);
@@ -426,6 +447,7 @@ impl State {
             return;
         }
         self.message = None;
+        self.knob = None;
         if self.choose(key) {
             return;
         }
@@ -490,6 +512,48 @@ impl State {
             "Refazer" => self.key(Key::Ctrl('y'), false, rows),
             "Tempo" => self.key(Key::Ctrl('t'), false, rows),
             _ => self.key(Key::Ctrl('f'), false, rows),
+        }
+    }
+
+    /// Pega no que está ao pé do número. Falso se não se carregou lá.
+    fn hold(&mut self, x: i32, y: i32) -> bool {
+        let Some(knob) = self.knob.as_mut().filter(|knob| knob.contains(x, y)) else { return false };
+        let change = knob.press(x, y);
+        // Só se guarda sozinho o que já estava guardado: o resto pode estar a meio.
+        self.live = self.profile().filter(|profile| profile.is_running()).map(|_| 0);
+        self.change(change);
+        true
+    }
+
+    /// O que muda o número debaixo deste ponto da janela, se lá houver um.
+    fn number(&self, x: i32, y: i32) -> Option<Knob> {
+        let place = self.place(x - LETTER / 2, y);
+        Knob::at(place.line, self.editor.lines().get(place.line)?, place.column)
+    }
+
+    fn change(&mut self, change: Option<Change>) {
+        let (Some(change), Some(knob)) = (change, &self.knob) else { return };
+        self.message = None;
+        self.editor.adjust(knob.line, change.from, change.to, &change.text, change.again);
+        if self.live.is_some_and(|last| clock::milliseconds() - last > PULL) {
+            self.show_live();
+        }
+    }
+
+    fn show_live(&mut self) {
+        self.live = Some(clock::milliseconds());
+        if self.editor.is_changed() {
+            self.save();
+        }
+    }
+
+    fn let_go(&mut self) {
+        if let Some(knob) = &mut self.knob {
+            knob.release();
+        }
+        if self.live.is_some() {
+            self.show_live();
+            self.live = None;
         }
     }
 
@@ -566,7 +630,14 @@ pub extern "C" fn run(argument: usize) {
                 window.menu(x, y, &[&own[..], &desktop::TEXT_MENU].concat());
             }
             Some(Event::Menu(x, y)) => window.menu(x, y, &desktop::TEXT_MENU),
+            Some(Event::Press(x, y)) if state.hold(x, y) => {}
+            Some(Event::Drag(x, y)) if state.knob.as_ref().is_some_and(Knob::is_held) => {
+                let change = state.knob.as_mut().and_then(|knob| knob.drag(x, y));
+                state.change(change);
+            }
+            Some(Event::Release(..)) => state.let_go(),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
+                state.knob = None;
                 if let Some(label) = toolbar_hit(&BUTTONS, x, y) {
                     state.button(label, rows);
                     state.editor.follow(columns, rows);
@@ -576,8 +647,11 @@ pub extern "C" fn run(argument: usize) {
                 let place = state.place(x, y);
                 state.suggestions.clear();
                 state.editor.point(place.line, place.column, false);
+                state.knob = None;
                 if clicks.is_double(x, y) {
                     state.editor.select_word();
+                } else if state.is_vibe() {
+                    state.knob = state.number(x, y);
                 }
             }
             // Um clique no erro leva até ele.
@@ -587,10 +661,16 @@ pub extern "C" fn run(argument: usize) {
             }
             Some(Event::Drag(x, y)) if y >= TOOLBAR => {
                 let place = state.place(x, y);
+                if place != state.editor.cursor() {
+                    state.knob = None;
+                }
                 state.editor.point(place.line, place.column, true);
                 state.editor.follow(columns, rows);
             }
-            Some(Event::Wheel(steps)) => state.editor.scroll(steps as isize * -3),
+            Some(Event::Wheel(steps)) => {
+                state.knob = None;
+                state.editor.scroll(steps as isize * -3);
+            }
             Some(Event::Resized) => {
                 let (columns, rows) = state.view(window.canvas.bounds());
                 state.editor.follow(columns, rows);

@@ -11,6 +11,8 @@ from pathlib import Path
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
+# Onde começa o texto no Editor, a contar do canto da janela.
+FIRST_LINE = 48
 APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, NOTES, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(12)
 
 
@@ -738,6 +740,41 @@ def swapped(vm: Desktop) -> None:
     end_program(vm)
 
 
+def pulled(vm: Desktop) -> None:
+    """Puxar por um número ou por uma cor no Editor muda o programa que está a correr."""
+    vm.save("puxa.vibe", 'let cor = 0x2060c0\nlet largo = 50\nwindow("Puxa", 200, 100)\nwhile frame(16) {\nclear(black)\nrect(0, 0, largo, 100, cor)\n}')
+    left, top = opening(vm, "Editor", lambda: vm.run("open puxa.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    # A janela do programa sai de cima do texto.
+    vm.drag((x + 100, y - 16), (1180, 500))
+    time.sleep(0.2)
+    x, y = vm.window()
+    letter = lambda line, column: (left + 40 + column * 8 + 4, top + FIRST_LINE + line * 19 + 9)
+    wide = lambda color: vm.picture().count(color, (x, y + 90, 200, 1))
+    check("o programa está à vista", wide(0x2060C0) == 50, wide(0x2060C0))
+    vm.click(*letter(1, 12))
+    time.sleep(0.2)
+    # O risco fica por baixo do número: 40 pontos são 12 passos.
+    handle = (left + 40 + 12 * 8 - 8 + 85, top + FIRST_LINE + 2 * 19 + 4 + 14)
+    vm.drag(handle, (handle[0] + 40, handle[1]))
+    eventually("puxar pelo número alarga-o", lambda: wide(0x2060C0) == 62)
+    eventually("e fica guardado", lambda: "let largo = 62\n" in vm.run("cat puxa.vibe"))
+    vm.click(*letter(0, 12))
+    time.sleep(0.2)
+    # O canto de cima à direita do quadrado é a cor mais viva; o risco de baixo muda o tom.
+    corner = (left + 40 + 10 * 8 - 8 + 10, top + FIRST_LINE + 19 + 4 + 10)
+    vm.click(corner[0] + 191, corner[1])
+    eventually("escolher a cor pinta-o", lambda: wide(0x0066FF) == 62)
+    vm.click(corner[0], corner[1] + 128 + 10 + 8)
+    eventually("e o tom também", lambda: wide(0xFF0000) == 62)
+    vm.keys("ctrl-z", "ctrl-s")
+    eventually("uma puxada desfaz-se de uma vez", lambda: wide(0xFF0000) == 0)
+    vm.click(x + 150, y + 50)
+    close(vm, "vibe")
+    close(vm, "Editor")
+    close(vm, "Terminal")
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -801,6 +838,7 @@ def main() -> None:
         tidy(vm)
         values(vm)
         swapped(vm)
+        pulled(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

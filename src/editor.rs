@@ -217,6 +217,17 @@ impl Editor {
         self.typing = false;
     }
 
+    /// Troca umas letras de uma linha por outras. Com `again`, a última troca nunca existiu:
+    /// quem puxa por um número faz muitas e quer desfazê-las de uma vez.
+    pub fn adjust(&mut self, line: usize, from: usize, to: usize, text: &str, again: bool) {
+        if again {
+            self.undo_once();
+        }
+        self.typing = false;
+        self.replace(self.nearest(Place { line, column: from }), self.nearest(Place { line, column: to }), text);
+        self.typing = false;
+    }
+
     fn undo_once(&mut self) {
         let Some(edit) = self.undo.pop() else { return };
         self.swap(edit.at, Self::after(edit.at, &edit.inserted), &edit.removed);

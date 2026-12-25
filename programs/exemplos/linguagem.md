@@ -10,6 +10,10 @@ Com uma janela aberta, guardar o ficheiro (Ctrl+S) troca o código do programa s
 recomeçar: as variáveis ficam como estavam, e só voltam ao princípio as que passaram a
 começar com outro valor. Assim afina-se um jogo a jogá-lo.
 
+Nem é preciso escrever: carrega num número e puxa o botão que aparece por baixo para um lado
+ou para o outro. Numa cor, como 0x2060c0, aparecem as cores todas para escolher. Se o programa
+estiver aberto, muda enquanto puxas. Ctrl+Z desfaz uma puxada de uma vez.
+
 Com o programa a correr, o editor mostra ao lado de cada variável de fora das funções quanto
 ela vale.
 

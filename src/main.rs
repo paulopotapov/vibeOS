@@ -36,6 +36,7 @@ mod interrupts;
 mod keyboard;
 mod keys;
 mod line;
+mod literal;
 mod log;
 mod machine;
 mod maths;

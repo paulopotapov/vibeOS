@@ -6,6 +6,7 @@ mod calculator;
 mod checker;
 mod editor;
 mod field;
+mod knob;
 mod internet;
 mod monitor;
 mod music;
