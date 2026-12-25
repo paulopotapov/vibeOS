@@ -15,6 +15,8 @@ mod autopsy;
 mod builtins;
 #[path = "vibe/compiler.rs"]
 mod compiler;
+#[path = "vibe/gui.rs"]
+mod gui;
 #[path = "../src/http.rs"]
 #[allow(dead_code)]
 mod http;

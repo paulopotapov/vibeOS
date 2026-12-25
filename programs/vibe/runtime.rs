@@ -11,6 +11,7 @@ use core::ptr::null_mut;
 use super::builtins::{self, all_builtins};
 use super::autopsy::Scene;
 use super::compiler::{Compiled, Notes, Structure, Type};
+use super::gui::{Gui, Hands};
 use super::http::{self, Url};
 use super::picture::Picture;
 use super::sprites::Sprites;
@@ -81,6 +82,7 @@ struct Runtime {
     held: Vec<String>,
     mouse: Mouse,
     sprites: Sprites,
+    gui: Gui,
     arguments: Vec<String>,
     /// A porta onde se atende, ou zero, e quem está à espera de resposta.
     port: i64,
@@ -182,6 +184,7 @@ pub fn prepare(arguments: Vec<String>) {
         keys: Vec::new(),
         held: Vec::new(),
         sprites: Sprites::default(),
+        gui: Gui::new(),
         mouse: Mouse::default(),
         arguments,
         port: 0,
@@ -900,7 +903,7 @@ extern "C" fn get_item(list: &Object, index: i64, otherwise: i64) -> i64 {
 extern "C" fn sum(list: &Object, kind: usize) -> i64 {
     match runtime().types[kind] {
         Type::Int => list.values().iter().fold(0, |sum, value| sum.wrapping_add(*value)),
-        Type::Float => list.values().iter().map(|value| f64::from_bits(*value as u64)).sum::<f64>().to_bits() as i64,
+        Type::Float => list.values().iter().fold(0.0, |sum, value| sum + f64::from_bits(*value as u64)).to_bits() as i64,
         _ => fail("só se somam listas de números"),
     }
 }
@@ -1346,6 +1349,7 @@ fn key_name(code: u32) -> Option<String> {
 extern "C" fn frame(milliseconds: i64) -> bool {
     the_window().show();
     let state = runtime();
+    state.gui.new_frame(state.mouse.down, &mut state.keys);
     state.mouse.clicked = false;
     state.mouse.wheel = 0;
     let now = system::time();
@@ -1374,7 +1378,11 @@ extern "C" fn frame(milliseconds: i64) -> bool {
                 let name = key_name(a as u32);
                 state.held.retain(|other| Some(other) != name.as_ref());
             }
-            abi::EVENT_PRESS => (mouse.x, mouse.y, mouse.down, mouse.clicked) = (a, b, true, true),
+            abi::EVENT_PRESS => {
+                (mouse.x, mouse.y, mouse.down, mouse.clicked) = (a, b, true, true);
+                // O que vier depois já é para o sítio onde se carregou: fica para a próxima.
+                break;
+            }
             abi::EVENT_DRAG => (mouse.x, mouse.y) = (a, b),
             abi::EVENT_RELEASE => (mouse.x, mouse.y, mouse.down) = (a, b, false),
             abi::EVENT_WHEEL => mouse.wheel += i64::from(a),
@@ -1432,29 +1440,36 @@ fn dots(value: u64) -> i32 {
     maths::round(f64::from_bits(value)).clamp(-30_000.0, 30_000.0) as i32
 }
 
+/// A janela, para o programa lá pintar por ele.
+fn sheet() -> &'static mut Window {
+    runtime().gui.touched = true;
+    the_window()
+}
+
 extern "C" fn clear_window(color: i64) {
-    let window = the_window();
+    let window = sheet();
     window.fill(0, 0, window.width, window.height, color as u32);
+    runtime().gui.paper = color as u32;
 }
 
 extern "C" fn rect(x: u64, y: u64, width: u64, height: u64, color: i64) {
-    the_window().fill(dots(x), dots(y), dots(width), dots(height), color as u32);
+    sheet().fill(dots(x), dots(y), dots(width), dots(height), color as u32);
 }
 
 extern "C" fn rounded(x: u64, y: u64, width: u64, height: u64, color: i64) {
-    the_window().rounded(dots(x), dots(y), dots(width), dots(height), color as u32);
+    sheet().rounded(dots(x), dots(y), dots(width), dots(height), color as u32);
 }
 
 extern "C" fn circle(x: u64, y: u64, radius: u64, color: i64) {
-    the_window().circle(dots(x), dots(y), dots(radius), color as u32);
+    sheet().circle(dots(x), dots(y), dots(radius), color as u32);
 }
 
 extern "C" fn line(x: u64, y: u64, to_x: u64, to_y: u64, color: i64) {
-    the_window().line((dots(x), dots(y)), (dots(to_x), dots(to_y)), color as u32);
+    sheet().line((dots(x), dots(y)), (dots(to_x), dots(to_y)), color as u32);
 }
 
 extern "C" fn label(x: u64, y: u64, text: &Object, size: i64, color: i64) {
-    the_window().text(dots(x), dots(y), size.clamp(6, 200) as i32, color as u32, text.text());
+    sheet().text(dots(x), dots(y), size.clamp(6, 200) as i32, color as u32, text.text());
 }
 
 extern "C" fn image(x: u64, y: u64, width: i64, dots_list: &Object, kind: usize) {
@@ -1467,7 +1482,7 @@ extern "C" fn image(x: u64, y: u64, width: i64, dots_list: &Object, kind: usize)
     let mut pixels = Vec::new();
     room(&mut pixels, dots_list.len);
     pixels.extend(dots_list.values().iter().map(|color| *color as u32));
-    the_window().pixels(dots(x), dots(y), width as i32, &pixels);
+    sheet().pixels(dots(x), dots(y), width as i32, &pixels);
 }
 
 /// Uma imagem do disco, lida só da primeira vez.
@@ -1485,7 +1500,7 @@ fn picture(name: &str) -> &'static Picture {
 }
 
 fn draw_at(name: &str, x: i32, y: i32, width: i32, height: i32) {
-    let window = the_window();
+    let window = sheet();
     let is_outside = x >= window.width || y >= window.height || x + width.abs() <= 0 || y + height.abs() <= 0;
     if width == 0 || height == 0 || is_outside {
         return;
@@ -1519,6 +1534,77 @@ extern "C" fn picture_height(name: &Object) -> i64 {
 
 extern "C" fn rgb(red: i64, green: i64, blue: i64) -> i64 {
     [red, green, blue].iter().fold(0, |color, part| color << 8 | (*part).clamp(0, 255))
+}
+
+/// A janela, o que há para lá pôr, e o rato e o teclado.
+fn with_gui<T>(action: impl FnOnce(&mut Gui, &Window, &mut Hands) -> T) -> T {
+    let window = the_window();
+    let Runtime { gui, mouse, keys, .. } = runtime();
+    action(gui, window, &mut hands(mouse, keys))
+}
+
+fn hands<'a>(mouse: &Mouse, keys: &'a mut Vec<String>) -> Hands<'a> {
+    Hands { x: mouse.x, y: mouse.y, down: mouse.down, clicked: mouse.clicked, wheel: mouse.wheel, keys }
+}
+
+extern "C" fn title(text: &Object) {
+    with_gui(|gui, window, hands| gui.title(window, hands, text.text()));
+}
+
+extern "C" fn say(text: &Object) {
+    with_gui(|gui, window, hands| gui.say(window, hands, text.text()));
+}
+
+extern "C" fn button(text: &Object) -> bool {
+    with_gui(|gui, window, hands| gui.button(window, hands, text.text()))
+}
+
+extern "C" fn button_at(x: u64, y: u64, width: u64, height: u64, text: &Object) -> bool {
+    runtime().gui.touched = true;
+    with_gui(|gui, window, hands| gui.button_at(window, hands, (dots(x), dots(y), dots(width), dots(height)), text.text()))
+}
+
+extern "C" fn check(text: &Object, on: bool) -> bool {
+    with_gui(|gui, window, hands| gui.check(window, hands, text.text(), on))
+}
+
+extern "C" fn slider(text: &Object, value: i64, from: i64, to: i64) -> i64 {
+    let whole = |value: f64| maths::round(value) as i64;
+    let range = (from as f64, to as f64);
+    whole(with_gui(|gui, window, hands| gui.slider(window, hands, text.text(), value as f64, range, 1.0, |value| whole(value).to_string())))
+}
+
+extern "C" fn slider_float(text: &Object, value: u64, from: u64, to: u64) -> u64 {
+    let [value, from, to] = [value, from, to].map(f64::from_bits);
+    with_gui(|gui, window, hands| gui.slider(window, hands, text.text(), value, (from, to), (to - from) / 100.0, |value| alloc::format!("{value:.2}"))).to_bits()
+}
+
+extern "C" fn field(name: &Object, value: *mut Object) -> *mut Object {
+    let new = with_gui(|gui, window, hands| gui.field(window, hands, name.text(), unsafe { &*value }.text()));
+    new.map_or(value, new_text)
+}
+
+fn all_texts(list: &Object) -> Vec<&str> {
+    list.values().iter().map(|item| unsafe { &*(*item as *const Object) }.text()).collect()
+}
+
+extern "C" fn choose(options: &Object, chosen: i64) -> i64 {
+    with_gui(|gui, window, hands| gui.choose(window, hands, &all_texts(options), chosen))
+}
+
+extern "C" fn list(items: &Object, chosen: i64, rows: i64) -> i64 {
+    with_gui(|gui, window, hands| gui.list(window, hands, &all_texts(items), chosen, rows.max(1) as usize))
+}
+
+extern "C" fn row(count: i64) {
+    if !(1..=20).contains(&count) {
+        fail("uma linha leva entre 1 e 20 coisas");
+    }
+    runtime().gui.row(count as usize);
+}
+
+extern "C" fn gap(height: i64) {
+    runtime().gui.gap(height.clamp(0, 1_000) as i32);
 }
 
 /// O endereço de uma função, para pôr na mesa.

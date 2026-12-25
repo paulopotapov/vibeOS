@@ -125,6 +125,34 @@ programa para com um erro; fetch(url, texto) fica com o texto.
         label(10, 10, "olá", 16, white)
     }
 
+### Botões e campos
+
+Estes arrumam-se sozinhos, de cima para baixo, e pedem-se outra vez em cada imagem. Quem
+recebe um valor devolve-o, talvez já mudado:
+
+    let nome = ""
+    let som = true
+    let volume = 50
+    window("Olá", 300, 240)
+    while frame(16) {
+        title("Olá!")
+        nome = field("Nome", nome)
+        som = check("Com som", som)
+        volume = slider("Volume", volume, 0, 100)
+        if button("Dizer") { print("olá {nome}") }
+    }
+
+title(texto) say(texto) button(texto) field(nome, texto) check(texto, sim ou não)
+slider(nome, valor, de, até), com ints ou com floats
+choose(["um", "dois"], 0) devolve o lugar da escolhida
+list(textos, escolhido, 6) mostra seis linhas e anda com a roda do rato; -1 é nenhum
+row(3) põe as três coisas seguintes lado a lado; gap(20) deixa um espaço
+button(x, y, largura, altura, texto) é para pôr num sítio certo, por exemplo num jogo
+Tab anda de umas para as outras. Enter num campo carrega no botão que vem a seguir.
+Com isto na janela, key() só dá as teclas da imagem em que se está.
+
+### Desenhar
+
 Desenhar: clear(cor), rect e box (x, y, largura, altura, cor; box tem os cantos
   redondos), circle(x, y, raio, cor), line(x1, y1, x2, y2, cor),
   label(x, y, texto, tamanho, cor), image(x, y, largura, lista de cores)

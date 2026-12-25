@@ -169,6 +169,19 @@ macro_rules! all_builtins {
             "picture_height" = picture_height(Text) -> Int;
             "held" = held(Text) -> Bool;
             "rgb" = rgb(Int, Int, Int) -> Int;
+
+            "title" = title(Any) -> Nothing;
+            "say" = say(Any) -> Nothing;
+            "button" = button(Text) -> Bool;
+            "button" = button_at(Float, Float, Float, Float, Text) -> Bool;
+            "check" = check(Text, Bool) -> Bool;
+            "slider" = slider(Text, Int, Int, Int) -> Int;
+            "slider" = slider_float(Text, Float, Float, Float) -> Float;
+            "field" = field(Text, Text) -> Text;
+            "choose" = choose(Texts, Int) -> Int;
+            "list" = list(Texts, Int, Int) -> Int;
+            "row" = row(Int) -> Nothing;
+            "gap" = gap(Int) -> Nothing;
         }
     };
 }

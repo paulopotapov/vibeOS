@@ -61,7 +61,7 @@ macro_rules! example {
     };
 }
 
-const EXAMPLES: [(&str, &[u8]); 16] = [
+const EXAMPLES: [(&str, &[u8]); 17] = [
     example!("linguagem.md"),
     example!("ola.vibe"),
     example!("adivinha.vibe"),
@@ -74,6 +74,7 @@ const EXAMPLES: [(&str, &[u8]); 16] = [
     example!("servidor.vibe"),
     example!("invasores.vibe"),
     example!("labirinto.vibe"),
+    example!("despesas.vibe"),
     example!("nave.png"),
     example!("invasor1.png"),
     example!("invasor2.png"),

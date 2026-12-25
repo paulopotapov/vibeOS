@@ -1020,6 +1020,7 @@ fn vibe_compiles_or_explains() {
         include_str!("../programs/exemplos/tijolos.vibe"),
         include_str!("../programs/exemplos/fractal.vibe"),
         include_str!("../programs/exemplos/servidor.vibe"),
+        include_str!("../programs/exemplos/despesas.vibe"),
         include_str!("../programs/exemplos/invasores.vibe"),
         include_str!("../programs/exemplos/labirinto.vibe"),
         include_str!("../programs/exemplos/musica.vibe"),

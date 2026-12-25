@@ -564,6 +564,27 @@ def preferences(vm: Desktop) -> None:
     eventually("wallpaper faz o mesmo", lambda: vm.picture().at(*far) == night)
 
 
+def widgets(vm: Desktop) -> None:
+    """Os botões, campos e listas que a linguagem já traz."""
+    opening(vm, "Editor", lambda: vm.run("open exemplos/despesas.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    saved = lambda: vm.run("cat exemplos/despesas.txt").split()
+    vm.keys("tab")
+    for what, cost in (("pizza", "12.5"), ("livro", "9"), ("cinema", "95")):
+        # O teclado da QEMU só guarda 16 letras à espera: não vale a pena ir mais depressa.
+        for part in (what, "\t", cost, "\n"):
+            vm.keys("tab") if part == "\t" else vm.type(part)
+            time.sleep(0.1)
+    eventually("Tab e Enter chegam para preencher", lambda: saved() == ["pizza;12.5", "livro;9.0", "cinema;95.0"])
+    vm.click(x + 80, y + 190)
+    time.sleep(0.2)
+    vm.keys("up")
+    time.sleep(0.2)
+    vm.click(x + 60, y + 339)
+    eventually("um botão apaga a linha escolhida", lambda: saved() == ["livro;9.0", "cinema;95.0"])
+    end_program(vm)
+
+
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
@@ -620,6 +641,7 @@ def main() -> None:
         browser(vm)
         paint(vm)
         sprites(vm)
+        widgets(vm)
         invaders(vm)
         maze(vm)
         music(vm)
