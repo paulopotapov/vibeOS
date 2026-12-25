@@ -28,8 +28,11 @@ mod net;
 mod selector;
 #[path = "../programs/navegador/page.rs"]
 mod page;
+#[path = "../programs/navegador/reader.rs"]
+mod reader;
 #[path = "../src/picture/mod.rs"]
 mod picture;
+mod reading;
 mod scripts;
 mod pictures;
 #[path = "../src/calendar.rs"]

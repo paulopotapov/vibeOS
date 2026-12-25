@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<title>Loja de ténis</title>
+</head>
+<body>
+<!-- Uma loja a fingir, para experimentar o navegador sem internet. No terminal:
+
+     abrir /exemplos/loja.html
+     ler
+     clicar 3
+-->
+<h1 id="titulo"></h1>
+<div id="pagina"></div>
+<p><small>Esta loja é a fingir: não se compra nada.</small></p>
+
+<script>
+const PRODUTOS = [
+  { nome: "Ténis azuis", preco: 49.9 },
+  { nome: "Ténis de corrida", preco: 79 },
+  { nome: "Botas de montanha", preco: 120 },
+  { nome: "Chinelos", preco: 12.5 },
+];
+const carrinho = new Map();
+let procura = "";
+let tamanho = "39";
+
+const euros = (valor) => valor.toFixed(2).replace(".", ",") + " euros";
+const quantos = () => [...carrinho.values()].reduce((soma, vezes) => soma + vezes, 0);
+const total = () => [...carrinho].reduce((soma, [produto, vezes]) => soma + produto.preco * vezes, 0);
+
+// Faz um elemento com estas propriedades e estes filhos.
+function novo(nome, propriedades, ...filhos) {
+  const elemento = Object.assign(document.createElement(nome), propriedades);
+  elemento.append(...filhos);
+  return elemento;
+}
+
+function juntar(produto, vezes) {
+  const agora = (carrinho.get(produto) ?? 0) + vezes;
+  if (agora > 0) carrinho.set(produto, agora);
+  else carrinho.delete(produto);
+  mostrar();
+}
+
+function lista() {
+  const achados = PRODUTOS.filter((produto) => produto.nome.toLowerCase().includes(procura.toLowerCase()));
+  if (!achados.length) return novo("p", {}, `Não há nada com "${procura}".`);
+  return novo("ul", {}, ...achados.map((produto) => novo("li", {}, `${produto.nome}, ${euros(produto.preco)} `, novo("button", { type: "button", onclick: () => juntar(produto, 1) }, "Juntar ao carrinho"))));
+}
+
+function loja() {
+  const campo = novo("input", { id: "procura", value: procura, placeholder: "Procurar" });
+  const produtos = novo("div", {}, lista());
+  campo.oninput = () => {
+    procura = campo.value;
+    produtos.replaceChildren(lista());
+  };
+  const escolha = novo("select", { id: "tamanho", onchange: () => (tamanho = escolha.value) }, ...["37", "38", "39", "40", "41"].map((numero) => novo("option", {}, numero)));
+  escolha.value = tamanho;
+  return [novo("p", {}, campo), novo("p", {}, novo("label", { htmlFor: "tamanho" }, "Tamanho: "), escolha), produtos, novo("p", {}, novo("a", { href: "#carrinho" }, `Ver o carrinho (${quantos()})`))];
+}
+
+function noCarrinho() {
+  const linhas = [...carrinho].map(([produto, vezes]) => novo("li", {}, `${vezes} x ${produto.nome}, tamanho ${tamanho} `, novo("button", { type: "button", onclick: () => juntar(produto, -1) }, "Tirar")));
+  const comprar = novo("button", { type: "button", disabled: !carrinho.size, onclick: pagar }, "Comprar");
+  return [novo("ul", {}, ...linhas), novo("p", {}, carrinho.size ? `Total: ${euros(total())}` : "O carrinho está vazio."), novo("p", {}, comprar, " ", novo("a", { href: "#" }, "Voltar à loja"))];
+}
+
+function pagar() {
+  const conta = euros(total());
+  carrinho.clear();
+  mostrar();
+  alert(`Obrigado! Seriam ${conta}.`);
+}
+
+function mostrar() {
+  const estaNoCarrinho = location.hash === "#carrinho";
+  document.title = estaNoCarrinho ? "Carrinho" : "Loja de ténis";
+  document.getElementById("titulo").textContent = document.title;
+  document.getElementById("pagina").replaceChildren(...(estaNoCarrinho ? noCarrinho() : loja()));
+}
+
+addEventListener("hashchange", mostrar);
+mostrar();
+</script>
+</body>
+</html>

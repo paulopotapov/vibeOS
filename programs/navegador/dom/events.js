@@ -178,6 +178,14 @@
     const at = all.indexOf(listener);
     if (at >= 0) all.splice(at, 1);
   };
+  // Destes elementos, os que fazem alguma coisa quando se carrega neles. O React guarda isso
+  // no próprio elemento e ouve tudo num sítio só.
+  d.clickable = (nodes) =>
+    nodes.filter((node) => {
+      if (listeners.get(node)?.get("click")?.length || handlers.get(node)?.get("click")) return true;
+      const props = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
+      return Boolean(props && node[props].onClick);
+    });
   // Os que ouvem num nó, à descida ou à subida.
   const hear = (target, event, isCapture) => {
     const all = listeners.get(target)?.get(event.type);

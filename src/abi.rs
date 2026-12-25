@@ -108,6 +108,13 @@ pub const WINDOW_MENU: u64 = 34;
 /// depois de um Ctrl+C ou de se escolher algo num menu.
 pub const COPY: u64 = 35;
 
+/// order(destino, espaço): a ordem que escreveram no terminal para esta janela, ou
+/// `NOT_FOUND`. Quem pedir isto uma vez passa a recebê-las, e um `EVENT_ORDER` avisa de cada
+/// uma. Só para o navegador.
+pub const ORDER: u64 = 37;
+/// answer(correu bem, texto, tamanho): o que aconteceu com a última ordem.
+pub const ANSWER: u64 = 38;
+
 /// given(destino, espaço): mais um bocado do que o comando anterior mostrou, se este
 /// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
 pub const GIVEN: u64 = 31;
@@ -187,6 +194,7 @@ pub const EVENT_CLOSE: u64 = 7;
 pub const EVENT_LIFT: u64 = 8; // a: a tecla que se largou
 pub const EVENT_MENU: u64 = 9; // o botão direito; a: x; b: y
 pub const EVENT_CHOSEN: u64 = 10; // o que se escolheu num menu; a: o número da linha, a contar do zero
+pub const EVENT_ORDER: u64 = 11; // há uma ordem à espera em `ORDER`
 
 pub const fn event(kind: u64, a: i32, b: i32) -> u64 {
     const MASK: u64 = (1 << 28) - 1;

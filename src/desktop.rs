@@ -80,6 +80,8 @@ pub enum Event {
     Wheel(i32),
     /// A folha tem um tamanho novo e está por pintar.
     Resized,
+    /// Escreveram no terminal uma ordem para esta janela: está em `orders`.
+    Order,
     /// Pediram para fechar. A app deve acabar.
     Close,
 }
@@ -332,6 +334,40 @@ pub fn bring_forward(id: WindowId) {
 
 fn with<T>(action: impl FnOnce(&mut Desktop) -> T) -> Option<T> {
     DESKTOP.lock().as_mut().map(action)
+}
+
+/// Há uma ordem à espera desta janela.
+pub fn send_order(id: WindowId) {
+    with(|desktop| {
+        if let Some(index) = desktop.position(id) {
+            desktop.windows[index].send(Event::Order);
+        }
+    });
+}
+
+pub fn exists(id: WindowId) -> bool {
+    with(|desktop| desktop.position(id)).flatten().is_some()
+}
+
+/// Destas janelas, a que está mais à frente nesta mesa.
+pub fn nearest(among: &[WindowId]) -> Option<WindowId> {
+    with(|desktop| {
+        let table = desktop.table;
+        desktop.windows.iter().rev().find(|window| window.table == table && among.contains(&window.id)).map(|window| window.id)
+    })?
+}
+
+/// Encosta uma janela à esquerda e outra à direita, para se verem as duas.
+pub fn put_side_by_side(left: WindowId, right: WindowId) {
+    with(|desktop| {
+        for (id, side) in [(left, Side::Left), (right, Side::Right)] {
+            // Quem já a encostou a algum lado é porque a quer assim.
+            if let Some(index) = desktop.position(id).filter(|index| desktop.windows[*index].small.is_none()) {
+                desktop.lean(index, side, desktop.windows[index].area);
+            }
+        }
+    });
+    signal();
 }
 
 /// Se esta janela tem algo por ler: qualquer coisa, ou só um Escape ou o fechar.

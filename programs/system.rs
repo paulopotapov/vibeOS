@@ -186,6 +186,22 @@ pub fn copy(text: &str) -> Result<(), i64> {
     check(call(COPY, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).map(drop)
 }
 
+/// A ordem que escreveram no terminal para esta janela. Só o navegador as recebe.
+#[allow(dead_code)]
+pub fn order() -> Option<String> {
+    let mut data = alloc::vec![0; 8 << 10];
+    let len = check(call(ORDER, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0])).ok()?;
+    data.truncate(len as usize);
+    Some(String::from_utf8_lossy(&data).into_owned())
+}
+
+/// O que aconteceu com a última ordem, ou porque é que falhou.
+#[allow(dead_code)]
+pub fn answer(result: Result<&str, &str>) {
+    let (Ok(text) | Err(text)) = result;
+    call(ANSWER, [result.is_ok().into(), text.as_ptr() as u64, text.len() as u64, 0, 0, 0]);
+}
+
 /// Toca estas notas, sem esperar que acabem.
 pub fn play_tones(tones: &[abi::Tone]) -> Result<(), i64> {
     check(call(SOUND_TONES, [tones.as_ptr() as u64, tones.len() as u64, 0, 0, 0, 0])).map(drop)

@@ -84,6 +84,11 @@ pub fn with_screen<T>(number: Number, action: impl FnOnce(&mut Screen) -> T) -> 
     with(number, |terminal| terminal.screen.as_deref_mut().map(action))
 }
 
+/// A janela deste terminal, se ele estiver numa.
+pub fn viewer(number: Number) -> Option<WindowId> {
+    with(number, |terminal| terminal.screen.is_some().then_some(terminal.viewer))
+}
+
 /// O comando que está a correr neste terminal.
 pub fn command(number: Number) -> Option<Id> {
     with(number, |terminal| terminal.command)

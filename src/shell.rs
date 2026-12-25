@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::{self, Rights};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, archives, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
+use crate::{apps, archives, built_in, clock, desktop, edit, files, interrupts, memory, network, orders, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -44,6 +44,14 @@ Rede
   dns <endereco ou auto> quem traduz nomes em enderecos
   ping <nome>            ve se outro computador responde
   fetch <endereco> [ficheiro]   mostra ou guarda uma pagina da internet
+Navegador
+  abrir <sitio>          abre uma pagina no navegador, ou palavras para procurar
+  ler                    a pagina em texto, com um numero em cada coisa que se usa
+  clicar <numero>        carrega num botao, numa ligacao ou numa caixa
+  escrever <numero> <texto>  escreve num campo, ou escolhe uma opcao de uma lista
+  enviar <numero>        como carregar em Enter nesse campo
+  voltar, avancar        a pagina anterior, a seguinte
+  numeros                mostra ou esconde os numeros por cima da pagina
 Som
   play <ficheiro ou notas>   toca um .wav, uma .musica, ou: play do re mi:2
   volume [0 a 100]       mostra ou muda o volume
@@ -168,12 +176,19 @@ pub fn run_quietly(path: &str) -> (String, bool) {
 
 /// Corre um comando e regista-o: primeiro que começou, depois como acabou.
 fn record(what: &str, action: impl FnOnce() -> Result<(), Failure>) {
-    let event = log::begin(format_args!("{what}"));
+    // O que se escreve numa página pode ser uma palavra-passe: isso não fica no registo.
+    let kept = match what.strip_prefix("escrever ") {
+        Some(rest) => &what[..what.len() - rest.split_once(' ').map_or(0, |(_, text)| text.len())],
+        None => what,
+    };
+    let event = log::begin(format_args!("{kept}"));
     match action() {
         Ok(()) => log::finish(event, Ok(())),
         Err(Failure { error, reason }) => {
             log::finish(event, Err((error, format_args!("{reason}"))));
-            if reason.is_empty() {
+            if let Error::Refused = error {
+                show!("falhou: {reason}\n");
+            } else if reason.is_empty() {
                 show!("ERRO {}: \"{what}\"\n", error.name());
             } else {
                 show!("ERRO {}: {reason}\n", error.name());
@@ -250,6 +265,19 @@ fn first_word(text: &str) -> (String, &str) {
     (String::from(word), text[end..].strip_prefix(' ').unwrap_or(&text[end..]))
 }
 
+/// Manda o navegador fazer isto e mostra o que aconteceu.
+fn browse(name: &str, argument: &str) -> Result<(), Failure> {
+    if !desktop::is_running() {
+        return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
+    }
+    if name == "abrir" && argument.is_empty() {
+        return Err(invalid("falta dizer o que abrir, por exemplo abrir example.com"));
+    }
+    let answer = orders::give(alloc::format!("{name} {argument}").trim(), name == "abrir").map_err(|reason| failure(Error::Refused, reason))?;
+    show_text(&answer);
+    Ok(())
+}
+
 impl Shell {
     fn path(&self, name: &str) -> String {
         let whole = if name.starts_with('/') { String::from(name) } else { alloc::format!("{}/{name}", self.directory) };
@@ -307,6 +335,7 @@ impl Shell {
                 self.directory = String::from("/");
                 show!("O disco voltou a versao {number}. O que havia antes tambem ficou guardado.\n");
             }
+            "abrir" | "ler" | "clicar" | "escrever" | "enviar" | "voltar" | "avancar" | "avançar" | "numeros" | "números" => browse(name, argument)?,
             "open" => self.open_window(argument)?,
             "keyboard" => {
                 let layout = Layout::from_name(argument).ok_or_else(|| invalid("usa keyboard pt ou keyboard us"))?;

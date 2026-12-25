@@ -160,7 +160,8 @@ fn maybe(machine: &mut Machine, node: Option<usize>) -> Value {
     node.map_or(Value::Null, |node| wrap(machine, node))
 }
 
-fn list_of(machine: &mut Machine, nodes: Vec<usize>) -> Value {
+/// Uma lista com os objetos destes nós.
+pub fn list_of(machine: &mut Machine, nodes: Vec<usize>) -> Value {
     let nodes = nodes.into_iter().map(|node| wrap(machine, node)).collect();
     machine.list(nodes).into()
 }

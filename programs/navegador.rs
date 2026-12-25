@@ -26,10 +26,14 @@ mod line;
 #[path = "../src/maths.rs"]
 #[allow(dead_code)]
 mod maths;
+#[path = "navegador/orders.rs"]
+mod orders;
 #[path = "navegador/page.rs"]
 mod page;
 #[path = "../src/picture/mod.rs"]
 mod picture;
+#[path = "navegador/reader.rs"]
+mod reader;
 #[path = "navegador/scripts.rs"]
 mod scripts;
 #[path = "navegador/selector.rs"]
@@ -47,8 +51,10 @@ use html::Document;
 use http::{Response, Session, Stream, Url};
 use keys::Key;
 use line::Line;
+use orders::Pending;
 use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
 use picture::Picture;
+use reader::Numbers;
 use scripts::{Script, Trip};
 use system::{abi, Connection, Window};
 
@@ -77,6 +83,7 @@ const DIM: u32 = 0x8b91a7;
 const ACCENT: u32 = 0x7c6cff;
 const GOOD: u32 = 0x4fd18b;
 const WARNING: u32 = 0xf2b84b;
+const GLOW: u32 = 0xffb000;
 
 const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h1>
 <p>Escreve um endereço lá em cima, ou palavras para procurar na internet.</p></center>
@@ -91,6 +98,7 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Ctrl+R</code><td>pedir a página outra vez
 <tr><td><code>Ctrl+F</code><td>procurar na página; as setas ou Enter saltam para o seguinte
 <tr><td><code>Ctrl+C</code><td>copiar o que se escolheu com o rato; o botão direito mostra mais
+<tr><td><code>Ctrl+N</code><td>mostrar um número em cada coisa onde se pode carregar
 <tr><td><code>Backspace</code><td>voltar atrás
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
@@ -151,6 +159,10 @@ struct Page {
     /// Já no tamanho em que se mostram; a chave é o nó.
     pictures: BTreeMap<usize, Rc<Shown>>,
     dots: usize,
+    /// O número de cada coisa que se pode usar.
+    numbers: Numbers,
+    /// Porque é que esta página não é a que se pediu.
+    problem: Option<String>,
 }
 
 impl Page {
@@ -171,6 +183,8 @@ impl Page {
             sizes: Sizes::new(),
             pictures: BTreeMap::new(),
             dots: 0,
+            numbers: Numbers::default(),
+            problem: None,
         }
     }
 
@@ -242,6 +256,8 @@ mod choice {
     pub const FORWARD: &str = "Andar para a frente";
     pub const RELOAD: &str = "Pedir a página outra vez";
     pub const FIND: &str = "Procurar na página";
+    pub const COPY_CLEAN: &str = "Copiar em texto limpo, para uma IA";
+    pub const NUMBERS: &str = "Mostrar ou esconder os números";
 }
 
 struct Browser {
@@ -275,6 +291,15 @@ struct Browser {
     stored: BTreeMap<String, [BTreeMap<String, String>; 2]>,
     /// Para onde um programa da página quer ir.
     trip: Option<Trip>,
+    /// Os números das coisas veem-se por cima da página.
+    shows_numbers: bool,
+    /// Aquilo em que uma ordem do terminal acabou de mexer, e até quando fica marcado.
+    glow: Option<(usize, u64)>,
+    pending: Option<Pending>,
+    /// Quantas páginas já se abriram.
+    visits: u32,
+    /// O último recado de uma página, dos que ela mostra numa janela.
+    said: String,
 }
 
 /// O que fazer a seguir a um clique ou a uma tecla.
@@ -430,6 +455,8 @@ struct Painter<'a> {
     size: i32,
     search: &'a Search,
     selection: Option<(Spot, Spot)>,
+    shows_numbers: bool,
+    glow: Option<usize>,
 }
 
 impl Painter<'_> {
@@ -474,8 +501,37 @@ impl Painter<'_> {
                 Kind::Anchor => {}
             }
         }
+        self.marks();
         if let Some((top, height)) = thumb(window, self.page) {
             window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
+        }
+    }
+
+    /// O que se vê por cima da página: onde uma ordem acabou de mexer e os números.
+    fn marks(&self) {
+        let (window, page) = (self.window, self.page);
+        let to_window = |y: i32| y - page.scroll + BAR;
+        for item in self.glow.map_or(Vec::new(), |node| page.numbers.parts(&page.document, &page.layout, node)) {
+            let (x, y, w, h) = (item.x - 5, to_window(item.y) - 5, item.w + 10, item.h + 10);
+            for (x, y, w, h) in [(x, y, w, 3), (x, y + h - 3, w, 3), (x, y, 3, h), (x + w - 3, y, 3, h)] {
+                window.fill(x, y, w, h, GLOW);
+            }
+        }
+        if !self.shows_numbers {
+            return;
+        }
+        for (number, _, item) in page.numbers.places(&page.document, &page.layout) {
+            // Por cima do canto, sem tapar a primeira letra.
+            let y = to_window(item.y) - if item.kind == Kind::Field { 8 } else { 13 };
+            if y < BAR - 14 || y > window.height {
+                continue;
+            }
+            let text = number.to_string();
+            let width = text.len() as i32 * 6 + 8;
+            let x = (item.x - 6).max(0);
+            window.fill(x - 1, y - 1, width + 2, 16, 0xffffff);
+            window.fill(x, y, width, 14, GLOW);
+            window.styled(x + 4, y + 1, 12, 0x2a1a00, true, &text);
         }
     }
 
@@ -505,8 +561,13 @@ impl Painter<'_> {
         let border = if focused { ACCENT } else { 0xa9afc2 };
         let (x, w, h) = (item.x, item.w, item.h);
         if matches!(kind, Field::Submit | Field::Button) {
-            window.rounded(x, y, w, h, if kind == Field::Submit { ACCENT } else { 0xb4b9c9 });
-            window.text(x + 14, y + 6, size, 0xffffff, &page::button_label(document, index));
+            let (paper, ink) = match kind {
+                _ if document.is_disabled(index) => (0xeceef4, 0xa9afc2),
+                Field::Submit => (ACCENT, 0xffffff),
+                _ => (0xdcdff0, colors::TEXT),
+            };
+            window.rounded(x, y, w, h, paper);
+            window.text(x + 14, y + 6, size, ink, &page::button_label(document, index));
             return;
         }
         window.fill(x, y, w, h, border);
@@ -609,6 +670,11 @@ impl Browser {
             is_old: true,
             stored: BTreeMap::new(),
             trip: None,
+            shows_numbers: false,
+            glow: None,
+            pending: None,
+            visits: 0,
+            said: String::new(),
         };
         browser.page = browser.build(Place::Home, HOME);
         browser
@@ -796,13 +862,15 @@ impl Browser {
 
     fn draw(&mut self) {
         self.update_search();
+        if self.shows_numbers {
+            self.number_things();
+        }
         let window = &self.window;
-        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size, search: &self.search, selection: self.selection.map(Selection::sorted) }.page();
+        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }.page();
         window.fill(0, 0, window.width, BAR, PANEL);
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
-                0 => !self.back.is_empty() || self.page.step > 0,
-                1 => !self.forward.is_empty() || self.page.step + 1 < self.page.trail.len(),
+                0 | 1 => self.can_travel(index == 0),
                 _ => true,
             };
             window.rounded(button_x(index), 8, 30, 30, BUTTON);
@@ -877,6 +945,8 @@ impl Browser {
     /// Põe a funcionar a página que acabou de chegar.
     fn settle(&mut self, picture: Option<Vec<u8>>, fragment: &str) {
         self.window.set_title(&title_of(&self.page));
+        self.visits += 1;
+        self.glow = None;
         match picture {
             Some(data) => {
                 let document = &self.page.document;
@@ -905,7 +975,7 @@ impl Browser {
             _ => String::new(),
         };
         self.draw();
-        let mut picture = None;
+        let (mut picture, mut problem) = (None, None);
         let page = match place {
             Place::Home => self.build(Place::Home, HOME),
             Place::File(path) => {
@@ -915,12 +985,16 @@ impl Browser {
                         picture_page(&path, &path)
                     }
                     Ok(data) => source_of(&path, "", &Response { status: 200, headers: Vec::new(), body: data }),
-                    Err(_) => message("Não há nada aqui", &format!("{path} não existe, ou é uma pasta.")),
+                    Err(_) => {
+                        problem = Some(format!("{path} não existe, ou é uma pasta"));
+                        message("Não há nada aqui", &format!("{path} não existe, ou é uma pasta."))
+                    }
                 };
                 self.build(Place::File(path), &source)
             }
             Place::Web(url) => match self.load(url.clone(), form.as_deref()) {
                 Ok((url, response)) => {
+                    problem = (response.status >= 400).then(|| format!("O site respondeu {}{}", response.status, if response.status == 404 { ": essa página não existe" } else { "" }));
                     let kind = response.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
                     let source = if is_picture(&response.body) {
                         picture = Some(response.body);
@@ -938,11 +1012,15 @@ impl Browser {
                     self.status = explain(http::Error::Network(GAVE_UP)).to_string();
                     return None;
                 }
-                Err(error) => self.build(Place::Web(url), &message("Não deu", explain(error))),
+                Err(error) => {
+                    let reason = explain(error);
+                    problem = Some(reason.to_string());
+                    self.build(Place::Web(url), &message("Não deu", reason))
+                }
             },
         };
         self.status.clear();
-        Some((page, picture))
+        Some((Page { problem, ..page }, picture))
     }
 
     fn ask(&mut self, url: Url, form: Option<&str>, errand: Errand) -> Result<(Url, Response), http::Error<i64>> {
@@ -979,6 +1057,10 @@ impl Browser {
         result
     }
 
+    fn can_travel(&self, backwards: bool) -> bool {
+        if backwards { !self.back.is_empty() || self.page.step > 0 } else { !self.forward.is_empty() || self.page.step + 1 < self.page.trail.len() }
+    }
+
     /// Anda na lista das páginas já vistas.
     fn travel(&mut self, backwards: bool) {
         if self.step_inside(backwards) {
@@ -993,6 +1075,8 @@ impl Browser {
         self.selection = None;
         self.status.clear();
         self.window.set_title(&title_of(&self.page));
+        self.visits += 1;
+        self.glow = None;
         // A janela pode ter mudado de tamanho entretanto.
         if self.page.layout.width != self.window.width - SCROLL {
             self.arrange();
@@ -1224,7 +1308,7 @@ impl Browser {
             }
             names.extend((!self.back.is_empty()).then_some(BACK));
             names.extend((!self.forward.is_empty()).then_some(FORWARD));
-            names.extend([RELOAD, FIND, "", COPY_PAGE, COPY_ADDRESS]);
+            names.extend([RELOAD, FIND, NUMBERS, "", COPY_PAGE, COPY_CLEAN, COPY_ADDRESS]);
         }
         if !names.is_empty() {
             self.window.menu(x, y, &names);
@@ -1246,6 +1330,11 @@ impl Browser {
                 let all = page::text_between(&self.page.layout, (0, 0), (usize::MAX, usize::MAX));
                 self.copy(Some(all));
             }
+            COPY_CLEAN => {
+                let all = self.whole_text();
+                self.copy(Some(all));
+            }
+            NUMBERS => self.shows_numbers ^= true,
             COPY_ADDRESS => self.copy(Some(self.page.place.show())),
             BACK => self.travel(true),
             FORWARD => self.travel(false),
@@ -1269,7 +1358,7 @@ impl Browser {
     fn key(&mut self, key: Key) -> Next {
         let view = self.window.height - BAR;
         // Estas são do navegador, e as outras são primeiro dos programas da página.
-        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v')) && !self.offer(key) {
+        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n')) && !self.offer(key) {
             return Next::Draw;
         }
         match key {
@@ -1278,6 +1367,7 @@ impl Browser {
             Key::Ctrl('f') => self.focus_on(Focus::Find),
             Key::Ctrl('g') | Key::Down | Key::Enter if self.focus == Focus::Find => self.next_found(true),
             Key::Ctrl('g') => self.next_found(true),
+            Key::Ctrl('n') => self.shows_numbers ^= true,
             Key::Up if self.focus == Focus::Find => self.next_found(false),
             Key::Tab => self.next_field(),
             Key::Escape => {
@@ -1367,17 +1457,19 @@ impl Browser {
     fn run(&mut self) {
         // Quando se desenhou, para uma página que não para de mudar não gastar o tempo todo.
         let mut drawn = 0;
+        self.obey();
         while !self.closed {
             if let Some(trip) = self.trip.take() {
                 self.go(trip);
                 continue;
             }
             self.tell();
+            self.report();
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
             let is_loading = !self.page.waiting.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading { 0 } else { self.spare_time() })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading { 0 } else { self.spare_time().min(self.nap()) })) else {
                 let is_time = system::time() >= drawn + FRAME;
                 if !(self.is_old && is_time) && self.work() {
                     continue;
@@ -1416,13 +1508,21 @@ impl Browser {
                     self.arrange();
                     Next::Draw
                 }
+                abi::EVENT_ORDER => {
+                    self.obey();
+                    Next::Nothing
+                }
                 _ => Next::Nothing,
             };
-            match next {
-                Next::Nothing => {}
-                Next::Draw => self.is_old = true,
-                Next::Go(place, form) => self.open(place, form, ""),
-            }
+            self.follow_up(next);
+        }
+    }
+
+    fn follow_up(&mut self, next: Next) {
+        match next {
+            Next::Nothing => {}
+            Next::Draw => self.is_old = true,
+            Next::Go(place, form) => self.open(place, form, ""),
         }
     }
 }

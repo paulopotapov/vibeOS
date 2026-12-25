@@ -10,6 +10,13 @@ url.port = "80";
 url.hash = "";
 diz("mudado", String(url), [...url.searchParams]);
 diz("juntar", ["x", "/x", "//o.pt/x", "?x", "#x", "https:/x", "mailto:a@b", "./../../x/./y", "data:,a"].map(link => new URL(link, "http://s.pt/a/b?c#d").href));
+const vazio = new URL("#", "http://s.pt/a#b");
+diz("vazio", vazio.href, vazio.hash === "");
+location.hash = "";
+diz("nesta página", location.href.endsWith("#"), location.hash === "");
+location.hash = "ali";
+location.hash = "";
+diz("nesta página", location.href.endsWith("#"), location.hash === "");
 diz("esquisitos", new URL("http://A.com:80/%7Efoo/../bar baz?x=1&y='2'").href, new URL("HTTPS://á.pt/").host.length > 4, URL.canParse("nada"), URL.canParse("/x", "http://a"));
 try { new URL("isto não") } catch (thrown) { diz("erro", thrown.name) }
 const search = new URLSearchParams("?a=1&b=2&a=3+4&c=%C3%A9");

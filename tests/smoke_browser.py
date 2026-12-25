@@ -50,7 +50,7 @@ a.onclick = event => { event.preventDefault(); diz("clique"); i.focus(); history
 i.oninput = () => diz("letra", i.value);
 f.onsubmit = event => { event.preventDefault(); diz("enter"); };
 onpopstate = () => diz("voltou", location.pathname);
-setTimeout(() => diz("tempo", document.readyState), 300);
+onload = () => setTimeout(() => diz("tempo", document.readyState), 200);
 fetch("/dados").then(answer => answer.json()).then(all => { p.textContent = all.nome; diz("dados", all.nome); });
 fetch("OUTRO/fechado").then(() => diz("fechado", "abriu"), () => diz("fechado", "recusado"));
 fetch("OUTRO/aberto").then(answer => answer.text()).then(text => diz("aberto", text));

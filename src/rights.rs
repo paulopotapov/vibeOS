@@ -108,6 +108,12 @@ impl Rights {
         Self { kind: Kind::Stranger, who: Some(path.to_string()), compiling: false, named, yes: Vec::new(), no: Vec::new() }
     }
 
+    /// Só o navegador cumpre as ordens que se escrevem no terminal.
+    #[allow(dead_code)] // Nos testes não há terminal.
+    pub fn takes_orders(&self) -> bool {
+        self.kind == Kind::Browser
+    }
+
     /// O programa vai começar a correr código que não veio com o sistema.
     pub fn stop_compiling(&mut self) {
         self.compiling = false;

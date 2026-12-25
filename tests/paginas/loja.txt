@@ -1,0 +1,37 @@
+[link 1] "Início" | [link 2] "Carrinho" [link 3] A minha conta
+# Ténis azuis
+
+Lê o [link 4] "manual completo" antes de comprar. Custam 49,90 euros.
+
+[imagem] Um par de ténis azuis
+
+- Leves
+- Bonitos
+- e baratos
+[campo 5] Procurar na loja: "ténis" [botão 6] Procurar
+
+Tamanho: [escolha 7]: "39" (38, 39, 40)
+
+Senha: [campo 8]: (escondido)
+
+[caixa 9 marcada] É para oferecer
+
+[opção 10 escolhida] Azul [opção 11 por escolher] Verde
+
+[campo 12] nota: (vazio)
+
+[botão 13, desligado] Comprar [botão 14] Fechar
+Loja	Quantos
+Lisboa	3
+Porto	[link 15] Encomendar
+
+[botão 16] Ver mais
+[botão 17] Partilhar
+
+## Ajuda
+
+Trocas
+
+Tens trinta dias.
+
+### [link 18] Uma novidade / Com duas linhas

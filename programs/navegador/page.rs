@@ -392,7 +392,13 @@ impl Flow<'_> {
                     self.style.link = Some(index);
                     self.style.color = colors::LINK;
                 }
+                let (items, pieces) = (self.items.len(), self.line.len());
                 self.children(index);
+                // Uma ligação que só tem um desenho que aqui não se vê: fica o nome dela.
+                let is_empty = self.line.len() == pieces && !self.items[items..].iter().any(|item| item.kind != Kind::Anchor);
+                if let Some(name) = node.attribute("aria-label").or(node.attribute("title")).filter(|_| is_empty && self.style.link.is_some()) {
+                    self.text(name);
+                }
             }
             "b" | "strong" => {
                 self.style.bold = true;
@@ -879,8 +885,10 @@ fn picture_size(node: &Node, real: Option<(i32, i32)>, room: i32) -> Option<(i32
 
 pub fn button_label(document: &Document, index: usize) -> String {
     let node = &document.nodes[index];
+    // Os que só têm um desenho dizem o que são a quem não o vê.
+    let said = || ["aria-label", "title"].iter().find_map(|name| node.attribute(name)).unwrap_or("").trim().to_string();
     if node.name == "button" {
-        return document.text(index);
+        return Some(document.text(index)).filter(|text| !text.is_empty()).unwrap_or_else(said);
     }
     let usual = if field(document, index) == Some(Field::Submit) { "Enviar" } else { "" };
     node.attribute("value").or(node.attribute("alt")).unwrap_or(usual).trim().to_string()
@@ -933,23 +941,27 @@ pub fn covered(index: usize, count: usize, from: Spot, to: Spot) -> (usize, usiz
     if (from.0..=to.0).contains(&index) { (start.min(end), end) } else { (0, 0) }
 }
 
+/// O que separa isto do que está antes: nada, um espaço, outra coluna ou outra linha.
+pub fn between(last: &Item, item: &Item) -> &'static str {
+    let size = if let Kind::Text { size, .. } = item.kind { size } else { item.h.min(24) };
+    let beside = last.y < item.y + item.h.max(1) && item.y < last.y + last.h.max(1) && last.x + last.w <= item.x;
+    match item.x - last.x - last.w {
+        0 if beside => "",
+        gap if beside && gap < size => " ",
+        _ if beside => "\t",
+        _ if item.before == "\n" && item.y - last.y - last.h > size * 3 / 4 => "\n\n",
+        _ => item.before,
+    }
+}
+
 /// O texto entre dois sítios, com as linhas como a página as quis. As colunas das tabelas
 /// ficam separadas por tabulações, como a Folha as percebe.
 pub fn text_between(layout: &Layout, from: Spot, to: Spot) -> String {
     let mut out = String::new();
     let mut last: Option<&Item> = None;
     for (index, item) in layout.items.iter().enumerate().take(to.0.saturating_add(1)).skip(from.0) {
-        let Kind::Text { text, size, .. } = &item.kind else { continue };
-        if let Some(last) = last {
-            let beside = last.y < item.y + item.h && item.y < last.y + last.h && last.x + last.w <= item.x;
-            out.push_str(match item.x - last.x - last.w {
-                0 if beside => "",
-                gap if beside && gap < *size => " ",
-                _ if beside => "\t",
-                _ if item.before == "\n" && item.y - last.y - last.h > size * 3 / 4 => "\n\n",
-                _ => item.before,
-            });
-        }
+        let Kind::Text { text, .. } = &item.kind else { continue };
+        out.push_str(last.map_or("", |last| between(last, item)));
         let (start, end) = covered(index, text.chars().count(), from, to);
         out.extend(text.chars().take(end).skip(start));
         last = Some(item);

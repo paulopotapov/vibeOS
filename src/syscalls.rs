@@ -19,7 +19,7 @@ use crate::profile::Watch;
 use crate::program::{self, Frame, Program, Refusal};
 use crate::rights::Wish;
 use crate::terminal::{self, Keyboard};
-use crate::{clipboard, clock, files, random, scheduler, sound};
+use crate::{clipboard, clock, files, orders, random, scheduler, sound};
 
 /// O maior texto, nome ou bocado de ficheiro que se aceita de uma vez.
 const MAX_COPY: usize = 1 << 20;
@@ -213,6 +213,16 @@ pub fn answer(frame: &mut Frame) -> i64 {
             })
         }
         COPY => Err(REFUSED),
+        ORDER | ANSWER if !program.rights.takes_orders() => Err(DENIED),
+        ORDER => program.window().map(|window| window.id()).and_then(|window| {
+            let text = orders::take(window).ok_or(NOT_FOUND)?;
+            program.give(text.as_bytes(), a, b)
+        }),
+        ANSWER => program.window().map(|window| window.id()).and_then(|window| {
+            let text = String::from_utf8(program.copy(b, c, MAX_COPY)?).map_err(|_| BAD_ARGUMENT)?;
+            orders::answer(window, if a != 0 { Ok(text) } else { Err(text) });
+            Ok(0)
+        }),
         WINDOW_MENU => window_menu(program, a, b, (c, d)),
         FOLDER => program.path(a, b).and_then(|path| {
             permissions::check(program, Wish::Write(&path))?;
@@ -385,6 +395,7 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
             let size = window.canvas.bounds();
             event(EVENT_RESIZED, size.w, size.h)
         }
+        Some(Event::Order) => event(EVENT_ORDER, 0, 0),
         Some(Event::Close) => event(EVENT_CLOSE, 0, 0),
     };
     Ok(event as i64)

@@ -235,6 +235,7 @@ impl Browser {
             page.sizes.remove(node);
             page.pictures.remove(node);
             page.wanted.remove(node);
+            page.numbers.forget(*node);
         }
         if !page.document.dropped.is_empty() {
             let gone: alloc::collections::BTreeSet<usize> = page.document.dropped.iter().copied().collect();
@@ -321,7 +322,10 @@ impl Browser {
                 self.is_old = true;
             }
             Wish::Travel(steps) => (0..steps.unsigned_abs().min(50)).for_each(|_| self.travel(steps < 0)),
-            Wish::Say(text) => (self.status, self.is_old) = (text, true),
+            Wish::Say(text) => {
+                self.said.clone_from(&text);
+                (self.status, self.is_old) = (text, true);
+            }
             Wish::Picture(node) => {
                 let link = self.page.document.nodes[node].attribute("src").unwrap_or("");
                 if let Some(place) = self.page.place.join(link) {
@@ -397,6 +401,24 @@ impl Browser {
             return 0;
         }
         script.due.map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG))
+    }
+
+    /// Se os programas da página ainda têm que fazer, e quando toca o próximo temporizador.
+    /// Nada, se ela não os tiver.
+    pub fn pace(&self) -> Option<(bool, Option<u64>)> {
+        let script = self.page.script.as_ref()?;
+        Some((!script.tasks.is_empty() || !script.asks.is_empty(), script.due))
+    }
+
+    /// Destes nós, os que fazem alguma coisa quando se carrega neles.
+    pub fn clickable(&mut self, nodes: Vec<usize>) -> Vec<usize> {
+        self.script(|machine, bridge| {
+            let list = dom::list_of(machine, nodes);
+            let found = dom::ask(machine, bridge, "clickable", &[list])?;
+            let found = machine.items(&found)?;
+            Ok(found.iter().filter_map(|node| dom::node_of(machine, node)).collect())
+        })
+        .unwrap_or_default()
     }
 
     /// Faz um bocadinho do que há para fazer. Falso se não havia nada.

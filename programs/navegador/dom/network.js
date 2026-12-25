@@ -65,6 +65,8 @@
       this.pathname = path;
       this.search = query;
       this.hash = hash;
+      // Um `#` sozinho não é nada, mas continua a querer dizer "nesta página".
+      if (hash === "#") this.#hash = hash;
       return true;
     }
     get href() { return (this.#protocol in USUAL ? this.#place() : this.#protocol) + this.#path + this.#query + this.#hash; }
@@ -117,7 +119,7 @@
       this.#query = value && "?" + value.replace(QUERY, encode);
       if (this.#params) this.#params.refill(this.#query);
     }
-    get hash() { return this.#hash; }
+    get hash() { return this.#hash === "#" ? "" : this.#hash; }
     set hash(value) {
       value = String(value).replace(/^#/, "");
       this.#hash = value && "#" + value.replace(HASH, encode);
@@ -206,6 +208,15 @@
     toString() { return d.address(); }
   }
   hide(Location.prototype, parts);
+  defineProperty(Location.prototype, "hash", {
+    get() { return URL.parse(d.address())?.hash ?? ""; },
+    set(value) {
+      const [here, now = ""] = d.address().split("#");
+      value = String(value).replace(/^#/, "");
+      if (value !== now) go(`${here}#${value}`, true);
+    },
+    configurable: true,
+  });
   const location = create(Location.prototype);
   const go = (link, isNew) => {
     const to = absolute(link);
