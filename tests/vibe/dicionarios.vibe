@@ -1,0 +1,80 @@
+let idades = ["ana": 30, "rui": 25]
+print(idades, len(idades), idades["ana"]) #= ["ana": 30, "rui": 25] 2 30
+idades["eva"] = 41
+idades["ana"] += 1
+idades["ana"] *= 2
+print(idades) #= ["ana": 62, "rui": 25, "eva": 41]
+print(idades.contains("rui"), contains(idades, "zé"), idades.get("zé", -1), idades.get("rui", -1)) #= true false -1 25
+print(idades.remove("rui"), idades) #= 25 ["ana": 62, "eva": 41]
+print(idades.keys(), idades.values(), sum(idades.values())) #= ["ana", "eva"] [62, 41] 103
+for nome in idades { print(nome) }
+#= ana
+#= eva
+for nome, idade in idades { print("{nome} tem {idade}") }
+#= ana tem 62
+#= eva tem 41
+for lugar, letra in "olá" { write(lugar, letra, "") }
+print() #= 0 o 1 l 2 á 
+for i, cor in ["azul", "verde"] { print(i, cor) }
+#= 0 azul
+#= 1 verde
+for i, cor in ["azul", "verde"] { if i == 0 { continue }; print(cor) } #= verde
+
+# Vazios, dentro de funções e com outros tipos.
+fn conta(frase: text) -> [text: int] {
+    let vezes: [text: int] = [:]
+    for palavra in frase.split(" ") { vezes[palavra] = vezes.get(palavra, 0) + 1 }
+    return vezes
+}
+print(conta("o rato roeu o rei e o rato"), conta("") == ["": 1]) #= ["o": 3, "rato": 2, "roeu": 1, "rei": 1, "e": 1] true
+let pesos = [1: 2.5, -7: 3]
+pesos[4] = 1
+pesos[4] += 0.5
+print(pesos, pesos[-7], pesos.get(9, 0)) #= [1: 2.5, -7: 3.0, 4: 1.5] 3.0 0.0
+let vazio: [int: text] = [:]
+print(vazio, len(vazio), vazio == [:], pesos != [1: 2.5]) #= [:] 0 true true
+print(["a": 1, "b": 2] == ["b": 2, "a": 1], ["a": 1] == ["a": 2], ["a": 1] == ["b": 1]) #= true false false
+
+# Dicionários com listas, estruturas e outros dicionários.
+struct Gato { nome: text, brinquedos: [text: int] }
+let gatos = ["preto": Gato { nome: "Tareco", brinquedos: ["bola": 1] }]
+gatos["preto"].brinquedos["rato"] = 2
+gatos["branco"] = Gato { nome: "Neve", brinquedos: [:] }
+print(gatos["preto"], len(gatos["branco"].brinquedos)) #= Gato { nome: "Tareco", brinquedos: ["bola": 1, "rato": 2] } 0
+let amigos: [text: [text]] = ["ana": []]
+amigos["ana"].push("rui")
+amigos["rui"] = ["ana", "eva"]
+print(amigos, amigos["rui"][1]) #= ["ana": ["rui"], "rui": ["ana", "eva"]] eva
+let mapa = [1: [2: "dois"]]
+mapa[1][3] = "três"
+print(mapa[1][3], mapa) #= três [1: [2: "dois", 3: "três"]]
+let outro = copy(idades)
+outro["ana"] = 0
+let mesmo = idades
+mesmo["eva"] = 1
+print(idades, outro) #= ["ana": 62, "eva": 1] ["ana": 0, "eva": 41]
+let tres = fill(2, ["x": [1]])
+tres[0]["x"].push(2)
+print(tres) #= [["x": [1, 2]], ["x": [1]]]
+clear(outro)
+outro["z"] = 1
+print(outro) #= ["z": 1]
+
+# Mexer no dicionário por que se anda não troca as voltas ao ciclo.
+for nome, idade in idades { if idade > 10 { remove(idades, nome) } else { idades["novo"] = 0 } }
+print(idades) #= ["eva": 1, "novo": 0]
+
+# Muitas chaves, com limpezas de memória pelo meio.
+let grande: [text: int] = [:]
+for i in 0..5000 { grande["chave {i}"] = i * i }
+let certo = len(grande) == 5000
+for i in 0..5000 { if grande["chave {i}"] != i * i { certo = false } }
+for i in 0..200 { remove(grande, "chave {i * 7}") }
+for i in 0..5000 { if grande.contains("chave {i}") == (i % 7 == 0 and i < 1400) { certo = false } }
+let numeros: [int: int] = [:]
+for i in 0..20000 { numeros[i * 4096] = i }
+for i in 0..20000 { if numeros[i * 4096] != i { certo = false } }
+print(certo, len(grande), grande.keys()[0], len(numeros)) #= true 4800 chave 1 20000
+
+print(max([3, 9, 2]), min([2.5, 1.5]), max(["b", "a"]), sum([0.5, 1.5]), sum([1, 2, 3])) #= 9 1.5 b 2.0 6
+print([10, 20].get(1, 0), [10, 20].get(5, 0), [1.5].get(-1, 2)) #= 20 0 2.0

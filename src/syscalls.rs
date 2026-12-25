@@ -158,6 +158,10 @@ pub fn answer(frame: &mut Frame) -> i64 {
             sound::silence(scheduler::current_id());
             Ok(0)
         }
+        REPORT => program.text(a, b).map(|text| {
+            program.report(text);
+            0
+        }),
         DATE => Ok(clock::date() as i64),
         WINDOW_TITLE => program.text(a, b).and_then(|title| {
             program.window()?.set_title(&clean_title(&title));

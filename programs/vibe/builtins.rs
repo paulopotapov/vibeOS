@@ -15,6 +15,12 @@ pub enum Kind {
     /// Uma lista de T e um T, em que T é o mesmo em toda a função.
     List,
     Item,
+    /// Um dicionário de K para V, uma K, um V, e listas de todas ou de todos.
+    Map,
+    Key,
+    Value,
+    Keys,
+    Values,
 }
 
 pub struct Builtin {
@@ -24,6 +30,7 @@ pub struct Builtin {
 }
 
 /// `nome na linguagem = função em runtime.rs(recebe) -> devolve`. As que falam de T
+/// ou de um dicionário
 /// recebem ainda, no fim, o número do tipo dele. As que começam por @ são só para o
 /// compilador.
 macro_rules! all_builtins {
@@ -38,6 +45,9 @@ macro_rules! all_builtins {
             "@equal" = equal() -> Bool;
             "@list" = make_list() -> Nothing;
             "@append" = append() -> Nothing;
+            "@map" = make_map() -> Nothing;
+            "@put" = put() -> Nothing;
+            "@look" = look() -> Nothing;
             "@record" = make_record() -> Nothing;
             "@letter" = letter() -> Text;
             "@letters" = letters() -> Texts;
@@ -97,6 +107,7 @@ macro_rules! all_builtins {
 
             "len" = len_text(Text) -> Int;
             "len" = len_list(List) -> Int;
+            "len" = len_map(Map) -> Int;
             "upper" = upper(Text) -> Text;
             "lower" = lower(Text) -> Text;
             "trim" = trim(Text) -> Text;
@@ -108,6 +119,7 @@ macro_rules! all_builtins {
             "repeat" = repeat(Text, Int) -> Text;
             "contains" = contains_text(Text, Text) -> Bool;
             "contains" = contains_item(List, Item) -> Bool;
+            "contains" = contains_key(Map, Key) -> Bool;
             "find" = find_text(Text, Text) -> Int;
             "find" = find_item(List, Item) -> Int;
             "slice" = slice_text(Text, Int, Int) -> Text;
@@ -117,10 +129,20 @@ macro_rules! all_builtins {
             "pop" = pop(List) -> Item;
             "insert" = insert(List, Int, Item) -> Nothing;
             "remove" = remove(List, Int) -> Item;
+            "remove" = remove_key(Map, Key) -> Value;
             "clear" = clear_list(List) -> Nothing;
+            "clear" = clear_map(Map) -> Nothing;
             "reverse" = reverse(List) -> Nothing;
             "sort" = sort(List) -> Nothing;
             "copy" = copy(List) -> List;
+            "copy" = copy_map(Map) -> Map;
+            "keys" = keys(Map) -> Keys;
+            "values" = values(Map) -> Values;
+            "get" = get_key(Map, Key, Value) -> Value;
+            "get" = get_item(List, Int, Item) -> Item;
+            "sum" = sum(List) -> Item;
+            "min" = min_item(List) -> Item;
+            "max" = max_item(List) -> Item;
             "fill" = fill(Int, Item) -> List;
 
             "window" = window(Text, Int, Int) -> Nothing;

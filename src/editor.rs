@@ -39,6 +39,8 @@ pub struct Editor {
     typing: bool,
     /// Quantas trocas havia quando se guardou; `None` se já não dá para lá voltar.
     saved: Option<usize>,
+    /// Muda sempre que o texto muda.
+    revision: u64,
     /// A primeira linha e a primeira coluna que se veem.
     pub top: usize,
     pub left: usize,
@@ -70,6 +72,7 @@ impl Editor {
             redo: Vec::new(),
             typing: false,
             saved: Some(0),
+            revision: 0,
             top: 0,
             left: 0,
         }
@@ -89,6 +92,10 @@ impl Editor {
 
     pub fn is_changed(&self) -> bool {
         self.saved != Some(self.undo.len())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn mark_saved(&mut self) {
@@ -145,6 +152,7 @@ impl Editor {
 
     /// Troca o que está entre os dois sítios por `text`. Não fica no desfazer.
     fn swap(&mut self, from: Place, to: Place, text: &str) {
+        self.revision += 1;
         let tail_line = &self.lines[to.line];
         let tail = tail_line[byte(tail_line, to.column)..].to_string();
         let start = byte(&self.lines[from.line], from.column);

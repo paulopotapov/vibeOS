@@ -10,7 +10,7 @@ use core::ptr::null_mut;
 use super::builtins::{self, all_builtins};
 use super::compiler::{Compiled, Structure, Type};
 use super::http::{self, Url};
-use super::{maths, music};
+use super::{maths, music, sources};
 use super::system::{self, abi, Connection, Window};
 
 /// Um texto, uma lista ou uma estrutura. O código compilado conta com os dois
@@ -51,7 +51,8 @@ struct Mouse {
 }
 
 struct Runtime {
-    name: String,
+    /// Os ficheiros do programa, para dizer onde estão os erros.
+    names: Vec<String>,
     types: Vec<Type>,
     structures: Vec<Structure>,
     table: Vec<u64>,
@@ -81,8 +82,8 @@ fn runtime() -> &'static mut Runtime {
     unsafe { RUNTIME.as_mut() }.expect("o programa ainda não começou")
 }
 
-/// Põe o programa a correr. `name` é para dizer onde estão os erros.
-pub fn run(name: &str, program: Compiled, arguments: Vec<String>) {
+/// Põe o programa a correr. `names` são os ficheiros de que é feito.
+pub fn run(names: Vec<String>, program: Compiled, arguments: Vec<String>) {
     let bytes: Vec<u8> = program.code.iter().flat_map(|code| code.to_le_bytes()).collect();
     let code = system::call(abi::CODE, [bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0, 0]);
     if code < 0 {
@@ -97,7 +98,7 @@ pub fn run(name: &str, program: Compiled, arguments: Vec<String>) {
         table[builtins::FUNCTIONS + index] = function.0 as u64;
     }
     let state = Runtime {
-        name: name.to_string(),
+        names,
         types: program.types,
         structures: program.structures,
         table,
@@ -138,7 +139,8 @@ fn fail(reason: &str) -> ! {
 }
 
 fn fail_line(line: u64, reason: &str) -> ! {
-    println!("{}, linha {line}: {reason}", runtime().name);
+    let (name, line) = sources::place(&runtime().names, line as u32);
+    println!("{name}, linha {line}: {reason}");
     system::exit(1)
 }
 
@@ -357,6 +359,16 @@ fn describe(out: &mut String, value: i64, kind: &Type, depth: usize) {
             }
             out.write_str("]")
         }
+        Type::Map(key, inside) => {
+            let map = Map::of(value);
+            for (index, (name, item)) in map.keys.values().iter().zip(map.values.values()).enumerate() {
+                out.push_str(if index > 0 { ", " } else { "[" });
+                describe(out, *name, key, depth + 1);
+                out.push_str(": ");
+                describe(out, *item, inside, depth + 1);
+            }
+            out.write_str(if map.keys.len == 0 { "[:]" } else { "]" })
+        }
         Type::Structure(number) => {
             let Structure { name, fields } = &state.structures[*number];
             let _ = write!(out, "{name} {{");
@@ -389,6 +401,12 @@ fn same(left: i64, right: i64, kind: &Type, depth: usize) -> bool {
         Type::List(inside) => {
             let (a, b) = unsafe { ((*a).values(), (*b).values()) };
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(*a, *b, inside, depth + 1))
+        }
+        // A ordem por que as chaves entraram não conta.
+        Type::Map(key, inside) => {
+            let (a, b) = (Map::of(left), Map::of(right));
+            let equal = |(name, item): (&i64, &i64)| b.find(*name, key).is_some_and(|at| same(*item, b.values.values()[at], inside, depth + 1));
+            a.keys.len == b.keys.len && a.keys.values().iter().zip(a.values.values()).all(equal)
         }
         Type::Structure(number) => {
             let fields = &runtime().structures[*number].fields;
@@ -726,6 +744,12 @@ fn duplicate(value: i64, kind: &Type, depth: usize) -> i64 {
     let object = value as *const Object;
     let copied: Vec<i64> = match kind {
         Type::List(inside) => unsafe { (*object).values() }.iter().map(|item| duplicate(*item, inside, depth + 1)).collect(),
+        Type::Map(key, inside) => {
+            let Map { keys, values, index } = Map::of(value);
+            let keys = duplicate(&raw const *keys as i64, &Type::List(key.clone()), depth + 1);
+            let values = duplicate(&raw const *values as i64, &Type::List(inside.clone()), depth + 1);
+            Vec::from([keys, values, copy(index) as i64])
+        }
         Type::Structure(number) => {
             let fields = &runtime().structures[*number].fields;
             fields.iter().zip(unsafe { (*object).values() }).map(|((_, kind), item)| duplicate(*item, kind, depth + 1)).collect()
@@ -740,12 +764,193 @@ extern "C" fn fill(count: i64, item: i64, kind: usize) -> *mut Object {
     let mut values = Vec::new();
     room(&mut values, count);
     let kind = &runtime().types[kind];
-    if matches!(kind, Type::List(_) | Type::Structure(_)) {
+    if kind.is_object() && *kind != Type::Text {
         values.extend((0..count).map(|_| duplicate(item, kind, 0)));
     } else {
         values.resize(count, item);
     }
     new_values(values, kind.is_object())
+}
+
+extern "C" fn get_item(list: &Object, index: i64, otherwise: i64) -> i64 {
+    usize::try_from(index).ok().and_then(|index| list.values().get(index).copied()).unwrap_or(otherwise)
+}
+
+extern "C" fn sum(list: &Object, kind: usize) -> i64 {
+    match runtime().types[kind] {
+        Type::Int => list.values().iter().fold(0, |sum, value| sum.wrapping_add(*value)),
+        Type::Float => list.values().iter().map(|value| f64::from_bits(*value as u64)).sum::<f64>().to_bits() as i64,
+        _ => fail("só se somam listas de números"),
+    }
+}
+
+/// O primeiro ou o último da lista, se ela estivesse por ordem.
+fn extreme(list: &Object, kind: usize, last: bool) -> i64 {
+    if list.len == 0 {
+        fail("a lista está vazia");
+    }
+    let sorted = unsafe { &mut *copy(list) };
+    sort(sorted, kind);
+    sorted.values()[if last { list.len - 1 } else { 0 }]
+}
+
+extern "C" fn min_item(list: &Object, kind: usize) -> i64 {
+    extreme(list, kind, false)
+}
+
+extern "C" fn max_item(list: &Object, kind: usize) -> i64 {
+    extreme(list, kind, true)
+}
+
+// ---- Dicionários ----
+
+/// Um dicionário é um objeto com três listas: as chaves e os valores, pela ordem em
+/// que entraram, e um índice. O índice diz em que lugar está cada chave, mais um; o
+/// sítio onde se começa a procurar sai de uma conta feita com a chave.
+struct Map {
+    keys: &'static mut Object,
+    values: &'static mut Object,
+    index: &'static mut Object,
+}
+
+/// Até aqui, procurar uma a uma é mais rápido do que fazer contas.
+const FEW_KEYS: usize = 8;
+
+fn hash(key: i64, kind: &Type) -> usize {
+    let mix = |hash: u64, part: u64| (hash ^ part).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23);
+    let hash = match kind {
+        Type::Text => unsafe { (*(key as *const Object)).text() }.bytes().fold(7, |hash, byte| mix(hash, byte.into())),
+        _ => mix(7, key as u64),
+    };
+    (hash ^ hash >> 32) as usize
+}
+
+impl Map {
+    fn of(value: i64) -> Self {
+        let parts = unsafe { (*(value as *const Object)).values() };
+        let part = |index: usize| unsafe { &mut *(parts[index] as *mut Object) };
+        Self { keys: part(0), values: part(1), index: part(2) }
+    }
+
+    /// Os sítios do índice onde esta chave pode estar, por ordem.
+    fn trail(&self, key: i64, kind: &Type) -> impl Iterator<Item = usize> {
+        let (start, len) = (hash(key, kind), self.index.len);
+        // O tamanho é uma potência de dois, e há sempre lugares vazios.
+        (0..len).map(move |step| start.wrapping_add(step) & (len - 1))
+    }
+
+    fn find(&self, key: i64, kind: &Type) -> Option<usize> {
+        let is_it = |at: &usize| same(self.keys.values()[*at], key, kind, 0);
+        if self.index.len == 0 {
+            return (0..self.keys.len).find(is_it);
+        }
+        let places = self.trail(key, kind).map(|slot| self.index.values()[slot] as usize);
+        places.take_while(|place| *place != 0).map(|place| place - 1).find(is_it)
+    }
+
+    /// Toma nota no índice da chave que está neste lugar.
+    fn note(&mut self, at: usize, kind: &Type) {
+        let slot = self.trail(self.keys.values()[at], kind).find(|slot| self.index.values()[*slot] == 0);
+        if let Some(slot) = slot {
+            self.index.change(|index| index[slot] = at as i64 + 1);
+        }
+    }
+
+    fn build_index(&mut self, kind: &Type) {
+        let count = self.keys.len;
+        let size = if count > FEW_KEYS { (count * 4).next_power_of_two() } else { 0 };
+        self.index.change(|index| {
+            index.clear();
+            room(index, size);
+            index.resize(size, 0);
+        });
+        (0..if size > 0 { count } else { 0 }).for_each(|at| self.note(at, kind));
+    }
+}
+
+/// De que são as chaves do dicionário com este tipo.
+fn key_kind(kind: usize) -> &'static Type {
+    match &runtime().types[kind] {
+        Type::Map(key, _) => key,
+        _ => &Type::Nothing,
+    }
+}
+
+extern "C" fn make_map(key_links: bool, value_links: bool) -> *mut Object {
+    let parts = [key_links, value_links, false].map(|links| make_list(links) as i64);
+    new_values(Vec::from(parts), true)
+}
+
+extern "C" fn put(map: i64, key: i64, value: i64, kind: usize) {
+    let (mut map, kind) = (Map::of(map), key_kind(kind));
+    if let Some(at) = map.find(key, kind) {
+        return map.values.change(|values| values[at] = value);
+    }
+    push(map.keys, key);
+    push(map.values, value);
+    let count = map.keys.len;
+    if count > FEW_KEYS && count * 2 > map.index.len {
+        map.build_index(kind);
+    } else if map.index.len > 0 {
+        map.note(count - 1, kind);
+    }
+}
+
+fn missing(key: i64, kind: &Type) -> ! {
+    let mut name = String::new();
+    describe(&mut name, key, kind, 1);
+    fail(&alloc::format!("não há {name} neste dicionário; get(dicionário, chave, valor) dá outro valor quando falta"))
+}
+
+extern "C" fn look(map: i64, key: i64, kind: usize) -> i64 {
+    let (map, kind) = (Map::of(map), key_kind(kind));
+    match map.find(key, kind) {
+        Some(at) => map.values.values()[at],
+        None => missing(key, kind),
+    }
+}
+
+extern "C" fn get_key(map: i64, key: i64, otherwise: i64, kind: usize) -> i64 {
+    let map = Map::of(map);
+    map.find(key, key_kind(kind)).map_or(otherwise, |at| map.values.values()[at])
+}
+
+extern "C" fn contains_key(map: i64, key: i64, kind: usize) -> bool {
+    Map::of(map).find(key, key_kind(kind)).is_some()
+}
+
+extern "C" fn remove_key(map: i64, key: i64, kind: usize) -> i64 {
+    let (mut map, kind) = (Map::of(map), key_kind(kind));
+    let Some(at) = map.find(key, kind) else { missing(key, kind) };
+    map.keys.change(|keys| keys.remove(at));
+    let value = map.values.change(|values| values.remove(at));
+    // Os lugares das chaves seguintes mudaram todos.
+    if map.index.len > 0 {
+        map.build_index(kind);
+    }
+    value
+}
+
+extern "C" fn len_map(map: i64) -> i64 {
+    Map::of(map).keys.len as i64
+}
+
+extern "C" fn clear_map(map: i64) {
+    let map = Map::of(map);
+    [map.keys, map.values, map.index].into_iter().for_each(|part| clear_list(part));
+}
+
+extern "C" fn copy_map(map: i64) -> *mut Object {
+    let map = Map::of(map);
+    new_values(Vec::from([copy(map.keys) as i64, copy(map.values) as i64, copy(map.index) as i64]), true)
+}
+
+extern "C" fn keys(map: i64) -> *mut Object {
+    copy(Map::of(map).keys)
+}
+
+extern "C" fn values(map: i64) -> *mut Object {
+    copy(Map::of(map).values)
 }
 
 // ---- O resto do mundo ----

@@ -39,6 +39,8 @@ pub enum ExprKind {
     Join(Vec<Expr>),
     Name(String),
     List(Vec<Expr>),
+    /// Um dicionário: chaves e valores.
+    Map(Vec<(Expr, Expr)>),
     /// Uma estrutura nova, com os seus campos.
     Make(String, Vec<(String, Expr)>),
     Negate(Box<Expr>),
@@ -54,6 +56,7 @@ pub enum ExprKind {
 pub enum TypeName {
     Name(String),
     List(Box<TypeName>),
+    Map(Box<TypeName>, Box<TypeName>),
 }
 
 pub type Block = Vec<Statement>;
@@ -74,7 +77,10 @@ pub enum StatementKind {
     Loop(Block),
     /// De um número a outro; o último pode contar ou não.
     Count(String, Expr, Expr, bool, Block),
-    Each(String, Expr, Block),
+    /// Com dois nomes, o primeiro fica com o lugar ou a chave.
+    Each(String, Option<String>, Expr, Block),
+    /// O que está noutro ficheiro. `sources.rs` troca isto pelo que lá está.
+    Use(String),
     Break,
     Continue,
     Return(Option<Expr>),
@@ -105,8 +111,8 @@ pub struct Program {
     pub main: Block,
 }
 
-const KEYWORDS: [&str; 17] = [
-    "let", "fn", "struct", "if", "else", "while", "loop", "for", "in", "break", "continue", "return", "true", "false", "and", "or", "not",
+const KEYWORDS: [&str; 18] = [
+    "let", "fn", "struct", "if", "else", "while", "loop", "for", "in", "break", "continue", "return", "true", "false", "and", "or", "not", "use",
 ];
 
 /// Até onde podem ir coisas dentro de coisas, para não encher a pilha.
@@ -120,6 +126,7 @@ pub fn parse(tokens: &[Placed]) -> Result<Program> {
         match parser.token() {
             Token::End => return Ok(program),
             Token::Name(name) if name == "fn" => program.functions.push(parser.function()?),
+            Token::Name(name) if name == "use" => program.main.push(parser.other_file()?),
             Token::Name(name) if name == "struct" => program.structures.push(parser.structure()?),
             _ => program.main.push(parser.statement()?),
         }
@@ -202,8 +209,12 @@ impl Parser<'_> {
         self.deeper(|parser| {
             if parser.accept("[") {
                 let inside = parser.type_name()?;
+                let value = if parser.accept(":") { Some(parser.type_name()?) } else { None };
                 parser.expect("]")?;
-                return Ok(TypeName::List(Box::new(inside)));
+                return Ok(match value {
+                    Some(value) => TypeName::Map(Box::new(inside), Box::new(value)),
+                    None => TypeName::List(Box::new(inside)),
+                });
             }
             parser.name("um tipo").map(TypeName::Name)
         })
@@ -225,6 +236,16 @@ impl Parser<'_> {
                 return Ok(names);
             }
         }
+    }
+
+    fn other_file(&mut self) -> Result<Statement> {
+        let line = self.line();
+        self.at += 1;
+        let Token::Text(pieces) = self.token() else { return self.unexpected("o nome de um ficheiro entre aspas") };
+        let [Piece::Plain(name)] = &pieces[..] else { return self.unexpected("só o nome de um ficheiro") };
+        let kind = StatementKind::Use(name.clone());
+        self.at += 1;
+        Ok(Statement { line, kind })
     }
 
     fn function(&mut self) -> Result<Function> {
@@ -283,7 +304,7 @@ impl Parser<'_> {
             Token::Name(name) => name.clone(),
             _ => String::new(),
         };
-        let known = ["let", "if", "while", "loop", "for", "break", "continue", "return", "fn", "struct"].contains(&word.as_str());
+        let known = ["let", "if", "while", "loop", "for", "break", "continue", "return", "fn", "struct", "use"].contains(&word.as_str());
         self.at += usize::from(known);
         let kind = match word.as_str() {
             "let" => {
@@ -314,6 +335,7 @@ impl Parser<'_> {
             "loop" => return Ok(Statement { line, kind: StatementKind::Loop(self.block()?) }),
             "for" => {
                 let name = self.name("um nome")?;
+                let second = if self.accept(",") { Some(self.name("um nome")?) } else { None };
                 if !self.accept_word("in") {
                     return self.unexpected("in");
                 }
@@ -321,9 +343,12 @@ impl Parser<'_> {
                 let inclusive = self.accept("..=");
                 let kind = if inclusive || self.accept("..") {
                     let last = self.condition()?;
+                    if second.is_some() {
+                        return mistake(line, "ao contar só há um nome, como em for i in 0..10");
+                    }
                     StatementKind::Count(name, first, last, inclusive, self.block()?)
                 } else {
-                    StatementKind::Each(name, first, self.block()?)
+                    StatementKind::Each(name, second, first, self.block()?)
                 };
                 return Ok(Statement { line, kind });
             }
@@ -334,6 +359,7 @@ impl Parser<'_> {
                 StatementKind::Return(if empty { None } else { Some(self.expression()?) })
             }
             "fn" => return mistake(line, "uma função não pode estar dentro de outra coisa"),
+            "use" => return mistake(line, "use não pode estar dentro de outra coisa"),
             "struct" => return mistake(line, "uma estrutura não pode estar dentro de outra coisa"),
             _ => {
                 let target = self.expression()?;
@@ -444,6 +470,35 @@ impl Parser<'_> {
         Ok(values)
     }
 
+    /// Depois de um parêntese reto. O que distingue um dicionário são os dois pontos.
+    fn list_or_map(&mut self) -> Result<ExprKind> {
+        if self.accept(":") {
+            self.expect("]")?;
+            return Ok(ExprKind::Map(Vec::new()));
+        }
+        let outside = core::mem::replace(&mut self.no_structures, false);
+        let (mut items, mut pairs, mut is_map) = (Vec::new(), Vec::new(), false);
+        while !self.accept("]") {
+            let first = self.expression()?;
+            if items.is_empty() && pairs.is_empty() {
+                is_map = self.accept(":");
+            } else if is_map {
+                self.expect(":")?;
+            }
+            if is_map {
+                pairs.push((first, self.expression()?));
+            } else {
+                items.push(first);
+            }
+            if !self.accept(",") {
+                self.expect("]")?;
+                break;
+            }
+        }
+        self.no_structures = outside;
+        Ok(if is_map { ExprKind::Map(pairs) } else { ExprKind::List(items) })
+    }
+
     fn postfix(&mut self) -> Result<Expr> {
         let mut value = self.primary()?;
         let mut length = 0;
@@ -491,7 +546,7 @@ impl Parser<'_> {
                 self.expect(")")?;
                 return Ok(inside);
             }
-            Token::Symbol("[") => ExprKind::List(self.values("]")?),
+            Token::Symbol("[") => self.list_or_map()?,
             Token::Name(name) => match name.as_str() {
                 "true" => ExprKind::Bool(true),
                 "false" => ExprKind::Bool(false),

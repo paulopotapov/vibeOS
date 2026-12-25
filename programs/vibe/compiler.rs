@@ -23,6 +23,8 @@ pub enum Type {
     Bool,
     Text,
     List(Box<Type>),
+    /// Um dicionário: de que são as chaves e os valores.
+    Map(Box<Type>, Box<Type>),
     /// O número da estrutura.
     Structure(usize),
 }
@@ -30,7 +32,7 @@ pub enum Type {
 impl Type {
     /// O valor é o endereço de um objeto?
     pub fn is_object(&self) -> bool {
-        matches!(self, Type::Text | Type::List(_) | Type::Structure(_))
+        matches!(self, Type::Text | Type::List(_) | Type::Map(..) | Type::Structure(_))
     }
 }
 
@@ -122,6 +124,7 @@ impl fmt::Display for Names<'_> {
             Type::Bool => out.write_str("bool"),
             Type::Text => out.write_str("text"),
             Type::List(inside) => write!(out, "[{}]", Names(inside, self.1)),
+            Type::Map(key, value) => write!(out, "[{}: {}]", Names(key, self.1), Names(value, self.1)),
             Type::Structure(number) => out.write_str(&self.1[*number].name),
         }
     }
@@ -230,6 +233,11 @@ impl Compiler {
     fn resolve(&self, name: &TypeName, line: u32) -> Result<Type> {
         Ok(match name {
             TypeName::List(inside) => Type::List(Box::new(self.resolve(inside, line)?)),
+            TypeName::Map(key, value) => {
+                let key = self.resolve(key, line)?;
+                self.check_key(&key, line)?;
+                Type::Map(Box::new(key), Box::new(self.resolve(value, line)?))
+            }
             TypeName::Name(name) => match name.as_str() {
                 "int" => Type::Int,
                 "float" => Type::Float,
@@ -237,10 +245,17 @@ impl Compiler {
                 "text" => Type::Text,
                 _ => match self.structures.iter().position(|structure| structure.name == *name) {
                     Some(number) => Type::Structure(number),
-                    None => return mistake(line, alloc::format!("não conheço o tipo {name}; há int, float, bool, text, listas como [int] e as tuas estruturas")),
+                    None => return mistake(line, alloc::format!("não conheço o tipo {name}; há int, float, bool, text, listas como [int], dicionários como [text: int] e as tuas estruturas")),
                 },
             },
         })
+    }
+
+    fn check_key(&self, kind: &Type, line: u32) -> Result<()> {
+        if !matches!(kind, Type::Int | Type::Text) {
+            return mistake(line, alloc::format!("a chave de um dicionário é um text ou um int, não {}", self.show(kind)));
+        }
+        Ok(())
     }
 
     fn show(&self, kind: &Type) -> String {
@@ -533,37 +548,66 @@ impl Compiler {
                     }
                     self.store(0, place);
                 }
-                self.count(name, Type::Int, counter, block, line, |compiler| {
+                let next = |compiler: &mut Self| {
                     compiler.load(0, counter);
                     compiler.load(1, limit);
                     compiler.emit(cmp(0, 1));
                     compiler.hole(b_if(if *inclusive { GT } else { GE }, 0))
-                })?;
+                };
+                self.count(&[(name, Type::Int)], counter, block, line, next, |_, _| {})?;
                 self.locals = locals;
             }
-            StatementKind::Each(name, list, block) => {
+            StatementKind::Each(name, second, list, block) => {
                 let locals = self.locals;
-                let (items, counter) = (self.new_local(line)?, self.new_local(line)?);
-                let kind = match self.expression(list, None)? {
-                    Type::List(inside) => *inside,
+                let (items, counter, others) = (self.new_local(line)?, self.new_local(line)?, self.new_local(line)?);
+                let mut names = Vec::from([(name.as_str(), Type::Int)]);
+                let mut is_map = false;
+                match self.expression(list, None)? {
+                    Type::List(inside) => names.push(("", *inside)),
                     Type::Text => {
                         self.call("@letters", line);
-                        Type::Text
+                        names.push(("", Type::Text));
+                    }
+                    Type::Map(key, value) => {
+                        // Anda-se por uma cópia: o ciclo pode mexer no dicionário.
+                        is_map = true;
+                        if second.is_some() {
+                            self.emit(push(0));
+                            self.call("values", line);
+                            self.store(0, others);
+                            self.emit(pop(0));
+                        }
+                        self.call("keys", line);
+                        names = Vec::from([(name.as_str(), *key), ("", *value)]);
                     }
                     Type::Int => return mistake(line, "para contar escreve o princípio e o fim, como 0..10"),
                     other => return mistake(line, alloc::format!("for anda por listas e textos e isto é {}", self.show(&other))),
-                };
+                }
+                match second {
+                    Some(second) => names[1].0 = second,
+                    None if is_map => drop(names.pop()),
+                    // Com um nome só, é o que está na lista e não o lugar.
+                    None => names = Vec::from([(name.as_str(), names.remove(1).1)]),
+                }
                 self.store(0, items);
                 self.store(ZERO, counter);
-                self.count(name, kind, counter, block, line, |compiler| {
+                let next = |compiler: &mut Self| {
                     compiler.load(1, items);
                     compiler.load(2, counter);
                     compiler.emit(ldr(3, 1, 1));
                     compiler.emit(cmp(2, 3));
                     let end = compiler.hole(b_if(HS, 0));
+                    end
+                };
+                let single = second.is_none();
+                self.count(&names, counter, block, line, next, |compiler, index| {
+                    compiler.load(2, counter);
+                    if !is_map && !single && index == 0 {
+                        return compiler.emit(mov(0, 2));
+                    }
+                    compiler.load(1, if is_map && index == 1 { others } else { items });
                     compiler.emit(ldr(1, 1, 0));
                     compiler.emit(ldr_at(0, 1, 2));
-                    end
                 })?;
                 self.locals = locals;
             }
@@ -586,6 +630,8 @@ impl Compiler {
                 LEAVE.into_iter().for_each(|instruction| self.emit(instruction));
                 return Ok(true);
             }
+            // `sources.rs` já os trocou pelo que estava nos ficheiros.
+            StatementKind::Use(name) => return mistake(line, alloc::format!("não sei ir buscar {name}")),
             StatementKind::Do(value) => {
                 match &value.kind {
                     ExprKind::Call(name, _) => {
@@ -607,14 +653,21 @@ impl Compiler {
         Ok(self.loops.pop().unwrap_or_default())
     }
 
-    /// Um ciclo com contador. `next` põe em x0 o valor desta volta ou salta para o fim.
-    fn count(&mut self, name: &str, kind: Type, counter: Place, block: &Block, line: u32, next: impl FnOnce(&mut Self) -> usize) -> Result<()> {
+    /// Um ciclo com contador. `next` salta para o fim quando não há mais, e `value` põe
+    /// em x0 o que fica nesta volta em cada um dos nomes.
+    fn count(
+        &mut self, names: &[(&str, Type)], counter: Place, block: &Block, line: u32,
+        next: impl FnOnce(&mut Self) -> usize, value: impl Fn(&mut Self, usize),
+    ) -> Result<()> {
         let start = self.code.len();
         self.maybe_collect(line)?;
         let end = next(self);
         self.scopes.push(Vec::new());
-        let variable = self.declare_variable(name, kind, line)?;
-        self.store(0, variable);
+        for (index, (name, kind)) in names.iter().enumerate() {
+            value(self, index);
+            let variable = self.declare_variable(name, kind.clone(), line)?;
+            self.store(0, variable);
+        }
         let state = self.repeat(block)?;
         self.scopes.pop();
         self.land(&state.continues, line)?;
@@ -642,6 +695,7 @@ impl Compiler {
             ExprKind::Index(list, index) => {
                 let kind = match self.expression(list, None)? {
                     Type::List(kind) => *kind,
+                    map @ Type::Map(..) => return self.assign_key(&map, index, operator, value, line),
                     Type::Text => return mistake(line, "não se muda uma letra de um texto; faz um texto novo"),
                     other => return mistake(line, alloc::format!("isto não é uma lista, é {}", self.show(&other))),
                 };
@@ -670,6 +724,38 @@ impl Compiler {
                 self.emit(str(0, 1, field));
             }
             _ => return mistake(line, "só se muda uma variável, um campo ou um lugar de uma lista"),
+        }
+        Ok(())
+    }
+
+    /// Muda ou acrescenta uma chave do dicionário que está em x0.
+    fn assign_key(&mut self, map: &Type, key: &Expr, operator: Option<Operator>, value: &Expr, line: u32) -> Result<()> {
+        let Type::Map(_, kind) = map else { return Ok(()) };
+        let number = self.type_number(map) as i64;
+        self.emit(push(0));
+        self.key(map, key)?;
+        self.emit(push(0));
+        if operator.is_some() {
+            self.emit(mov(1, 0));
+            self.emit(ldr(0, SP, 2));
+            self.number(2, number);
+            self.call("@look", line);
+        }
+        self.change(operator, kind, value, line)?;
+        self.emit(mov(2, 0));
+        self.emit(pop(1));
+        self.emit(pop(0));
+        self.number(3, number);
+        self.call("@put", line);
+        Ok(())
+    }
+
+    /// Uma chave para este dicionário.
+    fn key(&mut self, map: &Type, value: &Expr) -> Result<()> {
+        let Type::Map(key, _) = map else { return Ok(()) };
+        let found = self.expression(value, None)?;
+        if found != **key {
+            return mistake(value.line, alloc::format!("as chaves deste dicionário são {} e isto é {}", self.show(key), self.show(&found)));
         }
         Ok(())
     }
@@ -823,6 +909,7 @@ impl Compiler {
             },
             ExprKind::Join(parts) => self.join(parts, "", line),
             ExprKind::List(items) => self.list(items, hint, line),
+            ExprKind::Map(pairs) => self.map(pairs, hint, line),
             ExprKind::Make(name, fields) => self.make(name, fields, line),
             ExprKind::Negate(inside) => {
                 let kind = self.expression(inside, hint)?;
@@ -849,6 +936,16 @@ impl Compiler {
             ExprKind::Call(name, arguments) => self.call_named(name, arguments, line),
             ExprKind::Index(list, index) => {
                 let kind = self.expression(list, None)?;
+                if let Type::Map(_, value) = &kind {
+                    self.emit(push(0));
+                    self.key(&kind, index)?;
+                    self.emit(mov(1, 0));
+                    self.emit(pop(0));
+                    let number = self.type_number(&kind);
+                    self.number(2, number as i64);
+                    self.call("@look", line);
+                    return Ok((**value).clone());
+                }
                 if let Some(simple) = self.simple(index) {
                     self.emit(mov(1, 0));
                     let found = self.load_simple(2, simple);
@@ -977,7 +1074,7 @@ impl Compiler {
                 self.emit(cmp(1, 0));
                 self.emit(cset(0, whole));
             }
-            (Type::List(_) | Type::Structure(_), _) if equality && left == right => {
+            (Type::List(_) | Type::Map(..) | Type::Structure(_), _) if equality && left == right => {
                 let number = self.type_number(left);
                 self.number(2, number as i64);
                 self.call("@equal", line);
@@ -1059,6 +1156,45 @@ impl Compiler {
         Ok(Type::List(Box::new(kind)))
     }
 
+    fn map(&mut self, pairs: &[(Expr, Expr)], hint: Option<&Type>, line: u32) -> Result<Type> {
+        let mut kinds = match hint {
+            Some(Type::Map(key, value)) => Some(((**key).clone(), (**value).clone())),
+            _ => None,
+        };
+        let has_float = pairs.iter().any(|(_, value)| matches!(value.kind, ExprKind::Float(_)));
+        let start = self.code.len();
+        self.emit(0);
+        self.emit(0);
+        self.call("@map", line);
+        self.emit(push(0));
+        for (key, value) in pairs {
+            let found_key = self.expression(key, None)?;
+            self.emit(push(0));
+            let hint = kinds.as_ref().map(|(_, value)| value.clone()).or(has_float.then_some(Type::Float));
+            let found = self.expression(value, hint.as_ref())?;
+            if found == Type::Nothing {
+                return mistake(value.line, "isto não dá nenhum valor para guardar");
+            }
+            let (wanted_key, wanted) = kinds.get_or_insert((found_key.clone(), hint.unwrap_or(found.clone()))).clone();
+            self.check_key(&wanted_key, key.line)?;
+            self.convert(&found_key, &wanted_key, key.line)?;
+            self.convert(&found, &wanted, value.line)?;
+            self.emit(mov(2, 0));
+            self.emit(pop(1));
+            self.emit(ldr(0, SP, 0));
+            let number = self.type_number(&Type::Map(Box::new(wanted_key), Box::new(wanted)));
+            self.number(3, number as i64);
+            self.call("@put", key.line);
+        }
+        self.emit(pop(0));
+        let Some((key, value)) = kinds else {
+            return mistake(line, "não sei o que este dicionário vai ter; escreve por exemplo let idades: [text: int] = [:]");
+        };
+        self.code[start] = movz(0, key.is_object().into(), 0);
+        self.code[start + 1] = movz(1, value.is_object().into(), 0);
+        Ok(Type::Map(Box::new(key), Box::new(value)))
+    }
+
     fn make(&mut self, name: &str, values: &[(String, Expr)], line: u32) -> Result<Type> {
         let Some(number) = self.structures.iter().position(|structure| structure.name == name) else {
             return mistake(line, alloc::format!("não conheço a estrutura {name}"));
@@ -1130,6 +1266,7 @@ impl Compiler {
             let parameter = candidates[0].1.parameters[index];
             let hint = match (parameter, kinds.first()) {
                 (Kind::Item, Some(Type::List(inside))) => Some((**inside).clone()),
+                (_, Some(Type::Map(_, value))) if index == 2 => Some((**value).clone()),
                 (Kind::Texts, _) => Some(Type::List(Box::new(Type::Text))),
                 _ => None,
             };
@@ -1155,6 +1292,7 @@ impl Compiler {
             let wants_float = match builtin.parameters[index] {
                 Kind::Float => true,
                 Kind::Item => item == Some(Type::Float),
+                Kind::Value => matches!(&item, Some(Type::Map(_, value)) if **value == Type::Float),
                 _ => false,
             };
             if wants_float && *kind == Type::Int {
@@ -1175,7 +1313,16 @@ impl Compiler {
             Kind::Text | Kind::Any => Type::Text,
             Kind::Texts => Type::List(Box::new(Type::Text)),
             Kind::List => Type::List(Box::new(item)),
-            Kind::Item => item,
+            Kind::Item | Kind::Map => item,
+            Kind::Key | Kind::Keys | Kind::Value | Kind::Values => {
+                let Type::Map(key, value) = item else { return Ok(Type::Nothing) };
+                match builtin.result {
+                    Kind::Key => *key,
+                    Kind::Value => *value,
+                    Kind::Keys => Type::List(key),
+                    _ => Type::List(value),
+                }
+            }
         })
     }
 
@@ -1197,7 +1344,8 @@ impl Compiler {
     }
 }
 
-/// Estes valores servem a esta função? `Some` traz o T dela, se tiver um.
+/// Estes valores servem a esta função? `Some` traz o T dela, se tiver um, ou o tipo do
+/// dicionário.
 fn fits(builtin: &Builtin, kinds: &[Type], convert: bool) -> Option<Option<Type>> {
     let mut item = None;
     for (parameter, kind) in builtin.parameters.iter().zip(kinds) {
@@ -1214,6 +1362,13 @@ fn fits(builtin: &Builtin, kinds: &[Type], convert: bool) -> Option<Option<Type>
                 item = Some((**inside).clone());
                 true
             }
+            Kind::Map => {
+                item = Some(kind.clone());
+                matches!(kind, Type::Map(..))
+            }
+            Kind::Key => matches!(&item, Some(Type::Map(key, _)) if **key == *kind),
+            Kind::Value => matches!(&item, Some(Type::Map(_, value)) if **value == *kind || int_as_float && **value == Type::Float),
+            Kind::Keys | Kind::Values => false,
             Kind::Item => match &item {
                 Some(item) => item == kind || int_as_float && *item == Type::Float,
                 None => {
@@ -1244,6 +1399,11 @@ fn signature(builtin: &Builtin) -> String {
             Kind::Texts => "[text]",
             Kind::List => "[T]",
             Kind::Item => "T",
+            Kind::Map => "[K: V]",
+            Kind::Key => "K",
+            Kind::Value => "V",
+            Kind::Keys => "[K]",
+            Kind::Values => "[V]",
         })
         .collect();
     alloc::format!("({})", names.join(", "))

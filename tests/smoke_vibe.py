@@ -28,7 +28,13 @@ MISTAKES = [
     ("print(\"olá)", 1, "falta fechar as aspas"),
     ("let 5 = 3", 1, "esperava um nome e apareceu 5"),
     ("print(1 < 2 < 3)", 1, "não se podem comparar três coisas de uma vez; usa and"),
+    ("let a = [:]", 1, "não sei o que este dicionário vai ter; escreve por exemplo let idades: [text: int] = [:]"),
+    ("let a = [1.5: 2]", 1, "a chave de um dicionário é um text ou um int, não float"),
+    ("let a = [\"x\": 1]\na[2] = 3", 2, "as chaves deste dicionário são text e isto é int"),
+    ("let a = [\"x\": 1]\na.get(1, 2)", 2, "get recebe ([K: V], K, V) ou ([T], int, T) e aqui tem ([text: int], int, int)"),
+    ("for i, j in 0..3 { }", 1, "ao contar só há um nome, como em for i in 0..10"),
     # Estes só se veem a correr.
+    ("let a = [\"x\": 1]\nprint(a[\"y\"])", 2, "não há \"y\" neste dicionário; get(dicionário, chave, valor) dá outro valor quando falta"),
     ("let a = 0\nprint(1)\nprint(1 / a)", 3, "não se pode dividir por zero"),
     ("let a = [1, 2]\nlet i = 2\na[i] = 5", 3, "não há lugar 2; a lista tem 2, do 0 ao 1"),
     ("let a = [1, 2]\nprint(a[-1])", 2, "não há lugar -1; a lista tem 2, do 0 ao 1"),
@@ -52,6 +58,14 @@ def language(qemu: str, image: str) -> None:
             shown = vm.run(path.name, timeout=60).splitlines(keepends=True)
             wrong = [pair for pair in zip(wanted + [""], shown + [""]) if pair[0] != pair[1]]
             check(path.name, wanted == shown, wrong)
+
+        vm.run("mkdir /jogo")
+        vm.save("/jogo/contas.vibe", "let base = 10\nfn mais(n: int) -> int { return base + n }\nfn mal() { print(1 / (base - 10)) }")
+        vm.save("/jogo/a.vibe", 'use "contas.vibe"\nprint(mais(5))\nmal()')
+        shown = vm.run("/jogo/a.vibe")
+        check("use traz outro ficheiro, e um erro diz em qual foi", "15\n" in shown and "/jogo/contas.vibe, linha 3: não se pode dividir por zero" in shown, shown)
+        shown = vm.run("/exemplos/palavras.vibe") + vm.run("/exemplos/palavras.vibe /exemplos/ola.vibe")
+        check("o exemplo das palavras conta-as", "palavras diferentes" in shown and "= " in shown, shown)
 
         for source, line, reason in MISTAKES:
             vm.save("mau.vibe", source)

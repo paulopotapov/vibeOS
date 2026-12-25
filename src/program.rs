@@ -50,7 +50,10 @@ pub enum Ending {
 }
 
 /// Fica com quem pôs o programa a correr, para saber como acabou.
-pub struct Outcome(Cell<Ending>);
+pub struct Outcome {
+    ending: Cell<Ending>,
+    report: Cell<Option<String>>,
+}
 
 // Só se lê e escreve com as IRQs bloqueadas.
 unsafe impl Send for Outcome {}
@@ -59,12 +62,18 @@ unsafe impl Sync for Outcome {}
 impl Outcome {
     pub fn get(&self) -> Ending {
         let _guard = IrqGuard::new();
-        self.0.get()
+        self.ending.get()
+    }
+
+    /// O recado que o programa deixou. Só se pode levar uma vez.
+    pub fn take_report(&self) -> Option<String> {
+        let _guard = IrqGuard::new();
+        self.report.take()
     }
 
     fn set(&self, ending: Ending) {
         let _guard = IrqGuard::new();
-        self.0.set(ending);
+        self.ending.set(ending);
     }
 }
 
@@ -119,7 +128,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Resu
     }
     let stack = Pages::new(STACK_PAGES).ok_or(Refusal::NoRoom)?;
     space.map(STACK_BOTTOM, stack, Access::ProgramData).ok_or(Refusal::NotProgram)?;
-    let outcome = Arc::new(Outcome(Cell::new(Ending::Killed)));
+    let outcome = Arc::new(Outcome { ending: Cell::new(Ending::Killed), report: Cell::new(None) });
     let program = Box::new(Program {
         space,
         arguments: String::from(arguments),
@@ -178,6 +187,14 @@ impl Program {
 
     pub fn exit(&mut self, code: i64) {
         self.outcome.set(Ending::Exited(code));
+    }
+
+    pub fn report(&mut self, text: String) {
+        let old = {
+            let _guard = IrqGuard::new();
+            self.outcome.report.replace(Some(text))
+        };
+        drop(old);
     }
 
     /// Fecha a janela, se tiver uma. Pode ter de esperar pelo ecrã, por isso só se

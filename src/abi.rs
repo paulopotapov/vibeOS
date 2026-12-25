@@ -74,6 +74,12 @@ pub const SOUND_LEFT: u64 = 28;
 /// sound_stop(): cala o que este programa ainda tinha para tocar.
 pub const SOUND_STOP: u64 = 29;
 
+/// report(texto, tamanho): deixa um recado a quem pôs o programa a correr.
+pub const REPORT: u64 = 30;
+
+/// Com isto à frente dos argumentos, o `vibe` só confere o programa que vem a seguir.
+pub const CHECK: &str = "--conferir\n";
+
 pub const SOUND_RATE: u32 = 48_000;
 /// Quantas notas podem ir num pedido.
 pub const MAX_TONES: usize = 2_000;

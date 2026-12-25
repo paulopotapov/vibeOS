@@ -45,9 +45,10 @@ const SYMBOLS: [&str; 34] = [
     ")", "{", "}", "[", "]", ",", ":", ".", ";", "&", "|",
 ];
 
-pub fn split(source: &str) -> Result<Vec<Placed>, Mistake> {
+/// `line` é o número da primeira linha.
+pub fn split_from(source: &str, line: u32) -> Result<Vec<Placed>, Mistake> {
     let letters: Vec<char> = source.chars().collect();
-    Lexer { letters: &letters, at: 0, line: 1 }.run()
+    Lexer { letters: &letters, at: 0, line }.run()
 }
 
 struct Lexer<'a> {

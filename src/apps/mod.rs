@@ -3,6 +3,7 @@
 
 mod browser;
 mod calculator;
+mod checker;
 mod editor;
 mod field;
 mod internet;

@@ -2,7 +2,8 @@
 
 Escreve-se num ficheiro acabado em .vibe. No editor corre-se com Ctrl+R; no
 terminal, pelo nome do ficheiro. O programa é passado a código de máquina e corre
-separado do resto do sistema: se correr mal, acaba só ele.
+separado do resto do sistema: se correr mal, acaba só ele. O editor vai mostrando a
+vermelho a linha onde há um erro, e Ctrl+E leva até lá.
 
 ## Valores
 
@@ -17,6 +18,12 @@ separado do resto do sistema: se correr mal, acaba só ele.
 
 Um texto entre três aspas, """assim""", pode ter várias linhas.
 
+    let idades = ["ana": 30, "rui": 25]       # um dicionário, [text: int]
+    let precos: [text: float] = [:]           # vazio
+    idades["eva"] = 41
+    print(idades["ana"], idades.get("zé", 0)) # get diz o que dar quando falta
+
+As chaves de um dicionário são textos ou inteiros.
 As variáveis de fora de tudo são vistas em todas as funções.
 
 ## Decidir e repetir
@@ -25,6 +32,8 @@ As variáveis de fora de tudo são vistas em todas as funções.
     while pontos > 0 { pontos -= 1 }
     for i in 0..10 { print(i) }       # do 0 ao 9; com ..= vai até ao 10
     for nota in notas { print(nota) }
+    for i, nota in notas { print(i, nota) }        # com o lugar, do 0 em diante
+    for nome, idade in idades { print(nome, idade) }
     loop { break }                    # break sai, continue passa à volta seguinte
 
 ## Funções e estruturas
@@ -35,8 +44,14 @@ As variáveis de fora de tudo são vistas em todas as funções.
     let p = Ponto { x: 1, y: 2 }
     p.x = 5
 
-Listas e estruturas não se copiam ao passar de um lado para o outro: muda-se a
+Listas, dicionários e estruturas não se copiam ao passar de um lado para o outro: muda-se a
 mesma. Para ter outra lista há copy(lista). a.f(b) é o mesmo que f(a, b).
+
+## Vários ficheiros
+
+    use "sons.vibe"
+
+Traz tudo o que está no outro ficheiro, que se procura a partir da pasta deste.
 
 ## O que já vem feito
 
@@ -46,7 +61,10 @@ Números: abs min max sqrt sin cos tan atan exp ln pow floor round random(n) pi
 Textos: len upper lower trim split join replace starts_with ends_with repeat
   contains find slice(texto, de, até) char(código) code(letra), texto[0]
 Listas: len push pop insert(lista, lugar, valor) remove(lista, lugar) clear
-  reverse sort copy contains find slice fill(quantos, valor)
+  reverse sort copy contains find slice fill(quantos, valor) sum min max
+  get(lista, lugar, valor se faltar)
+Dicionários: len get(dicionário, chave, valor se faltar) contains(dicionário, chave)
+  remove(dicionário, chave) keys values clear copy
 Ficheiros: read(nome) save(nome, texto) exists(nome)
 Rede: fetch(endereço) traz uma página http; fetch(endereço, "outra coisa") não para
   o programa se correr mal. request(porta) espera que alguém peça uma página e

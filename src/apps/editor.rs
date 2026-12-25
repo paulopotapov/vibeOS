@@ -2,6 +2,7 @@
 
 use alloc::string::{String, ToString};
 
+use super::checker::Checker;
 use super::field::{Answer, Field};
 use super::{draw_status, draw_toolbar, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::canvas::{Canvas, Color, Rect, Style};
@@ -9,7 +10,7 @@ use crate::desktop::{self, theme, Event, Window};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::{Error, Node};
 use crate::keys::Key;
-use crate::{clipboard, files};
+use crate::{clipboard, files, scheduler};
 
 const BUTTONS: [&str; 7] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
 const LETTER: i32 = 8;
@@ -33,6 +34,7 @@ struct State {
     message: Option<(String, bool)>,
     /// Já se avisou que se ia perder algo; à segunda faz-se mesmo.
     warned: bool,
+    checker: Checker,
     /// Fecha-se a janela assim que ficar guardado.
     closing: bool,
 }
@@ -65,6 +67,7 @@ impl State {
             wanted: String::new(),
             message: None,
             warned: false,
+            checker: Checker::default(),
             closing: false,
         };
         if let Some(path) = path {
@@ -111,13 +114,19 @@ impl State {
             canvas.fill(bounds, theme::PAPER);
             let cursor = self.editor.cursor();
             let selection = self.editor.selection();
+            let mistake = self.checker.mistake();
             let program = self.path.as_deref().filter(|path| editor::is_program(path));
             for (index, line) in self.editor.lines().iter().enumerate().skip(self.editor.top).take(rows) {
                 let y = TOOLBAR + 4 + (index - self.editor.top) as i32 * LINE;
                 if index == cursor.line {
                     canvas.fill(Rect::new(0, y, bounds.w, LINE), 0x1b1e2a);
                 }
-                let number = Style::new(16, if index == cursor.line { theme::TEXT } else { 0x555b72 });
+                let is_wrong = mistake.is_some_and(|mistake| mistake.line == Some(index));
+                if is_wrong {
+                    canvas.fill(Rect::new(0, y, bounds.w, LINE), 0x3a1f2b);
+                    canvas.fill(Rect::new(0, y, 4, LINE), theme::BAD);
+                }
+                let number = Style::new(16, if is_wrong { theme::BAD } else if index == cursor.line { theme::TEXT } else { 0x555b72 });
                 let label = (index + 1).to_string();
                 canvas.text(&mut glyphs, gutter - 14 - number.width(&label), y + 1, &label, number);
                 let x = |column: usize| gutter + (column as i32 - self.editor.left as i32) * LETTER;
@@ -146,6 +155,13 @@ impl State {
                 (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
                 (None, Some((text, bad))) => {
                     draw_status(canvas, &mut glyphs, text, &place, if *bad { theme::WARNING } else { theme::GOOD });
+                }
+                (None, None) if mistake.is_some_and(|mistake| !mistake.text.is_empty()) => {
+                    let text = mistake.map_or_else(String::new, |mistake| match mistake.line {
+                        Some(line) => alloc::format!("Linha {}: {}", line + 1, mistake.text),
+                        None => mistake.text.clone(),
+                    });
+                    draw_status(canvas, &mut glyphs, &text, &place, theme::BAD);
                 }
                 (None, None) => {
                     let name = self.path.as_deref().unwrap_or("Ainda não tem nome. Ctrl+S guarda.");
@@ -208,9 +224,39 @@ impl State {
         if self.editor.is_changed() {
             self.save();
         }
-        if let Some(path) = self.path.as_deref().filter(|_| !self.editor.is_changed()) {
+        if self.editor.is_changed() {
+            return;
+        }
+        // Com um erro à vista, mais vale ir ter com ele do que abrir um terminal.
+        for _ in 0..200 {
+            self.check();
+            if self.checker.is_done() {
+                break;
+            }
+            self.checker.hurry();
+            scheduler::sleep_ms(10);
+        }
+        if self.go_to_mistake() {
+            // Em vez de "Guardado", vê-se o que está mal.
+            self.message = None;
+            return;
+        }
+        if let Some(path) = self.path.as_deref() {
             super::run_program(path);
         }
+    }
+
+    fn check(&mut self) {
+        let editor = &self.editor;
+        self.checker.follow(self.path.as_deref(), editor.revision(), || editor.text());
+    }
+
+    /// Põe o cursor na linha do erro. Falso se não houver nenhum neste ficheiro.
+    fn go_to_mistake(&mut self) -> bool {
+        let Some(line) = self.checker.mistake().and_then(|mistake| mistake.line) else { return false };
+        let column = self.editor.lines().get(line).map_or(0, |line| line.chars().take_while(|letter| *letter == ' ').count());
+        self.editor.point(line, column, false);
+        true
     }
 
     fn find(&mut self) {
@@ -253,6 +299,7 @@ impl State {
             Key::Ctrl('f') => self.ask(Asking::Find),
             Key::Ctrl('g') => self.find(),
             Key::Ctrl('r') => self.run(),
+            Key::Ctrl('e') => drop(self.go_to_mistake()),
             Key::Ctrl('n') => super::launch(super::EDITOR),
             key => {
                 self.warned = false;
@@ -298,9 +345,12 @@ pub extern "C" fn run(argument: usize) {
     let Some(mut window) = Window::open(&state.title(), 760, 520) else { return };
     let mut clicks = Clicks::default();
     loop {
+        state.check();
         state.draw(&mut window);
         let (columns, rows) = state.view(window.canvas.bounds());
-        match window.wait(None) {
+        match window.wait(state.checker.pause()) {
+            // Só passou o tempo: pode já haver resposta sobre o programa.
+            None => continue,
             Some(Event::Close) => {
                 if !state.editor.is_changed() || state.closing {
                     return;
@@ -326,6 +376,11 @@ pub extern "C" fn run(argument: usize) {
                 if clicks.is_double(x, y) {
                     state.editor.select_word();
                 }
+            }
+            // Um clique no erro leva até ele.
+            Some(Event::Press(..)) => {
+                state.go_to_mistake();
+                state.editor.follow(columns, rows);
             }
             Some(Event::Drag(x, y)) if y >= TOOLBAR => {
                 let place = state.place(x, y);

@@ -26,19 +26,44 @@ mod music;
 mod parser;
 #[path = "vibe/runtime.rs"]
 mod runtime;
+#[path = "vibe/sources.rs"]
+mod sources;
 
 use alloc::string::String;
 use lexer::Mistake;
+use sources::Sources;
 use system::abi;
 
-fn compile(source: &str) -> Result<compiler::Compiled, Mistake> {
-    let program = parser::parse(&lexer::split(source)?)?;
-    compiler::compile(&program)
+fn read(name: &str) -> Result<String, String> {
+    match system::read_file(name).map(String::from_utf8) {
+        Ok(Ok(source)) => Ok(source),
+        Ok(Err(_)) => Err("não é texto".into()),
+        Err(abi::NOT_FOUND) => Err("não existe".into()),
+        Err(_) => Err("não é um ficheiro".into()),
+    }
+}
+
+fn compile(sources: &mut Sources, name: &str, source: &str) -> Result<compiler::Compiled, Mistake> {
+    compiler::compile(&sources.gather(name, source, &mut read)?)
+}
+
+/// Só confere o programa, sem o correr. O texto dele vem logo a seguir ao nome, porque
+/// o do editor pode ainda não estar guardado, e a resposta é a linha e o erro.
+fn check(request: &str) {
+    let (name, source) = request.split_once('\n').unwrap_or((request, ""));
+    let mut sources = Sources::default();
+    let Err(Mistake { line, text }) = compile(&mut sources, name, source) else { return };
+    let (file, line) = sources::place(&sources.names, line);
+    // Um erro noutro ficheiro não tem linha neste.
+    system::report(&if file == name { alloc::format!("{line}\n{text}") } else { alloc::format!("0\n{file}, linha {line}: {text}") });
 }
 
 #[no_mangle]
 fn main() {
     let arguments = system::arguments();
+    if let Some(request) = arguments.strip_prefix(abi::CHECK) {
+        return check(request);
+    }
     // Entre aspas, o nome pode ter espaços.
     let (name, rest) = match arguments.strip_prefix('"').and_then(|text| text.split_once('"')) {
         Some(found) => found,
@@ -49,18 +74,17 @@ fn main() {
         println!("Em /exemplos há alguns, e linguagem.md explica como se escrevem.");
         return;
     }
-    let source = match system::read_file(name).map(String::from_utf8) {
-        Ok(Ok(source)) => source,
-        Ok(Err(_)) => stop("este ficheiro não é texto"),
-        Err(abi::NOT_FOUND) => stop("não encontro esse ficheiro"),
-        Err(_) => stop("não consigo ler esse ficheiro"),
-    };
-    match compile(&source) {
+    let source = read(name).unwrap_or_else(|reason| stop(&alloc::format!("não consegui ler {name}: {reason}")));
+    let mut sources = Sources::default();
+    match compile(&mut sources, name, &source) {
         Ok(program) => {
             drop(source);
-            runtime::run(name, program, rest.split_whitespace().map(String::from).collect());
+            runtime::run(sources.names, program, rest.split_whitespace().map(String::from).collect());
         }
-        Err(Mistake { line, text }) => stop(&alloc::format!("{name}, linha {line}: {text}")),
+        Err(Mistake { line, text }) => {
+            let (name, line) = sources::place(&sources.names, line);
+            stop(&alloc::format!("{name}, linha {line}: {text}"))
+        }
     }
 }
 

@@ -86,10 +86,18 @@ macro_rules! println {
 }
 
 pub fn arguments() -> String {
-    let mut data = alloc::vec![0; 4096];
-    let len = call(ARGUMENTS, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0]).max(0) as usize;
-    data.truncate(len);
+    let mut data = Vec::new();
+    // À segunda já se sabe o tamanho.
+    for _ in 0..2 {
+        let len = call(ARGUMENTS, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0]).max(0) as usize;
+        data.resize(len, 0);
+    }
     String::from_utf8_lossy(&data).into_owned()
+}
+
+/// Deixa um recado a quem pôs este programa a correr.
+pub fn report(text: &str) {
+    call(REPORT, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0]);
 }
 
 /// Espera por uma linha escrita no terminal.

@@ -20,7 +20,7 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 
 - **Ambiente de trabalho**: janelas que se arrastam, mudam de tamanho e ocupam o ecrã, doca, `Alt+Tab`, `Alt+F4`. Teclado português ou americano (`keyboard pt`, `keyboard us`).
 - **Apps**: Ficheiros, Navegador, Editor, Terminal, Calculadora, Desenho, Música, Cobra e Tarefas.
-- **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
+- **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. O Editor mostra os erros enquanto se escreve. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
 - **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
 - **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr, abre `http://localhost:8000` no teu computador.
 - **Navegador**: páginas da internet ou do disco, com imagens (PNG, JPEG e GIF parado), ligações, tabelas, formulários e procura. Não corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.

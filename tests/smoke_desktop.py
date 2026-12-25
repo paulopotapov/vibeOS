@@ -150,6 +150,24 @@ def browser(vm: Desktop) -> None:
     close(vm, "Ficheiros")
 
 
+def mistakes(vm: Desktop) -> None:
+    vm.save("erro.vibe", 'print(1)\nlet a = 5\nprint(b)')
+    x, y = opening(vm, "Editor", lambda: vm.run("open erro.vibe"))
+    red = lambda line: vm.picture().at(x + 1, y + 48 + line * 19 + 9) == 0xFF6B6B
+    eventually("o erro de um programa aparece logo ao abrir", lambda: red(2) and not red(0) and not red(1))
+    tasks = vm.run("tasks")
+    vm.keys("ctrl-r")
+    vm.keys("shift-end")
+    vm.type("print")
+    vm.keys("shift-8", "a", "shift-9")
+    eventually("com o erro corrigido, a marca sai", lambda: not any(map(red, range(4))))
+    check("Ctrl+R com um erro só leva até ele", vm.run("cat erro.vibe").endswith("print(b)\n") and "vibe" not in tasks, tasks)
+    opening(vm, "linha de comandos", lambda: vm.keys("ctrl-r"))
+    check("e sem erros corre", vm.run("cat erro.vibe").endswith("print(a)\n"))
+    close(vm, "Terminal")
+    close(vm, "Editor")
+
+
 def paint(vm: Desktop) -> None:
     x, y = open_app(vm, PAINT, "Desenho")
     sheet = (x + 118, y + 54)
@@ -242,6 +260,7 @@ def main() -> None:
         terminal(vm)
         editor(vm)
         programs(vm)
+        mistakes(vm)
         browser(vm)
         paint(vm)
         music(vm)

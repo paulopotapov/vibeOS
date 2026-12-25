@@ -45,9 +45,12 @@ mod vibe {
     pub mod lexer;
     #[path = "../../programs/vibe/parser.rs"]
     pub mod parser;
+    #[path = "../../programs/vibe/sources.rs"]
+    pub mod sources;
 
     pub fn compile(source: &str) -> Result<compiler::Compiled, lexer::Mistake> {
-        compiler::compile(&parser::parse(&lexer::split(source)?)?)
+        let mut read = |name: &str| Err(format!("{name}?"));
+        compiler::compile(&sources::Sources::default().gather("a.vibe", source, &mut read)?)
     }
 }
 
@@ -934,11 +937,43 @@ fn elf_is_never_trusted() {
 }
 
 #[test]
+fn vibe_joins_files() {
+    use vibe::sources::{place, Sources};
+    let run = |files: &[(&str, &str)]| {
+        let mut sources = Sources::default();
+        let mut asked = Vec::new();
+        let mut read = |name: &str| {
+            asked.push(name.to_string());
+            files.iter().find(|(other, _)| *other == name).map(|(_, text)| text.to_string()).ok_or("não existe".to_string())
+        };
+        let result = sources.gather(files[0].0, files[0].1, &mut read).and_then(|program| vibe::compiler::compile(&program));
+        let mistake = result.err().map(|mistake| {
+            let (name, line) = place(&sources.names, mistake.line);
+            format!("{name}:{line}: {}", mistake.text)
+        });
+        (mistake, asked)
+    };
+    // Cada ficheiro lê-se uma vez, mesmo com voltas e com nomes diferentes.
+    let good = [
+        ("/jogo/a.vibe", "use \"b.vibe\"\nuse \"sons/c.vibe\"\nprint(dobro(tres))"),
+        ("/jogo/b.vibe", "use \"./a.vibe\"\nfn dobro(n: int) -> int { return n * 2 }\nuse \"sons/../sons/c.vibe\""),
+        ("/jogo/sons/c.vibe", "use \"../b.vibe\"\nlet tres = 3"),
+    ];
+    assert_eq!(run(&good), (None, vec!["/jogo/b.vibe".to_string(), "/jogo/sons/c.vibe".to_string()]));
+    assert_eq!(run(&[("a", "use \"b\""), ("b", "\n\nprint(x)")]).0.unwrap(), "b:3: não conheço x");
+    assert_eq!(run(&[("a", "\nuse \"b\"")]).0.unwrap(), "a:2: não consegui ler b: não existe");
+    assert_eq!(run(&[("a", "use \"b\"\nfn f() {}"), ("b", "fn f() {}")]).0.unwrap(), "b:1: já há uma função chamada f");
+    assert_eq!(run(&[("a", "if true { use \"b\" }")]).0.unwrap(), "a:1: use não pode estar dentro de outra coisa");
+    assert!(run(&[("a", "use b")]).0.is_some() && run(&[("a", "use \"{1}\"")]).0.is_some());
+}
+
+#[test]
 fn vibe_compiles_or_explains() {
     let sources = [
         include_str!("vibe/contas.vibe"),
         include_str!("vibe/funcoes.vibe"),
         include_str!("vibe/listas.vibe"),
+        include_str!("vibe/dicionarios.vibe"),
         include_str!("vibe/lixo.vibe"),
         include_str!("../programs/exemplos/ola.vibe"),
         include_str!("../programs/exemplos/adivinha.vibe"),
@@ -947,6 +982,7 @@ fn vibe_compiles_or_explains() {
         include_str!("../programs/exemplos/fractal.vibe"),
         include_str!("../programs/exemplos/servidor.vibe"),
         include_str!("../programs/exemplos/musica.vibe"),
+        include_str!("../programs/exemplos/palavras.vibe"),
         include_str!("../programs/exemplos/piano.vibe"),
     ];
     let mut random = Random(11);
