@@ -9,7 +9,7 @@ import time
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
-FILES, EDITOR, TERMINAL, CALCULATOR, TASKS = range(5)
+APPS = FILES, EDITOR, TERMINAL, CALCULATOR, PAINT, SNAKE, TASKS = range(7)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -40,7 +40,7 @@ def opening(vm: Desktop, name: str, action) -> tuple[int, int]:
 
 
 def open_app(vm: Desktop, index: int, name: str) -> tuple[int, int]:
-    return opening(vm, name, lambda: vm.click(1280 // 2 - 5 * 60 // 2 + index * 60 + 30, 756))
+    return opening(vm, name, lambda: vm.click(1280 // 2 - len(APPS) * 60 // 2 + index * 60 + 30, 756))
 
 
 def close(vm: Desktop, name: str) -> None:
@@ -134,6 +134,47 @@ def browser(vm: Desktop) -> None:
     close(vm, "Ficheiros")
 
 
+def paint(vm: Desktop) -> None:
+    x, y = open_app(vm, PAINT, "Desenho")
+    sheet = (x + 118, y + 54)
+    vm.click(x + 40, y + 44 + 8 + 3 * 30 + 12)  # retângulo
+    vm.drag((sheet[0] + 50, sheet[1] + 50), (sheet[0] + 150, sheet[1] + 120))
+    vm.click(x + 40, y + 44 + 8 + 5 * 30 + 12)  # balde
+    vm.click(x + 18, y + 44 + 240 + 23 + 8)  # vermelho
+    vm.click(sheet[0] + 100, sheet[1] + 80)
+    inside = (sheet[0] + 60, sheet[1] + 60, 35, 50)
+    eventually("o balde enche só o retângulo", lambda: vm.picture().count(0xE5484D, inside) == 35 * 50)
+    check("e não sai dele", vm.picture().at(sheet[0] + 20, sheet[1] + 20) == 0xFFFFFF)
+    vm.keys("ctrl-s", "ret")
+    eventually("guarda uma imagem", lambda: "806454  desenho.bmp" in vm.run("ls"))
+    close(vm, "Desenho")
+    opening(vm, "Desenho", lambda: vm.run("open desenho.bmp"))
+    x, y = vm.window()
+    check("e volta a abri-la", vm.picture().at(x + 118 + 100, y + 54 + 80) == 0xE5484D)
+    close(vm, "Desenho")
+
+
+def snake(vm: Desktop) -> None:
+    open_app(vm, SNAKE, "Cobra")
+    before = vm.picture().pixels
+    vm.keys("up")
+    eventually("a cobra anda", lambda: vm.picture().pixels != before)
+    time.sleep(1.8)  # Nove casas até à parede, a 140 ms cada.
+    x, y = vm.window()
+    check("bate na parede", vm.picture().at(x + 145, y + 200) not in (0x1A2A22, 0x1D2F26))
+    close(vm, "Cobra")
+
+
+def crashes(qemu: str, image: str, folder: str) -> None:
+    for kind in ["excecao", "recursao tarefa"]:
+        with Desktop(qemu, image, folder) as vm:
+            vm.boot()
+            vm.run("open calculadora")
+            vm.send(f"crash {kind}\r")
+            vm.until("Fim do log.\n")
+            eventually(f"crash {kind}: o ecrã diz o que aconteceu", lambda: vm.picture().count(0x3A1B2B, (100, 400, 100, 100)) == 10_000)
+
+
 def windows(vm: Desktop) -> None:
     x, y = open_app(vm, TASKS, "Tarefas")
     vm.drag((x + 200, y - 16), (x + 300, y + 34))
@@ -154,8 +195,8 @@ def windows(vm: Desktop) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("Uso: smoke_desktop.py <qemu> <kernel>")
+    if len(sys.argv) != 4:
+        raise SystemExit("Uso: smoke_desktop.py <qemu> <kernel> <kernel_que_falha>")
     with tempfile.TemporaryDirectory() as folder, Desktop(sys.argv[1], sys.argv[2], folder) as vm:
         check("arranca com ecrã", "\nECRA OK\n" in vm.boot())
         time.sleep(0.5)
@@ -165,9 +206,13 @@ def main() -> None:
         terminal(vm)
         editor(vm)
         browser(vm)
+        paint(vm)
+        snake(vm)
         check("fechar as janelas devolve a memória", used_memory(vm) - before < 300, used_memory(vm) - before)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
+    with tempfile.TemporaryDirectory() as folder:
+        crashes(sys.argv[1], sys.argv[3], folder)
 
 
 if __name__ == "__main__":

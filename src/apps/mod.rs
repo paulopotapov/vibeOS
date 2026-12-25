@@ -6,6 +6,8 @@ mod calculator;
 mod editor;
 mod field;
 mod monitor;
+mod paint;
+mod snake;
 mod terminal;
 
 use alloc::boxed::Box;
@@ -32,14 +34,17 @@ pub struct App {
     symbol: Symbol,
 }
 
-pub const APPS: [App; 5] = [
+pub const APPS: [App; 7] = [
     App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
     App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
     App { name: "Terminal", run: terminal::run, colors: (0x454b66, 0x1c1f2d), symbol: Symbol::Letters(">_") },
     App { name: "Calculadora", run: calculator::run, colors: (0xffab5c, 0xe5632b), symbol: Symbol::Letters("+=") },
+    App { name: "Desenho", run: paint::run, colors: (0xfdfdff, 0xc3cae0), symbol: Symbol::Drawing(paint::draw_icon) },
+    App { name: "Cobra", run: snake::run, colors: (0x3aa66c, 0x14532f), symbol: Symbol::Drawing(snake::draw_icon) },
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
 ];
 const EDITOR: usize = 1;
+const PAINT: usize = 4;
 
 impl App {
     pub fn draw_icon(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect) {
@@ -65,9 +70,10 @@ pub fn launch_named(name: &str) -> bool {
     index.map(launch).is_some()
 }
 
-/// Abre um ficheiro no editor.
+/// Abre um ficheiro na app que o entende.
 pub fn open_file(path: &str) {
-    start(EDITOR, Some(path));
+    let is_picture = path.to_lowercase().ends_with(".bmp");
+    start(if is_picture { PAINT } else { EDITOR }, Some(path));
 }
 
 fn start(index: usize, path: Option<&str>) {

@@ -206,6 +206,43 @@ pub fn is_running() -> bool {
     TASK.load(Ordering::Relaxed) != 0
 }
 
+/// O kernel parou: diz porquê no ecrã. Recomeça a placa do zero, porque a tarefa
+/// do ecrã pode ter ficado a meio de um pedido.
+pub fn show_crash(text: &str) {
+    if !is_running() {
+        return;
+    }
+    let Some(mut screen) = Screen::open() else { return };
+    let mut canvas = Canvas::new(screen.width, screen.height);
+    let mut letters = Glyphs::new();
+    let bounds = canvas.bounds();
+    canvas.fill(bounds, 0x2a1420);
+    let panel = bounds.grow(-60);
+    canvas.rounded(panel, 16, 0x3a1b2b, 255);
+    let title = Style::new(40, 0xffffff).bold();
+    let mut y = panel.y + 32;
+    canvas.text(&mut letters, panel.x + 36, y, "O vibeOS parou", title);
+    y += 56;
+    canvas.text(&mut letters, panel.x + 36, y, "Os ficheiros já guardados estão bem. Desliga e volta a ligar.", Style::new(20, 0xf0b8c8));
+    y += 48;
+    let letter = Style::new(16, theme::TEXT);
+    let columns = ((panel.w - 72) / letter.width("0")).max(1) as usize;
+    for line in text.trim().lines() {
+        let line: Vec<char> = line.chars().collect();
+        // Uma linha comprida continua na de baixo.
+        for part in line.chunks(columns) {
+            let part: String = part.iter().collect();
+            canvas.text(&mut letters, panel.x + 36, y, &part, letter);
+            y += 22;
+        }
+    }
+    if screen.attach(&canvas).is_some() {
+        screen.show(bounds);
+    }
+    // A placa continua a ler estes pontos.
+    core::mem::forget(canvas);
+}
+
 extern "C" fn run(parts: usize) {
     let (screen, front) = unsafe { &mut *(parts as *mut (Screen, Box<Canvas>)) };
     let mut inputs = input::open(|base| {

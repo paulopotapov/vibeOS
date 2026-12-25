@@ -4,6 +4,8 @@
 
 #[path = "../src/dtb.rs"]
 mod dtb;
+#[path = "../src/bitmap.rs"]
+mod bitmap;
 #[path = "../src/editor.rs"]
 mod editor;
 #[path = "../src/heap.rs"]
@@ -808,5 +810,25 @@ mod editor_tests {
         assert_eq!((inks[0], inks[4], inks[10], inks[16], inks[18]), (Ink::Word, Ink::Plain, Ink::Text, Ink::Plain, Ink::Comment));
         assert_eq!(super::editor::inks("mov x0, #42")[9], Ink::Number);
         super::editor::inks("\"aberta \\");
+    }
+}
+
+#[test]
+fn bitmaps_are_read_and_written() {
+    let mut random = Random(5);
+    for width in 1..9 {
+        let image = bitmap::Bitmap { width, height: 5, pixels: (0..width * 5).map(|_| random.next() as u32 & 0xff_ffff).collect() };
+        let data = bitmap::encode(&image);
+        let again = bitmap::decode(&data).unwrap();
+        assert_eq!((again.width, again.height, &again.pixels), (width, 5, &image.pixels));
+        for end in 0..data.len() {
+            assert!(bitmap::decode(&data[..end]).is_none());
+        }
+        // Lixo no cabeçalho pode ser recusado, mas não rebentar.
+        for _ in 0..2_000 {
+            let mut bad = data.clone();
+            bad[random.below(54)] = random.next() as u8;
+            bitmap::decode(&bad);
+        }
     }
 }

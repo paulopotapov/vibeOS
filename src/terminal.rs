@@ -13,6 +13,7 @@ use crate::line::{Change, History, Line};
 use crate::desktop::{self, WindowId};
 use crate::scheduler::{self, Id};
 use crate::screen::Screen;
+use crate::text::Text;
 use crate::{show, uart};
 
 /// Número de um terminal. O zero é a porta série.
@@ -84,6 +85,17 @@ pub fn command(number: Number) -> Option<Id> {
 /// Daqui em diante não se depende de janelas nem de tarefas.
 pub fn crash_mode() {
     CRASHED.store(true, Ordering::Relaxed);
+}
+
+pub fn has_crashed() -> bool {
+    CRASHED.load(Ordering::Relaxed)
+}
+
+/// O que se mostrou desde que o kernel parou, para o repetir no ecrã.
+static mut LAST_WORDS: Text<4096> = Text::EMPTY;
+
+pub fn last_words() -> &'static str {
+    unsafe { (*(&raw const LAST_WORDS)).as_str() }
 }
 
 pub fn has_room(number: Number) -> bool {
@@ -274,7 +286,11 @@ impl Keyboard {
 pub fn write_str(text: &str) {
     let _guard = IrqGuard::new();
     let number = scheduler::terminal();
-    if number == SERIAL || CRASHED.load(Ordering::Relaxed) {
+    if has_crashed() {
+        uart::write_str(text);
+        // Só resta uma tarefa, com as IRQs bloqueadas.
+        let _ = fmt::Write::write_str(unsafe { &mut *(&raw mut LAST_WORDS) }, text);
+    } else if number == SERIAL {
         uart::write_str(text);
     } else if with_screen(number, |screen| screen.write(text)).is_some() {
         desktop::wake_window(with(number, |terminal| terminal.viewer));

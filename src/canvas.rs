@@ -130,6 +130,16 @@ impl Canvas {
         Self { width, height, pixels: vec![0; (width * height) as usize], clip: Rect::new(0, 0, width, height) }
     }
 
+    /// Uma folha com estes pontos, que têm de ser exatamente os que ela leva.
+    pub fn from_pixels(width: i32, height: i32, pixels: Vec<Color>) -> Self {
+        assert_eq!(pixels.len(), (width * height) as usize);
+        Self { width, height, pixels, clip: Rect::new(0, 0, width, height) }
+    }
+
+    pub fn into_pixels(self) -> Vec<Color> {
+        self.pixels
+    }
+
     pub fn bounds(&self) -> Rect {
         Rect::new(0, 0, self.width, self.height)
     }

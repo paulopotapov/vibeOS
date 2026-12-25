@@ -80,8 +80,8 @@ smoke: build/vibeos.elf
 smoke-disk: build/vibeos.elf
 	python3 tests/smoke_disk.py $(QEMU) $<
 
-smoke-desktop: build/vibeos.elf
-	python3 tests/smoke_desktop.py $(QEMU) $<
+smoke-desktop: build/vibeos.elf build/vibeos-crash.elf
+	python3 tests/smoke_desktop.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf
 
 smoke-log: build/vibeos.elf build/vibeos-crash.elf
 	python3 tests/smoke_log.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf

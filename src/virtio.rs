@@ -7,7 +7,7 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
 use crate::arch::{read32, write32};
-use crate::{interrupts, machine, memory, scheduler};
+use crate::{clock, terminal, interrupts, machine, memory, scheduler};
 
 const MAGIC: usize = 0x000;
 const VERSION: usize = 0x004;
@@ -113,6 +113,10 @@ impl Device {
     /// Dorme até o dispositivo dizer alguma coisa, ou até ao prazo. Chamar com as
     /// IRQs bloqueadas desde que se viu que não havia nada, para não perder o aviso.
     pub fn wait(&self, deadline: Option<u64>) -> bool {
+        if terminal::has_crashed() {
+            // Já não há tarefas nem IRQs: fica-se a perguntar.
+            return deadline.is_none_or(|deadline| clock::counter() < deadline);
+        }
         scheduler::wait_on(self.base, deadline)
     }
 

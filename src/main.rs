@@ -4,6 +4,7 @@ extern crate alloc;
 
 mod apps;
 mod arch;
+mod bitmap;
 mod calc;
 mod calendar;
 mod canvas;
@@ -155,6 +156,9 @@ fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
         terminal::write_str("Ultimos acontecimentos:\n");
         log::show(CRASH_LINES);
         terminal::write_str("Fim do log.\n");
+        // Por último, porque isto já depende de mais peças: se uma delas for a que
+        // avariou, o que importa já saiu pela porta série.
+        desktop::show_crash(terminal::last_words());
     }
     loop {
         unsafe { asm!("wfe", options(nomem, nostack, preserves_flags)) };
