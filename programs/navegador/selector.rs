@@ -14,6 +14,8 @@ pub struct Now<'a> {
     pub focus: Option<usize>,
     pub hover: Option<usize>,
     pub values: Option<&'a Values>,
+    /// O relógio, em milésimos, para o que se está a mexer.
+    pub time: u64,
 }
 
 /// Vários, separados por vírgulas: basta um servir.

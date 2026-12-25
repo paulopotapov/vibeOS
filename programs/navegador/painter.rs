@@ -1,5 +1,6 @@
 //! Desenha o que se vê de uma página, já com o que a pessoa escreveu nos campos.
 
+use super::bend::Sheet;
 use super::css::look::{Fit, Shadow, TextAlign};
 use super::page::{Area, Dress, Panel};
 use super::*;
@@ -30,17 +31,44 @@ impl Painter<'_> {
         let layout = &self.page.layout;
         let view = Area { x: 0, y: BAR, w: window.width, h: window.height - BAR };
         window.fill(view.x, view.y, view.w, view.h, plain(layout.paper));
+        self.items(0, view);
+        window.clip(view.x, view.y, view.w, view.h);
+        self.marks();
+        if let Some((top, height)) = thumb(window, self.page) {
+            window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
+        }
+        window.clip(0, 0, window.width, window.height);
+    }
+
+    /// O mesmo retângulo da folha, a contar do canto da janela.
+    fn in_window(&self, area: Area) -> Area {
+        Area { y: area.y - self.page.scroll + BAR, ..area }
+    }
+
+    /// Pinta o que está na página, fora das caixas tortas, ou então dentro de uma delas.
+    fn items(&self, bend: u32, view: Area) {
+        let (window, layout) = (self.window, &self.page.layout);
         let mut clip = view;
         window.clip(clip.x, clip.y, clip.w, clip.h);
+        let mut done = Vec::new();
         for index in &layout.order {
             let index = *index as usize;
             let item = &layout.items[index];
-            let y = item.y - self.page.scroll + BAR;
-            // A sombra pode ver-se mesmo com a caixa já fora da janela.
-            if y + item.h.max(4) < BAR - 40 || y > window.height + 40 {
+            if item.bend != bend {
+                // Uma caixa torta pinta-se toda de uma vez, no sítio da primeira coisa que tem.
+                if let Some(inner) = layout.next_bend(bend, item.bend).filter(|inner| !done.contains(inner)) {
+                    done.push(inner);
+                    self.bent(inner, view);
+                    window.clip(clip.x, clip.y, clip.w, clip.h);
+                }
                 continue;
             }
-            let wanted = item.clip.map_or(view, |own| Area { y: own.y - self.page.scroll + BAR, ..own }.meet(view));
+            let y = item.y - self.page.scroll + BAR;
+            // A sombra pode ver-se mesmo com a caixa já fora da janela.
+            if y + item.h.max(4) < view.y - 40 || y > view.y + view.h + 40 {
+                continue;
+            }
+            let wanted = item.clip.map_or(view, |own| self.in_window(own).meet(view));
             if wanted.w <= 0 || wanted.h <= 0 {
                 continue;
             }
@@ -63,18 +91,39 @@ impl Painter<'_> {
                 }
                 Kind::Fill(color) => window.fill(item.x, y, item.w, item.h, *color),
                 Kind::Panel(panel) => self.panel(panel, (item.x, y), (item.w, item.h), clip),
-                Kind::Picture(node) => self.picture(item, *node, y),
+                Kind::Picture(node) => self.picture(item, *node, y, clip),
                 Kind::Dot(color) => window.circle(item.x, y, item.w, *color),
                 Kind::Field(dress) => self.field(item, dress, y, clip),
-                Kind::Anchor => {}
+                Kind::Anchor | Kind::Bend(_) => {}
             }
         }
-        window.clip(view.x, view.y, view.w, view.h);
-        self.marks();
-        if let Some((top, height)) = thumb(window, self.page) {
-            window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
+    }
+
+    /// Pinta uma caixa que a página rodou ou mudou de tamanho: direita, numa folha à parte, e
+    /// dessa para a janela já torta.
+    fn bent(&self, number: u32, view: Area) {
+        let layout = &self.page.layout;
+        let mut bend = layout.bends[number as usize - 1].clone();
+        bend.area = self.in_window(bend.area);
+        let clip = bend.clip.map_or(view, |own| self.in_window(own).meet(view));
+        let inside = layout.items.iter().filter(|item| item.bend == number || layout.next_bend(number, item.bend).is_some());
+        let areas = inside.map(|item| {
+            // As sombras saem para fora da caixa.
+            let more = if matches!(&item.kind, Kind::Panel(panel) if panel.shadow.is_some()) { 40 } else { 1 };
+            let own = Area { x: item.x - more, y: item.y - more, w: item.w + 2 * more, h: item.h + 2 * more };
+            layout.seen(own, bend::WHOLE, item.bend, number)
+        });
+        let Some(whole) = areas.reduce(Area::join).map(|area| self.in_window(area)) else { return };
+        let to = bend.around(whole).meet(clip);
+        let Some(needed) = bend.needed(to).filter(|_| to.w > 0 && to.h > 0) else { return };
+        let needed = Area { x: needed.x - 1, y: needed.y - 1, w: needed.w + 2, h: needed.h + 2 }.meet(whole);
+        let Some(room) = Sheet::room(needed) else { return };
+        let on = |color: u32| self.window.layer((room.x, room.y), (room.w, room.h), color, || self.items(number, needed));
+        let (Some(black), Some(white)) = (on(0), on(WHITE)) else { return };
+        if let Some(pixels) = Sheet::between(room, black, &white).bent(&bend, to) {
+            self.window.clip(clip.x, clip.y, clip.w, clip.h);
+            self.window.sprite(to.x, to.y, to.w, &pixels);
         }
-        window.clip(0, 0, window.width, window.height);
     }
 
     /// O que vai por trás das letras: o que se encontrou e o que está escolhido.
@@ -199,13 +248,17 @@ impl Painter<'_> {
         // Se só faltam lados, como nos separadores, é a borda toda com o que falta de fora.
         let seen: Vec<usize> = (0..4).filter(|side| panel.border[*side] > 0 && edge[*side] >> 24 != 0).collect();
         let is_alike = seen.iter().all(|side| (panel.border[*side], edge[*side]) == (panel.border[seen[0]], edge[seen[0]]));
-        if corners.0 > 0 && corners.1 != 15 && is_alike && !seen.is_empty() && seen.len() < 4 {
+        if corners.0 > 0 && corners.1 != 15 && is_alike && (2..4).contains(&seen.len()) {
             let more = |side: usize| if seen.contains(&side) { 0 } else { corners.0 + panel.border[seen[0]] };
             let whole = ((x - more(3), y - more(0)), (w + more(3) + more(1), h + more(0) + more(2)));
             let own = Area { x, y, w, h }.meet(clip);
             self.window.clip(own.x, own.y, own.w, own.h);
             self.window.panel(whole.0, whole.1, corners, panel.border[seen[0]], edge[seen[0]], None);
             self.window.clip(clip.x, clip.y, clip.w, clip.h);
+            return;
+        }
+        if corners.0 > 0 && corners.1 != 15 && !seen.is_empty() {
+            self.round_border(panel, Area { x, y, w, h }, corners, clip);
             return;
         }
         // Lados diferentes encontram-se na diagonal. É assim que as páginas fazem triângulos.
@@ -238,6 +291,53 @@ impl Painter<'_> {
                 self.tint((start(column), y + from), (1, h - from - to), color);
             }
         }
+    }
+
+    /// A borda de uma caixa redonda com os lados diferentes, como as rodas que dizem que uma
+    /// página ainda está a chegar. Cada lado é a volta toda, cortada pelas diagonais. Se o fundo
+    /// tapa tudo, pinta-se cheia e põe-se o meio por cima, e cada lado pode ter a sua grossura.
+    fn round_border(&self, panel: &Panel, own: Area, corners: (i32, u8), clip: Area) {
+        let is_solid = panel.paper >> 24 == 255 && panel.gradient.is_none() && panel.backdrop.is_none();
+        let side = |side: usize, area: Area| {
+            let (size, color, seen) = (panel.border[side], panel.edge[side], area.meet(clip));
+            if size > 0 && color >> 24 != 0 && seen.w > 0 && seen.h > 0 {
+                self.window.clip(seen.x, seen.y, seen.w, seen.h);
+                self.window.panel((own.x, own.y), (own.w, own.h), corners, if is_solid { 0 } else { size }, color, None);
+            }
+        };
+        let most = panel.border.iter().fold(0, |most, size| most.max(*size)) + corners.0 + 1;
+        let most = most.min((own.h + 1) / 2);
+        let [top, right, bottom, left] = panel.border;
+        for row in 0..most {
+            for (at, vertical, y) in [(0, top, own.y + row), (2, bottom, own.y + own.h - 1 - row)] {
+                if at == 2 && 2 * row + 1 == own.h {
+                    continue;
+                }
+                let across = |size: i32| if vertical > 0 { (row * size / vertical).min(own.w / 2) } else { own.w / 2 };
+                let (from, to) = (across(left), across(right));
+                side(3, Area { x: own.x, y, w: from, h: 1 });
+                side(at, Area { x: own.x + from, y, w: own.w - from - to, h: 1 });
+                side(1, Area { x: own.x + own.w - to, y, w: to, h: 1 });
+            }
+        }
+        // No meio já só há os dos lados.
+        let half = own.w / 2;
+        side(3, Area { x: own.x, y: own.y + most, w: half, h: own.h - 2 * most });
+        side(1, Area { x: own.x + half, y: own.y + most, w: own.w - half, h: own.h - 2 * most });
+        if is_solid {
+            let inner = Area { x: own.x + left, y: own.y + top, w: own.w - left - right, h: own.h - top - bottom };
+            let tall = own.h / 2;
+            for (corner, x, y, w, h, sides) in [(0, own.x, own.y, half, tall, (top, left)), (1, own.x + half, own.y, own.w - half, tall, (top, right)), (2, own.x + half, own.y + tall, own.w - half, own.h - tall, (bottom, right)), (3, own.x, own.y + tall, half, own.h - tall, (bottom, left))] {
+                let seen = Area { x, y, w, h }.meet(clip);
+                let is_square = corners.1 >> corner & 1 == 1 || sides.0.max(sides.1) >= corners.0;
+                let round = if is_square { 0 } else { corners.0 - (sides.0 + sides.1) / 2 };
+                if seen.w > 0 && seen.h > 0 && inner.w > 0 && inner.h > 0 {
+                    self.window.clip(seen.x, seen.y, seen.w, seen.h);
+                    self.window.panel((inner.x, inner.y), (inner.w, inner.h), (round.clamp(0, inner.w.min(inner.h) / 2), 0), 0, panel.paper, None);
+                }
+            }
+        }
+        self.window.clip(clip.x, clip.y, clip.w, clip.h);
     }
 
     /// A imagem do fundo de uma caixa, talvez repetida.
@@ -313,10 +413,10 @@ impl Painter<'_> {
         }
     }
 
-    fn picture(&self, item: &Item, node: usize, y: i32) {
+    fn picture(&self, item: &Item, node: usize, y: i32, clip: Area) {
         let window = self.window;
         match self.page.pictures.get(&node) {
-            Some(shown) if shown.width == item.w => self.rows(shown, (item.x, y), Area { x: 0, y: BAR, w: window.width, h: window.height - BAR }),
+            Some(shown) if shown.width == item.w => self.rows(shown, (item.x, y), clip),
             // Ainda não chegou. Se já se sabe que não presta, também não se faz de conta.
             _ => window.fill(item.x, y, item.w, item.h, colors::BOX),
         }

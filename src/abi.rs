@@ -177,6 +177,11 @@ pub const PANEL_FADES: u64 = 1 << 32;
 pub const PANEL_ACROSS: u64 = 1 << 33;
 /// A partir daqui só se pinta dentro desta área.
 pub const CLIP: u64 = 8;
+/// Daqui para a frente pinta-se numa folha à parte, deste tamanho e desta cor, que ninguém vê.
+/// O (x, y) é o sítio da janela onde fica o canto dela.
+pub const LAYER: u64 = 9;
+/// Deita fora a última folha dessas e copia-a para o programa, um número 0xRRGGBB por ponto.
+pub const LAYER_TAKE: u64 = 10;
 
 /// Quanto se vê da cor (255 é toda), o raio dos cantos, os que ficam direitos (um bit cada:
 /// em cima à esquerda, em cima à direita, em baixo à direita, em baixo à esquerda) e a

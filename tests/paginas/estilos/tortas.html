@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="pt"><head><meta charset="utf-8"><title>Tortas e mexidas</title><style>
+body { margin: 10px; font: 16px/20px sans-serif; color: rgb(30, 30, 40); height: 700px; position: relative }
+.c { position: absolute; width: 100px; height: 60px; background: #dfe6e9 }
+/* Paradas a meio: o Chromium e nós temos de estar no mesmo sítio ao mesmo tempo. */
+.m { position: absolute; left: 0; width: 40px; height: 20px; animation: anda 1s -.3s paused both; background: #6c5ce7 }
+@keyframes anda { from { left: 0; background: #6c5ce7; color: red } to { left: 600px; background: #00b894; color: blue } }
+@keyframes passos { 0% { width: 40px } 25% { width: 400px; animation-timing-function: linear } 75% { transform: translate(100px, 50%) } to { width: 200px } }
+@keyframes gira { to { transform: rotate(360deg) } }
+@keyframes cresce { from { transform: scale(0.5) translate(20px) } to { transform: scale(2) translate(60px) } }
+</style></head><body>
+<div class="c" style="left: 20px; top: 20px; transform: rotate(20deg)">rodada<b>dentro</b></div>
+<div class="c" style="left: 180px; top: 20px; transform: scale(1.5, .5)"></div>
+<div class="c" style="left: 340px; top: 20px; transform: skewX(20deg); transform-origin: 0 0"></div>
+<div class="c" style="left: 500px; top: 20px; transform: rotate(-90deg) translate(-40px, 20px)"></div>
+<div class="c" style="left: 20px; top: 120px; transform: rotate(-10deg)"><div class="c" style="left: 30px; top: 10px; width: 40px; transform: rotate(30deg) scale(.8)"></div></div>
+<div class="c" style="left: 180px; top: 120px; transform: translate(-50%, 25%) scaleX(-1); transform-origin: right bottom"><p>virada</p></div>
+<div class="c" style="left: 340px; top: 120px; rotate: 45deg; scale: 1.2; translate: 10px 5px; transform: rotate(45deg)"></div>
+<div class="c" style="left: 500px; top: 120px; transform: matrix(1, .5, -.5, 1, 10, 20)"></div>
+<div class="c" style="left: 640px; top: 120px; transform: rotate(.125turn) translateX(10px) rotate(-.125turn)"></div>
+<div class="m" style="top: 240px">e</div>
+<div class="m" style="top: 270px; animation-timing-function: linear">l</div>
+<div class="m" style="top: 300px; animation-timing-function: ease-in">i</div>
+<div class="m" style="top: 330px; animation-timing-function: ease-in-out; animation-delay: -.8s">o</div>
+<div class="m" style="top: 360px; animation-timing-function: cubic-bezier(.68, -.55, .27, 1.55); animation-delay: -.2s">b</div>
+<div class="m" style="top: 390px; animation-timing-function: steps(4); animation-delay: -.6s">s</div>
+<div class="m" style="top: 420px; animation-timing-function: steps(3, jump-start); animation-delay: -.4s">j</div>
+<div class="m" style="top: 450px; animation-iteration-count: 3; animation-direction: alternate; animation-delay: -1.3s">a</div>
+<div class="m" style="top: 480px; animation-direction: reverse; animation-delay: -.1s">r</div>
+<div class="m" style="top: 510px; animation-iteration-count: 1.5; animation-delay: -5s; animation-play-state: running">f</div>
+<div class="m" style="top: 540px; animation: passos 2s -.4s paused">p</div>
+<div class="m" style="top: 570px; animation: passos 2s -1.2s paused linear">q</div>
+<div class="m" style="top: 600px; left: 300px; animation: gira 1s -.125s linear infinite paused">g</div>
+<div class="m" style="top: 640px; left: 300px; animation: cresce 1s -.5s linear infinite paused">c</div>
+<div class="m" style="top: 600px; left: 500px; animation: gira 4s -.5s linear infinite paused, anda 1s -.9s paused">d</div>
+</body></html>

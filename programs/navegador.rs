@@ -7,6 +7,8 @@ extern crate alloc;
 
 #[macro_use]
 mod system;
+#[path = "navegador/bend.rs"]
+mod bend;
 #[path = "navegador/boxes.rs"]
 mod boxes;
 #[path = "navegador/css/mod.rs"]
@@ -83,6 +85,9 @@ const SCROLL: i32 = 12;
 const STEP: i32 = 60;
 /// Os milésimos entre dois desenhos da janela.
 const FRAME: u64 = 30;
+/// O mesmo para o que as folhas de estilo mexem: a que se vê, e a que está fora da janela.
+const MOVE: u64 = 16;
+const FAR_MOVE: u64 = 400;
 /// Quantas páginas para trás ficam guardadas.
 const MAX_BACK: usize = 20;
 /// Limites das imagens: quantas por página, e quantos pontos cada uma.
@@ -333,6 +338,8 @@ struct Browser {
     hover: Option<usize>,
     /// Falso se o rato ou a página mudaram de sítio desde a última vez que se viu.
     is_felt: bool,
+    /// Quando é que as animações podem andar outra vez.
+    next_move: u64,
     /// Onde estavam o cursor e o rato quando se arrumou a página.
     felt: (Option<usize>, Option<usize>),
     closed: bool,
@@ -557,6 +564,7 @@ impl Browser {
             shape: abi::POINTER_ARROW,
             hover: None,
             is_felt: true,
+            next_move: 0,
             felt: (None, None),
             closed: false,
             is_old: true,
@@ -746,6 +754,32 @@ impl Browser {
         let mut around = core::iter::successors(Some(node), |node| document.nodes[*node].parent);
         let link = around.find_map(|node| document.nodes[node].attribute("href").filter(|_| document.nodes[node].name == "a"))?;
         self.page.join(link).map(|place| place.show())
+    }
+
+    /// Mexe o que se estiver a mexer.
+    fn animate(&mut self) {
+        let began = system::time();
+        if self.page.styles.next(began) != Some(0) {
+            return self.tell_moves();
+        }
+        // O que não se vê só anda de vez em quando.
+        let (top, bottom) = (self.page.scroll - 60, self.page.scroll + self.window.height + 60);
+        let is_near = self.page.styles.movers().any(|node| page::place(&self.page.document, &self.page.layout, node).is_none_or(|area| area.y < bottom && area.y + area.h > top));
+        if self.page.step(self.view(), self.felt) {
+            self.scroll_by(0);
+            self.draw();
+            self.is_old = false;
+        }
+        // Numa página pesada, metade do tempo fica sempre para o resto.
+        let now = system::time();
+        self.next_move = now + (now - began).max(if is_near { MOVE } else { FAR_MOVE });
+        self.tell_moves();
+    }
+
+    /// Quanto se pode esperar sem deixar nada parado a meio.
+    fn stillness(&self) -> u64 {
+        let now = system::time();
+        self.page.styles.next(now).map_or(u64::MAX, |left| left.max(self.next_move.saturating_sub(now)))
     }
 
     /// Arruma a página outra vez, se alguma regra quiser saber por onde anda o rato ou o cursor.
@@ -1509,11 +1543,14 @@ impl Browser {
             // fica a ver as letras chegarem atrasadas.
             let is_loading = !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()) })) else {
                 if !self.is_felt {
                     self.feel();
                 }
                 let is_time = system::time() >= drawn + FRAME;
+                if !self.is_old && system::time() >= self.next_move {
+                    self.animate();
+                }
                 if !(self.is_old && is_time) && self.work() {
                     continue;
                 }

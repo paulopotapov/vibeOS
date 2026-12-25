@@ -7,6 +7,8 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::moves::Motion;
+use super::turn::{self, Matrix, Step};
 use super::values::{self, color, function, length, parts, plain, words, Color, Length, Units, CLEAR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -402,6 +404,12 @@ pub enum Cursor {
     Beam,
 }
 
+/// Um ângulo, em graus.
+pub fn degrees(text: &str) -> Option<f32> {
+    let units = [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / core::f32::consts::PI), ("turn", 360.0), ("", 1.0)];
+    units.iter().find_map(|(unit, size)| Some(text.strip_suffix(unit)?.trim().parse::<f32>().ok()? * size))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Letters {
     pub size: f32,
@@ -488,7 +496,12 @@ pub struct Look {
     pub vertical: Level,
     pub ratio: Option<f32>,
     pub content: Option<Rc<str>>,
-    pub shift: [Length; 2],
+    /// O que pedem `translate`, `rotate` e `scale`, e depois o que pede `transform`.
+    pub moves: [Option<Step>; 3],
+    pub turns: Vec<Step>,
+    /// À volta de que sítio roda e encolhe.
+    pub origin: [Length; 2],
+    pub motion: Option<Rc<Motion>>,
     pub fit: Fit,
     /// Cortado até não se ver nada, para só ser lido em voz alta.
     pub is_clipped: bool,
@@ -591,13 +604,48 @@ impl Look {
             vertical: Level::Baseline,
             ratio: None,
             content: None,
-            shift: [NONE; 2],
+            moves: [None, None, None],
+            turns: Vec::new(),
+            origin: [Length::Sum(0.0, 0.5), Length::Sum(0.0, 0.5)],
+            motion: None,
             fit: Fit::Fill,
             is_clipped: false,
             is_under: false,
             is_struck: false,
             is_dressed: false,
         }
+    }
+
+    /// Quanto sai do sítio e para onde vai cada ponto, com tudo o que a página pediu.
+    fn turned(&self) -> ([Length; 2], Matrix) {
+        turn::sum(self.moves.iter().flatten().chain(&self.turns))
+    }
+
+    /// Quanto sai do sítio, se medir isto.
+    pub fn shift(&self, (w, h): (i32, i32)) -> (i32, i32) {
+        if !self.is_turned() {
+            return (0, 0);
+        }
+        let ([x, y], _) = self.turned();
+        (super::dots(x.or_zero(w as f32)), super::dots(y.or_zero(h as f32)))
+    }
+
+    /// Para onde vai cada ponto, se rodar ou mudar de tamanho.
+    pub fn bend(&self) -> Option<Matrix> {
+        Some(self.turned().1).filter(|matrix| self.is_turned() && *matrix != turn::STRAIGHT)
+    }
+
+    /// Como fica torta, se foi só nisso que mudou desde `old`.
+    pub fn bent_from(&self, old: &Look) -> Option<Matrix> {
+        let is_solid = |[a, b, c, d]: &Matrix| (a * d - b * c).abs() > 1e-4;
+        let bend = old.bend().filter(is_solid).and(self.bend()).filter(is_solid)?;
+        let is_same = self.turned().0 == old.turned().0 && *old == Look { moves: old.moves.clone(), turns: old.turns.clone(), ..self.clone() };
+        is_same.then_some(bend)
+    }
+
+    /// A página mexeu-lhe com `transform` ou parecidos.
+    pub fn is_turned(&self) -> bool {
+        !self.turns.is_empty() || self.moves.iter().any(Option::is_some)
     }
 
     /// A cor que o fundo tem mesmo.
@@ -1312,27 +1360,19 @@ impl Look {
                     }
                 }
             }
-            "transform" | "translate" => {
-                self.shift = [NONE; 2];
-                let mut move_by = |inside: &str, sign: u8, axis: Option<usize>| -> Option<()> {
-                    for (at, one) in split_numbers(inside, sign).into_iter().take(2).enumerate() {
-                        self.shift[axis.unwrap_or(at).min(1)] = measure(one)?;
-                    }
-                    Some(())
-                };
-                if name == "translate" {
-                    return if value == "none" { Some(()) } else { move_by(value, b' ', None) };
-                }
-                for word in words(value) {
-                    match function(word) {
-                        Some(("translate" | "translate3d", inside)) => move_by(inside, b',', None)?,
-                        Some(("translateX", inside)) => move_by(inside, b',', Some(0))?,
-                        Some(("translateY", inside)) => move_by(inside, b',', Some(1))?,
-                        // Encolhido até não se ver.
-                        Some(("scale" | "scaleX" | "scaleY", "0")) => self.opacity = 0.0,
-                        _ => {}
-                    }
-                }
+            "transform" | "-webkit-transform" | "-ms-transform" => self.turns = turn::read(value, units)?,
+            "translate" => {
+                let all = if value == "none" { Vec::new() } else { words(value).into_iter().map(measure).collect::<Option<Vec<_>>>()? };
+                self.moves[0] = (!all.is_empty()).then(|| Step::Move([0, 1].map(|at| all.get(at).cloned().unwrap_or(NONE))));
+            }
+            "rotate" => self.moves[1] = if value == "none" { None } else { Some(Step::Rotate(degrees(words(value).last()?)?)) },
+            "scale" => {
+                let all = if value == "none" { Vec::new() } else { words(value).into_iter().map(plain).collect::<Option<Vec<_>>>()? };
+                self.moves[2] = all.first().map(|first| Step::Scale([*first, *all.get(1).unwrap_or(first)]));
+            }
+            "transform-origin" | "-webkit-transform-origin" => self.origin = Spread::place(value, units)?,
+            _ if ["transition", "animation"].iter().any(|start| name.trim_start_matches("-webkit-").starts_with(start)) => {
+                Rc::make_mut(self.motion.get_or_insert_with(Rc::default)).set(name.trim_start_matches("-webkit-"), value)?;
             }
             "clip" => self.is_clipped = function(value).is_some_and(|(_, inside)| split_numbers(&inside.replace(' ', ","), b',').iter().all(|side| matches!(measure(side), Some(Length::Sum(points, _)) if points.abs() <= 1.0))),
             "clip-path" => self.is_clipped = matches!(&value.replace(' ', "")[..], "inset(50%)" | "inset(100%)"),
@@ -1400,7 +1440,7 @@ impl Look {
             "word-break" => to.breaks = from.breaks,
             "visibility" => to.is_visible = from.is_visible,
             "cursor" => to.cursor = from.cursor,
-            _ if is_pen(name) => to.pen = from.pen.clone(),
+            _ if is_pen(name) || name == "pen" => to.pen = from.pen.clone(),
             "list-style" | "list-style-type" => to.mark = from.mark,
             "border-collapse" => to.is_collapsed = from.is_collapsed,
             "border-spacing" => to.spacing = from.spacing,
@@ -1438,7 +1478,11 @@ impl Look {
             "opacity" => self.opacity = other.opacity,
             "vertical-align" => self.vertical = other.vertical,
             "content" => self.content = other.content.clone(),
-            "transform" => self.shift = other.shift.clone(),
+            "transform" => self.turns = other.turns.clone(),
+            "translate" => self.moves[0] = other.moves[0].clone(),
+            "rotate" => self.moves[1] = other.moves[1].clone(),
+            "scale" => self.moves[2] = other.moves[2].clone(),
+            "transform-origin" => self.origin = other.origin.clone(),
             "clip" | "clip-path" => self.is_clipped = other.is_clipped,
             "flex" => (self.grow, self.shrink, self.basis) = (other.grow, other.shrink, other.basis.clone()),
             "justify-content" => self.justify = other.justify,
@@ -1633,6 +1677,13 @@ impl Look {
             "align-self" => word(self.own, "auto"),
             "row-gap" => measure(&self.gap[0], "normal"),
             "column-gap" => measure(&self.gap[1], "normal"),
+            _ if name.starts_with("transition") || name.starts_with("animation") => self.motion.as_deref().unwrap_or(&Motion::default()).show(name)?,
+            "transform" if self.turns.is_empty() => text("none"),
+            "transform" => {
+                let (shift, [a, b, c, d]) = turn::sum(self.turns.iter());
+                let [x, y] = shift.map(|one| values_round(one.or_zero(0.0)));
+                format!("matrix({}, {}, {}, {}, {x}, {y})", values_round(a), values_round(b), values_round(c), values_round(d))
+            }
             "content" => self.content.as_ref().map_or(text("normal"), |content| format!("\"{content}\"")),
             _ => {
                 if let Some(side) = name.strip_prefix("margin-").and_then(side_of) {

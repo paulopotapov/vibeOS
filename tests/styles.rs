@@ -62,6 +62,7 @@ fn boxes_are_where_chromium_puts_them() {
         ("icones", include_str!("paginas/estilos/icones.html"), include_str!("paginas/estilos/icones.txt")),
         ("soltas", include_str!("paginas/estilos/soltas.html"), include_str!("paginas/estilos/soltas.txt")),
         ("tabelas", include_str!("paginas/estilos/tabelas.html"), include_str!("paginas/estilos/tabelas.txt")),
+        ("tortas", include_str!("paginas/estilos/tortas.html"), include_str!("paginas/estilos/tortas.txt")),
     ];
     let mut wrong = Vec::new();
     for (name, source, theirs) in pages {

@@ -113,6 +113,7 @@ abrir /exemplos/cafe.html
 
 - Os desenhos e os ícones aparecem, dentro e fora dos botões.
 - Os menus que se abrem com o rato por cima abrem-se, e os botões mudam de cor. O rato fica uma mão em cima do que dá para carregar.
+- O que se mexe, mexe-se: cores que mudam devagar, caixas que entram a deslizar, coisas que rodam ou crescem. Quando está tudo parado, o computador descansa.
 - Em cima de uma ligação, vê-se ao fundo para onde ela vai, antes de carregares.
 - Uma página que não peça cor nenhuma aparece simples, com as letras e as cores do vibeOS.
 - Se encolheres a janela, as colunas passam para baixo umas das outras, se o site estiver preparado para isso.
@@ -139,7 +140,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 
 ## O que ainda falta
 
-- As coisas que se mexem sozinhas (animações).
+- As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
 - As letras próprias de cada site: aqui usam-se sempre as do vibeOS.
 - Vídeo e som dentro das páginas.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.

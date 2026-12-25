@@ -64,6 +64,8 @@ pub struct World {
     turn: u32,
     pub focus: Option<usize>,
     pub hover: Option<usize>,
+    /// Que horas eram quando os programas começaram a correr, em milésimos.
+    pub time: u64,
     /// O tamanho da folha e das letras, e o que se vê dela.
     pub width: i32,
     pub height: i32,
@@ -85,7 +87,7 @@ pub struct World {
 
 impl World {
     fn now(&self) -> Now<'_> {
-        Now { focus: self.focus, hover: self.hover, values: Some(&self.values) }
+        Now { focus: self.focus, hover: self.hover, values: Some(&self.values), time: self.time }
     }
 
     pub fn new(document: Document) -> Self {
@@ -104,7 +106,7 @@ impl World {
     }
 
     pub fn arrange(&mut self) {
-        let now = Now { focus: self.focus, hover: self.hover, values: Some(&self.values) };
+        let now = Now { focus: self.focus, hover: self.hover, values: Some(&self.values), time: self.time };
         let view = self.view();
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.layout.hold(self.scroll);

@@ -16,6 +16,13 @@ nav a { color: var(--cafe); text-decoration: none; }
 .capa h1 { margin: 0; font-size: 44px; }
 .bebidas { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; padding: 28px 24px; }
 .bebida { padding: 20px; background: white; border-top: 6px solid var(--cor); border-radius: 14px; box-shadow: 0 4px 14px rgba(111, 78, 55, .2); }
+/* O que muda muda devagar, e as caixas chegam umas atrás das outras. */
+.bebida, button { transition: transform .2s, background-color .2s, box-shadow .2s; }
+.bebida:hover { transform: translateY(-4px); box-shadow: 0 10px 22px rgba(111, 78, 55, .3); }
+.escolhida h3 svg { transform: rotate(-12deg) scale(1.15); }
+h3 svg { transition: transform .3s cubic-bezier(.3, 1.8, .5, 1); }
+@keyframes chega { from { opacity: 0; transform: translateY(24px); } }
+.bebida { animation: chega .5s ease-out backwards; animation-delay: var(--espera); }
 .bebida h3 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--cor); }
 .bebida.escolhida { background: #ebfbee; }
 button { padding: 8px 16px; font-size: 16px; color: white; background: var(--cafe); border: 0; border-radius: 99px; cursor: pointer; }
@@ -59,6 +66,7 @@ for (const [nome, preco, cor, desenho] of bebidas) {
   const caixa = document.createElement("div");
   caixa.className = "bebida";
   caixa.style.setProperty("--cor", cor);
+  caixa.style.setProperty("--espera", lista.children.length * 80 + "ms");
   caixa.innerHTML = `<h3><svg><use href="#${desenho}"/></svg> ${nome}</h3><p>${euros(preco)}</p><button></button>`;
   const botao = caixa.querySelector("button");
   const mostra = () => {

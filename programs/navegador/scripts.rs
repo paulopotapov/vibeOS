@@ -4,6 +4,7 @@
 use alloc::collections::VecDeque;
 use core::cell::{Cell, RefCell};
 
+use super::css::moves::Told;
 use super::dom::{self, Wish, World};
 use super::http::Share;
 use super::js::machine::Machine;
@@ -218,7 +219,7 @@ impl Browser {
         let (machine, bridge) = (&mut script.machine, script.bridge);
         let world = dom::world(machine);
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
-        world.hover = self.hover;
+        (world.hover, world.time) = (self.hover, system::time());
         world.address = full(&self.page.trail[self.page.step]);
         world.url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
         self.lend(world);
@@ -401,6 +402,7 @@ impl Browser {
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
         world.address = full(&self.page.trail[self.page.step]);
         world.random = Some(|| system::random(u64::MAX));
+        world.time = system::time();
         self.recall();
         self.lend(&mut world);
         let floor = system::stack_limit() + SPARE_STACK;
@@ -753,6 +755,22 @@ impl Browser {
         self.script(|machine, bridge| {
             let node = hover.map_or(Thing::Null, |node| dom::wrap(machine, node));
             dom::ask(machine, bridge, "point", &[node, place.0.into(), (place.1 - BAR).into()])
+        });
+    }
+
+    /// O que se mexia na página e acabou, ou começou.
+    pub fn tell_moves(&mut self) {
+        let told = self.page.styles.told();
+        if told.is_empty() || self.page.script.is_none() {
+            return;
+        }
+        self.script(|machine, bridge| {
+            for Told { node, part, event, name, time } in told {
+                let node = dom::wrap(machine, node);
+                let part = ["", "::before", "::after"][usize::from(part)];
+                dom::ask(machine, bridge, "moved", &[node, event.into(), name[..].into(), f64::from(time).into(), part.into()])?;
+            }
+            Ok(())
         });
     }
 

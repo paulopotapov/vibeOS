@@ -13,6 +13,7 @@ use core::ops::Range;
 
 use crate::abi::{LOADED, LOADED_END};
 use crate::arch::IrqGuard;
+use crate::canvas::Canvas;
 use crate::debug::{self, Order, Register, Stopped};
 use crate::desktop::Window;
 use crate::elf;
@@ -112,6 +113,8 @@ pub struct Program {
     pub can_copy: bool,
     /// Já pode abrir um menu, porque houve um clique.
     pub can_ask: bool,
+    /// As folhas à parte onde está a pintar, e onde fica o canto de cada uma.
+    pub layers: Vec<(Canvas, (i32, i32))>,
     /// Os nomes do último menu que abriu.
     pub menu: Vec<String>,
     /// Para saber onde gasta o tempo.
@@ -189,6 +192,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         can_paste: false,
         can_copy: false,
         can_ask: false,
+        layers: Vec::new(),
         menu: Vec::new(),
         watch: None,
         entry: program.entry,

@@ -14,6 +14,7 @@ use super::css::look::{Align, Display, Level, Line, Look, Overflow, Position, Si
 use super::css::values::{fade, over, Length};
 use super::css::{dots, measure, View};
 use super::html::Document;
+use super::bend::Bend;
 use super::page::{self, colors, is_space, Area, Dress, Field, Hold, Item, Kind, Layout, Panel, Pin};
 
 /// O sítio da pilha a partir do qual já não se vai mais fundo.
@@ -233,6 +234,8 @@ struct Layouter<'a> {
     fade: Cell<f32>,
     /// As caixas que ficam presas quando a página desliza.
     pins: RefCell<Vec<Held>>,
+    /// As que a página roda ou muda de tamanho.
+    bends: RefCell<Vec<Bend>>,
 }
 
 /// Arruma as caixas todas numa folha.
@@ -240,7 +243,7 @@ pub fn arrange(document: &Document, root: &Shape, view: View, is_paper: bool) ->
     let page_width = view.width;
     let room = if is_paper { (page_width - 2 * page::MARGIN).clamp(60, page::MAX_WIDTH) } else { page_width.max(60) };
     let paper = page_color(root, is_paper);
-    let layouter = Layouter { document, view, work: Cell::new(0), behind: Cell::new(paper), fade: Cell::new(1.0), pins: RefCell::default() };
+    let layouter = Layouter { document, view, work: Cell::new(0), behind: Cell::new(paper), fade: Cell::new(1.0), pins: RefCell::default(), bends: RefCell::default() };
     let height = (!is_paper).then_some(view.height);
     let mut all = layouter.block(root, &Room { width: room, height, own_width: Some(room), ..Room::default() }, None);
     let away = core::mem::take(&mut all.away);
@@ -250,9 +253,15 @@ pub fn arrange(document: &Document, root: &Shape, view: View, is_paper: bool) ->
     let mut places = BTreeMap::new();
     let mut held = Vec::new();
     let pins = layouter.pins.take();
+    let mut bends = layouter.bends.take();
     let mut items = Vec::with_capacity(all.items.len());
     let mut bottom = all.h + y;
     for mut item in all.items {
+        if let Kind::Bend(number) = item.kind {
+            let bend = &mut bends[number as usize - 1];
+            (bend.area, bend.clip, bend.pin) = (Area { x: item.x, y: item.y, w: item.w, h: item.h }, item.clip, item.pin);
+            continue;
+        }
         if item.kind == Kind::Anchor {
             let node = item.source;
             // Os que vão no meio do texto só dizem onde começam.
@@ -269,6 +278,8 @@ pub fn arrange(document: &Document, root: &Shape, view: View, is_paper: bool) ->
                 continue;
             }
             (item.w, item.h, item.node) = (0, 0, Some(node));
+        } else if item.bend > 0 {
+            // Só depois de rodar é que se sabe onde fica.
         } else if item.x + item.w <= 0 || item.y + item.h < 0 || item.x > FAR || item.clip.is_some_and(|clip| clip.w <= 0 || clip.h <= 0) {
             // Muitas páginas escondem coisas pondo-as muito longe.
             continue;
@@ -293,7 +304,7 @@ pub fn arrange(document: &Document, root: &Shape, view: View, is_paper: bool) ->
         Hold::Edge { top: one.top, bottom: one.bottom, area: place, up: (place.y - holder.y).max(0), down: (holder.y + holder.h - place.y - place.h).max(0) }
     };
     let pins = pins.iter().map(|one| Pin { hold: hold(one), moved: 0 }).collect();
-    Layout { pins, held, view: view.height, items, order, places, looks: Vec::new(), width: page_width, height: bottom + if is_paper { 2 * page::MARGIN } else { 0 }, paper }
+    Layout { pins, bends, held, view: view.height, items, order, places, looks: Vec::new(), extras: Default::default(), width: page_width, height: bottom + if is_paper { 2 * page::MARGIN } else { 0 }, paper }
 }
 
 /// A cor da folha: a que a página der à etiqueta de fora, ou à seguinte.
@@ -350,8 +361,11 @@ impl<'a> Layouter<'a> {
         let asked = asked.or_else(|| look.ratio.map(|ratio| hold_height(dots(width as f32 / ratio))));
         let least = whole_size(look, &look.height[1], room.height, down).map_or(0, |h| (h - down).max(0));
 
+        let first_bend = self.bends.borrow().len();
         let (behind, fading) = (self.behind.get(), self.fade.get());
-        self.fade.set(fading * look.opacity);
+        // Encolhida até não ter lados, não se vê.
+        let is_flat = look.bend().is_some_and(|[a, b, c, d]| (a * d - b * c).abs() < 1e-4);
+        self.fade.set(if is_flat { 0.0 } else { fading * look.opacity });
         if look.fill() >> 24 != 0 || look.gradient.is_some() {
             let paper = look.gradient.map_or(look.fill(), |gradient| super::css::values::mix(gradient.from, gradient.to, 0.5));
             self.behind.set(self.ink(paper));
@@ -428,10 +442,12 @@ impl<'a> Layouter<'a> {
         whole.items.append(&mut inside.items);
         whole.away = inside.away;
         whole.had_away = inside.had_away;
-        let is_holder = look.position != Position::Static || look.shift != [Length::ZERO; 2];
+        let is_holder = look.position != Position::Static || look.is_turned();
         if is_holder && !whole.away.is_empty() {
             let (stays, mine) = whole.away.drain(..).partition(|away| away.shape.look.position == Position::Fixed);
             whole.away = stays;
+            // Presa à janela, mas dentro de uma caixa que a página mexe, é a esta que se prende.
+            let mine = if look.is_turned() { mine.into_iter().chain(whole.away.drain(..)).collect() } else { mine };
             whole.had_away = true;
             let [top, right, bottom, left] = edges.border;
             self.settle(&mut whole, mine, Area { x: left, y: top, w: width - left - right, h: h - top - bottom });
@@ -452,9 +468,26 @@ impl<'a> Layouter<'a> {
             let own = whole.own;
             cut(&mut whole.items, own, area);
         }
+        if let Some(matrix) = look.bend().filter(|_| !is_flat) {
+            self.bend(matrix, shape, first_bend, &mut whole);
+        }
         self.lift(look, &mut whole);
         self.pin(shape, &mut whole);
         whole
+    }
+
+    /// Tudo o que está nesta caixa passa a rodar com ela. As que já rodavam lá dentro são as que
+    /// se juntaram desde `first`.
+    fn bend(&self, matrix: [f32; 4], shape: &Shape, first: usize, whole: &mut Fragment<'_>) {
+        let mut bends = self.bends.borrow_mut();
+        let number = bends.len() as u32 + 1;
+        bends[first..].iter_mut().filter(|bend| bend.parent == 0).for_each(|bend| bend.parent = number);
+        whole.items.iter_mut().filter(|item| item.bend == 0).for_each(|item| item.bend = number);
+        let node = (!shape.is_loose).then_some(shape.node);
+        bends.push(Bend { node, matrix, origin: shape.look.origin.clone(), ..Bend::default() });
+        // Diz onde ela ficou e o que a corta, e por isso já não é das que estão lá dentro.
+        whole.items.insert(0, self.item(Area { x: 0, y: 0, w: whole.w, h: whole.h }, None, shape.node, Kind::Bend(number)));
+        whole.own += 1;
     }
 
     /// Toma nota do que não desliza com a página.
@@ -474,13 +507,12 @@ impl<'a> Layouter<'a> {
     }
 
     fn item(&self, area: Area, node: Option<usize>, source: usize, kind: Kind) -> Item {
-        Item { x: area.x, y: area.y, w: area.w, h: area.h, node, source, kind, before: "\n", layer: 0.0, clip: None, pin: 0 }
+        Item { x: area.x, y: area.y, w: area.w, h: area.h, node, source, kind, before: "\n", layer: 0.0, clip: None, pin: 0, bend: 0 }
     }
 
     /// Tira uma caixa do sítio dela, se a página pedir, e põe-na por cima ou por baixo das outras.
     fn lift(&self, look: &Look, whole: &mut Fragment<'_>) {
-        let own = |at: usize, size: i32| measure(&look.shift[at], Some(size)).unwrap_or(0);
-        let (mut x, mut y) = (own(0, whole.w), own(1, whole.h));
+        let (mut x, mut y) = look.shift((whole.w, whole.h));
         let is_moved = look.position != Position::Static;
         if look.position == Position::Relative {
             let inset = |side: usize, size: i32| measure(&look.inset[side], Some(size));
@@ -489,7 +521,7 @@ impl<'a> Layouter<'a> {
         }
         whole.shift(x, y);
         let level = look.level.filter(|_| is_moved);
-        if level.is_none() && look.opacity >= 1.0 {
+        if level.is_none() && look.opacity >= 1.0 && !look.is_turned() {
             if is_moved {
                 whole.items.iter_mut().filter(|item| item.layer == 0.0).for_each(|item| item.layer = 0.1);
             }
@@ -1564,7 +1596,7 @@ impl<'a> Layouter<'a> {
             }
             one.items[..own].iter_mut().for_each(|item| item.h = h);
             let (x, y) = (lefts[cell.column], tops[cell.row]);
-            if let Some(item) = one.items.iter_mut().find(|item| !matches!(item.kind, Kind::Anchor | Kind::Fill(_) | Kind::Panel(_))).filter(|_| cell.column > 0) {
+            if let Some(item) = one.items.iter_mut().find(|item| !matches!(item.kind, Kind::Anchor | Kind::Bend(_) | Kind::Fill(_) | Kind::Panel(_))).filter(|_| cell.column > 0) {
                 item.before = "\t";
             }
             out.first = out.first.or(one.first.map(|line| line + y + shift));
@@ -1601,20 +1633,22 @@ fn cut(items: &mut Vec<Item>, own: usize, area: Area) {
     let mut at = 0;
     items.retain_mut(|item| {
         at += 1;
-        if at <= own {
+        // O que está numa caixa torta corta-se só depois de ela rodar.
+        if at <= own || item.bend > 0 {
             return true;
         }
-        let is_inside = item.x >= area.x && item.y >= area.y && item.x + item.w <= area.x + area.w && item.y + item.h <= area.y + area.h;
+        let is_inside = !matches!(item.kind, Kind::Bend(_)) && item.x >= area.x && item.y >= area.y && item.x + item.w <= area.x + area.w && item.y + item.h <= area.y + area.h;
         if is_inside && item.clip.is_none() {
             return true;
         }
         if item.kind == Kind::Anchor {
             return true;
         }
+        let is_mark = matches!(item.kind, Kind::Bend(_));
         let clip = item.clip.map_or(area, |clip| clip.meet(area));
         item.clip = Some(clip);
         let seen = clip.meet(Area { x: item.x, y: item.y, w: item.w, h: item.h.max(1) });
-        seen.w > 0 && seen.h > 0
+        is_mark || seen.w > 0 && seen.h > 0
     });
 }
 
@@ -2476,7 +2510,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let color = layouter.ink(letters.color);
         layouter.behind.set(behind);
         let (bold, struck, under) = (letters.weight >= 600, letters.is_struck, letters.is_under);
-        if let Some(Item { x: before, y: other_y, w: other_w, node: other_link, source, kind: Kind::Text { text: old, size: other, bold: was_bold, color: old_color, struck: was_struck, under: was_under }, .. }) = self.out.items.last_mut() {
+        if let Some(Item { x: before, y: other_y, w: other_w, node: other_link, source, kind: Kind::Text { text: old, size: other, bold: was_bold, color: old_color, struck: was_struck, under: was_under }, bend: 0, .. }) = self.out.items.last_mut() {
             let is_same = (*other_y, *other_link, *source, *other, *was_bold, *old_color, *was_struck, *was_under) == (y, link, node, size, bold, color, struck, under);
             if is_same && *before + *other_w + gap == x && (gap == 0 || gap == size / 2) {
                 if gap > 0 {

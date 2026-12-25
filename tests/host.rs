@@ -10,6 +10,8 @@ mod browser;
 mod drawings;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
+#[path = "../programs/navegador/bend.rs"]
+mod bend;
 #[path = "../programs/navegador/boxes.rs"]
 mod boxes;
 #[path = "../programs/navegador/css/mod.rs"]
@@ -43,6 +45,7 @@ mod saved;
 mod svg;
 #[path = "../src/picture/mod.rs"]
 mod picture;
+mod moves;
 mod reading;
 mod styles;
 mod scripts;

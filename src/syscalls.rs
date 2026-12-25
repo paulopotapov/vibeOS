@@ -293,6 +293,12 @@ impl Program {
     fn window(&mut self) -> Result<&mut Window, i64> {
         self.window.as_deref_mut().ok_or(REFUSED)
     }
+
+    /// Onde se pinta agora: na janela, ou na folha à parte que está aberta.
+    fn surface(&mut self) -> Result<&mut Canvas, i64> {
+        let window = self.window.as_deref_mut().ok_or(REFUSED)?;
+        Ok(self.layers.last_mut().map_or(&mut window.canvas, |(canvas, _)| canvas))
+    }
 }
 
 fn read_line(program: &mut Program, address: u64, room: u64, prompt: (u64, u64)) -> Answer {
@@ -452,6 +458,14 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
     if [x, y, w, h].iter().any(|value| value.unsigned_abs() > 1 << 15) {
         return Err(BAD_ARGUMENT);
     }
+    let (left, top) = program.layers.last().map_or((0, 0), |(_, corner)| *corner);
+    match shape {
+        LAYER => return open_layer(program, (x, y), (w, h), color),
+        LAYER_TAKE => return take_layer(program, data, len),
+        _ => {}
+    }
+    // Numa folha à parte conta-se na mesma a partir do canto da janela.
+    let (x, y) = (x - left, y - top);
     let area = Rect::new(x, y, w, h);
     match shape {
         TEXT => {
@@ -460,7 +474,7 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
                 return Err(BAD_ARGUMENT);
             }
             let mut glyphs = desktop::glyphs();
-            program.window()?.canvas.text(&mut glyphs, x, y, &text, Style { height: h as usize, bold: w & 1 == 1, color });
+            program.surface()?.text(&mut glyphs, x, y, &text, Style { height: h as usize, bold: w & 1 == 1, color });
         }
         PIXELS | SPRITE => {
             if area.is_empty() || len != w as u64 * h as u64 {
@@ -471,24 +485,57 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
             pixels.try_reserve_exact(len as usize).map_err(|_| NO_ROOM)?;
             let top = if shape == SPRITE { 0xffff_ffff } else { 0xff_ffff };
             pixels.extend(data.chunks_exact(4).map(|dot| u32::from_le_bytes([dot[0], dot[1], dot[2], dot[3]]) & top));
-            let canvas = &mut program.window()?.canvas;
+            let canvas = program.surface()?;
             if shape == SPRITE {
                 canvas.blend(&pixels, w, x, y);
             } else {
                 canvas.copy(&Canvas::from_pixels(w, h, pixels), x, y);
             }
         }
-        FILL => program.window()?.canvas.fill(area, color),
-        ROUNDED => program.window()?.canvas.rounded(area, 8, color, 255),
-        CIRCLE if w >= 0 => program.window()?.canvas.circle(x, y, w, color),
-        LINE => program.window()?.canvas.line((x, y), (w, h), color),
+        FILL => program.surface()?.fill(area, color),
+        ROUNDED => program.surface()?.rounded(area, 8, color, 255),
+        CIRCLE if w >= 0 => program.surface()?.circle(x, y, w, color),
+        LINE => program.surface()?.line((x, y), (w - left, h - top), color),
         PANEL => {
             let (alpha, radius, edge) = (data as u32 & 0xff, data as i32 >> 8 & 0xfff, (data >> 20) as i32 & 0xfff);
             let to = if len & PANEL_FADES != 0 { len as u32 & 0xff_ffff } else { color };
-            program.window()?.canvas.panel(area, (radius, (data >> 32) as u8), edge, Paint { from: color, to, is_across: len & PANEL_ACROSS != 0, alpha });
+            program.surface()?.panel(area, (radius, (data >> 32) as u8), edge, Paint { from: color, to, is_across: len & PANEL_ACROSS != 0, alpha });
         }
-        CLIP => program.window()?.canvas.set_clip(area),
+        CLIP => program.surface()?.set_clip(area),
         _ => return Err(BAD_ARGUMENT),
     }
     Ok(0)
 }
+
+/// As folhas à parte que um programa pode ter abertas umas dentro das outras, e o tamanho delas.
+const MAX_LAYERS: usize = 6;
+const MAX_LAYER: i32 = 1 << 22;
+
+fn open_layer(program: &mut Program, corner: (i32, i32), (w, h): (i32, i32), color: u32) -> Answer {
+    program.window()?;
+    if w <= 0 || h <= 0 || w > 1 << 14 || h > 1 << 14 || w * h > MAX_LAYER || program.layers.len() >= MAX_LAYERS {
+        return Err(BAD_ARGUMENT);
+    }
+    let count = (w * h) as usize;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(count).map_err(|_| NO_ROOM)?;
+    pixels.resize(count, color & 0xff_ffff);
+    program.layers.push((Canvas::from_pixels(w, h, pixels), corner));
+    Ok(0)
+}
+
+fn take_layer(program: &mut Program, address: u64, len: u64) -> Answer {
+    let (canvas, _) = program.layers.pop().ok_or(REFUSED)?;
+    let pixels = canvas.into_pixels();
+    let mut row = Vec::with_capacity(PAGE_OF_DOTS * 4);
+    for (at, dots) in pixels[..pixels.len().min(len as usize)].chunks(PAGE_OF_DOTS).enumerate() {
+        row.clear();
+        row.extend(dots.iter().flat_map(|dot| dot.to_le_bytes()));
+        let start = (address as usize).checked_add(at * PAGE_OF_DOTS * 4).ok_or(BAD_ARGUMENT)?;
+        program.space.write(start, &row).ok_or(BAD_ARGUMENT)?;
+    }
+    Ok(pixels.len() as i64)
+}
+
+/// Quantos pontos se copiam de cada vez para o programa.
+const PAGE_OF_DOTS: usize = 1024;

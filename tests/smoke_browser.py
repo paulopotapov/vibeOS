@@ -282,6 +282,29 @@ def run(qemu: str, image: str, folder: str) -> None:
         check("e não se fecha quando se vai para dentro dele", size(0x246813) > 100 * 40 - 400, size(0x246813))
         went("dá para carregar", "/nunca", lambda: vm.click(x + 140, y + 46 + 20))
 
+        # Coisas que se mexem, rodam e mudam de tamanho.
+        PAGES["/mexida"] = ("text/html", """<style>* { margin: 0 } body { height: 400px } div { position: absolute; width: 40px; height: 40px }
+            @keyframes abre { from { width: 10px } to { width: 90px } } @keyframes gira { to { transform: rotate(360deg) } }
+            #a { left: 20px; top: 20px; background: #a1b213; transition: transform .4s } #a:hover { transform: scale(2) }
+            #b { left: 200px; top: 20px; background: #c3d415; animation: abre .5s linear forwards }
+            #c { left: 400px; top: 20px; background: #e5f617; animation: gira 1s linear infinite }
+            #d { left: 200px; top: 200px; width: 60px; height: 60px; background: #1728a9; overflow: hidden }
+            #d div { left: 0; top: 0; width: 60px; height: 30px; background: #3948ba; transform: rotate(90deg); transform-origin: 30px 30px }</style>
+            <div id=a></div><div id=b onanimationend="fetch('/diz?acabou=' + event.animationName)"></div><div id=c></div><div id=d><div></div></div>""")
+        vm.move(x + 600, y + 400)
+        went("uma página que se mexe", "/mexida", lambda: address(f"{home}/mexida"))
+        eventually("uma animação chega ao fim, e fica lá", lambda: size(0xc3d415) == 90 * 40)
+        eventually("e diz que acabou", lambda: "/diz?acabou=abre" in asked)
+        turns = {size(0xe5f617) for _ in range(6)}
+        check("outra não para de rodar", len(turns) > 1 and all(1300 <= one <= 1600 for one in turns), str(turns))
+        check("uma caixa rodada corta-se pela de fora", size(0x3948ba) == 30 * 60 and size(0x1728a9) == 30 * 60, f"{size(0x3948ba)} {size(0x1728a9)}")
+        check("nada mexe sem o rato", size(0xa1b213) == 40 * 40)
+        vm.move(x + 40, y + 46 + 40)
+        # O rato tapa um bocado, e os lados ficam macios.
+        eventually("com o rato por cima, cresce", lambda: 78 * 78 - 300 <= size(0xa1b213) <= 80 * 80)
+        vm.move(x + 600, y + 400)
+        eventually("e volta ao que era", lambda: size(0xa1b213) == 40 * 40)
+
         # Os programas das páginas.
         told = lambda what: lambda: f"/diz?{what}" in asked
         PAGES["/programa"] = ("text/html", PROGRAM.replace("OUTRO", f"https://{secure}"))

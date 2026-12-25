@@ -368,6 +368,19 @@ impl Window {
         self.draw(CLIP, (x, y), (width, height), 0);
     }
 
+    /// Pinta o que `draw` pintar numa folha à parte, que começa toda desta cor, e devolve-a. O
+    /// canto dela fica neste sítio da janela.
+    #[allow(dead_code)]
+    pub fn layer(&self, (x, y): (i32, i32), (width, height): (i32, i32), color: u32, draw: impl FnOnce()) -> Option<Vec<u32>> {
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact((width.max(0) * height.max(0)) as usize).ok()?;
+        pixels.resize((width.max(0) * height.max(0)) as usize, color);
+        check(call(DRAW, [LAYER, pair(x, y), pair(width, height), color.into(), 0, 0])).ok()?;
+        draw();
+        check(call(DRAW, [LAYER_TAKE, 0, 0, 0, pixels.as_mut_ptr() as u64, pixels.len() as u64])).ok()?;
+        Some(pixels)
+    }
+
     pub fn circle(&self, x: i32, y: i32, radius: i32, color: u32) {
         self.draw(CIRCLE, (x, y), (radius, 0), color);
     }

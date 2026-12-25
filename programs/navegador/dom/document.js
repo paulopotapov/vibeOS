@@ -363,6 +363,12 @@
     }
     if (target && isConnected(target)) both(target, "move", {});
   };
+  // Algo que se mexia acabou, ou começou.
+  d.moved = (node, type, name, elapsedTime, pseudoElement) => {
+    if (!isConnected(node)) return;
+    const [Kind, key] = type.startsWith("animation") ? [AnimationEvent, "animationName"] : [TransitionEvent, "propertyName"];
+    send(node, trusted(Kind, type, { [key]: name, elapsedTime, pseudoElement, cancelable: false }));
+  };
   d.point = (node, clientX, clientY) => hover(node, clientX, clientY);
   // Um clique. Diz se o campo ficou pronto para se escrever nele.
   d.press = (node, clientX, clientY) => {

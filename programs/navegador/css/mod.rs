@@ -9,18 +9,23 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub mod look;
+pub mod moves;
+pub mod turn;
 pub mod values;
 
 use super::html::Document;
 use super::page::colors;
 use super::selector::{Now, Path, Pseudo, Selector};
 use look::{Display, Letters, Look, Names};
+use moves::{Ease, Moves, Told, Track};
 use values::{function, length, parts, plain, words, Length, Units};
 
 /// Regras dentro de regras, até aqui.
 const MAX_DEPTH: usize = 12;
 /// Quantas coisas pode ter uma folha.
 const MAX_RULES: usize = 60_000;
+/// E quantos passos uma animação.
+const MAX_STEPS: usize = 400;
 /// O texto a que um valor pode chegar depois de se porem lá as variáveis.
 const MAX_VALUE: usize = 8 << 10;
 
@@ -70,8 +75,17 @@ pub struct Sheet {
     /// Cada condição tem também de cumprir a de fora.
     conditions: Vec<(Condition, Option<u32>)>,
     layers: Vec<String>,
+    /// As animações que descreve.
+    frames: Vec<Frames>,
     /// As variáveis que valem na página toda antes de alguém lhes mexer.
     initial: Vec<(Rc<str>, Rc<str>)>,
+}
+
+/// Os passos de uma animação: em que altura do caminho, e as declarações desse passo.
+struct Frames {
+    name: String,
+    steps: Vec<(f32, u32, u32)>,
+    condition: Option<u32>,
 }
 
 enum Condition {
@@ -267,7 +281,11 @@ impl Sheet {
                 self.initial.extend(value.map(|value| (rest.into(), value)));
                 return;
             }
-            // As letras próprias, as animações e o papel não se usam.
+            "keyframes" | "-webkit-keyframes" => {
+                self.frames(text, rest.trim_matches(['"', '\'']), from, to, scope);
+                return;
+            }
+            // As letras próprias e o papel não se usam.
             _ => return,
         };
         match scope.parent {
@@ -275,6 +293,32 @@ impl Sheet {
             Some(_) => self.rule(text, "&", from, to, inner),
             None => self.rules(text, from, to, inner),
         }
+    }
+
+    /// `from { ... } 50%, 70% { ... } to { ... }`.
+    fn frames(&mut self, text: &mut String, name: &str, from: usize, to: usize, scope: Scope<'_>) {
+        let mut steps = Vec::new();
+        let mut at = from;
+        while at < to && steps.len() < MAX_STEPS {
+            let Some(open) = text[at..to].find('{').map(|open| at + open) else { break };
+            let end = open + 1 + closing(&text[open + 1..to]);
+            let places: Vec<f32> = text[at..open]
+                .split(',')
+                .filter_map(|place| match place.trim().trim_start_matches(['}', ';']).trim() {
+                    "from" => Some(0.0),
+                    "to" => Some(1.0),
+                    place => place.strip_suffix('%')?.trim().parse::<f32>().ok().map(|place| place / 100.0).filter(|place| (0.0..=1.0).contains(place)),
+                })
+                .collect();
+            let first = self.declarations.len() as u32;
+            self.declare(text, open + 1, end, Scope { parent: Some("&"), depth: MAX_DEPTH, ..scope });
+            let last = self.declarations.len() as u32;
+            steps.extend(places.into_iter().map(|place| (place, first, last)));
+            at = end + 1;
+        }
+        // Se dois disserem o mesmo sítio, vale o que vem depois.
+        steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.frames.push(Frames { name: name.to_string(), steps, condition: scope.condition });
     }
 
     fn rule(&mut self, text: &mut String, prelude: &str, from: usize, to: usize, scope: Scope<'_>) {
@@ -546,12 +590,14 @@ struct Index {
 }
 
 /// O aspeto de cada nó da página. Os que não se veem não têm nenhum.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Looks {
     /// O que está escondido não tem aspeto, a não ser os desenhos.
     pub own: Vec<Option<Rc<Look>>>,
     pub before: BTreeMap<usize, Rc<Look>>,
     pub after: BTreeMap<usize, Rc<Look>>,
+    /// O tamanho das letras da página, para quem o usa como medida.
+    pub root: f32,
 }
 
 /// Se o que se está a percorrer se vê, está escondido, ou é um desenho que está escondido.
@@ -576,6 +622,7 @@ pub struct Styles {
     index: Index,
     /// A página traz estilos dela.
     pub is_dressed: bool,
+    moves: Moves,
 }
 
 fn sum(text: &str) -> u64 {
@@ -589,6 +636,14 @@ pub fn wanted(document: &Document, node: usize) -> Option<&str> {
     let is_sheet = kinds.split_ascii_whitespace().any(|kind| kind.eq_ignore_ascii_case("stylesheet")) && !kinds.to_ascii_lowercase().contains("alternate");
     let is_off = element.attribute("disabled").is_some();
     element.attribute("href").map(str::trim).filter(|link| is_sheet && !is_off && !link.is_empty())
+}
+
+/// O que mudou numa página onde há coisas a mexer-se.
+pub enum Change {
+    Nothing,
+    /// Só rodaram ou mudaram de tamanho, e nada à volta delas sai do sítio.
+    Bent(Vec<(usize, [f32; 4])>),
+    All,
 }
 
 impl Styles {
@@ -605,6 +660,7 @@ impl Styles {
     pub fn forget(&mut self, node: usize) {
         self.far.remove(&node);
         self.near.remove(&node);
+        self.moves.forget(node);
     }
 
     /// Vê se as folhas da página ainda são as mesmas, e se não junta-as outra vez.
@@ -742,7 +798,7 @@ impl Styles {
     /// Decide o aspeto da página toda.
     pub fn looks(&mut self, document: &Document, now: Now<'_>, view: View) -> Looks {
         self.gather(document, view);
-        let mut looks = Looks { own: (0..document.nodes.len()).map(|_| None).collect(), ..Looks::default() };
+        let mut looks = Looks { own: (0..document.nodes.len()).map(|_| None).collect(), root: view.size as f32, ..Looks::default() };
         let mut first = Look::new(&Letters::new(view.size as f32, 0xff00_0000));
         first.display = Display::Block;
         if !self.is_dressed {
@@ -755,13 +811,75 @@ impl Styles {
         first.letters.names = Rc::new(names);
         let first = Rc::new(first);
         looks.own[0] = Some(first.clone());
+        let mut moves = core::mem::take(&mut self.moves);
+        moves.begin(now.time);
+        self.walk(document, 0, &mut looks, &mut moves, now, &view);
+        moves.end();
+        self.moves = moves;
+        looks
+    }
+
+    /// Passou o tempo: acerta o que se está a mexer.
+    pub fn step(&mut self, document: &Document, looks: &mut Looks, now: Now<'_>, view: View) -> Change {
+        let mut moves = core::mem::take(&mut self.moves);
+        let changed = moves.step(now.time);
+        for ((node, part), old, new) in &changed {
+            let place = match part {
+                0 => looks.own.get_mut(*node),
+                1 => {
+                    looks.before.insert(*node, new.clone());
+                    continue;
+                }
+                _ => {
+                    looks.after.insert(*node, new.clone());
+                    continue;
+                }
+            };
+            let Some(place) = place else { continue };
+            *place = Some(new.clone());
+            // As letras passam para o que está dentro.
+            if old.letters != new.letters {
+                self.walk(document, *node, looks, &mut moves, now, &view);
+            }
+        }
+        self.moves = moves;
+        if changed.is_empty() {
+            return Change::Nothing;
+        }
+        let bent = changed.iter().map(|((node, part), old, new)| Some((*node, new.bent_from(old).filter(|_| *part == 0)?)));
+        bent.collect::<Option<Vec<_>>>().map_or(Change::All, Change::Bent)
+    }
+
+    /// Quanto falta para haver alguma coisa a mexer-se. Nada se estiver tudo parado.
+    pub fn next(&self, time: u64) -> Option<u64> {
+        self.moves.next(time)
+    }
+
+    /// As etiquetas que podem estar a mexer-se.
+    pub fn movers(&self) -> impl Iterator<Item = usize> + '_ {
+        self.moves.movers()
+    }
+
+    /// O que acabou ou começou desde a última vez.
+    pub fn told(&mut self) -> Vec<Told> {
+        core::mem::take(&mut self.moves.told)
+    }
+
+    /// Decide o aspeto de tudo o que está dentro deste nó, que já tem o dele.
+    fn walk(&self, document: &Document, top: usize, looks: &mut Looks, moves: &mut Moves, now: Now<'_>, view: &View) {
         // Muitas etiquetas da mesma página têm exatamente o mesmo aspeto.
         let mut known: BTreeMap<(usize, Vec<u32>), Rc<Look>> = BTreeMap::new();
-        let mut root = view.size as f32;
         // De um desenho escondido também se quer saber tudo: pode aparecer noutro sítio.
         let has_uses = document.nodes.iter().any(|node| node.name == "use");
-        let mut waiting: Vec<(usize, Rc<Look>, usize, Sight)> = document.nodes[0].children.iter().rev().map(|child| (*child, first.clone(), 0, Sight::Seen)).collect();
-        while let Some((node, parent, depth, sight)) = waiting.pop() {
+        let Some(first) = looks.own[top].clone() else { return };
+        // Enquanto `known` os distinguir pelo endereço, os de fora têm de continuar vivos.
+        let mut kept = Vec::new();
+        let mut waiting: Vec<(usize, Rc<Look>, Sight)> = document.nodes[top].children.iter().rev().map(|child| (*child, first.clone(), Sight::Seen)).collect();
+        if top != 0 {
+            let [_, before, after] = self.matched(document, top, now);
+            self.extras(top, [before, after], &first, looks, moves, view);
+        }
+        while let Some((node, parent, sight)) = waiting.pop() {
             let element = &document.nodes[node];
             if element.name.is_empty() || element.name.starts_with('#') {
                 continue;
@@ -774,39 +892,95 @@ impl Styles {
             let look = match known.get(&key).filter(|_| is_common) {
                 Some(look) => look.clone(),
                 None => {
-                    let look = Rc::new(self.decide(&parent, &key.1, &hints, inline, &view, root));
+                    let look = Rc::new(self.decide(&parent, &key.1, &hints, inline, view, looks.root));
                     if is_common {
                         known.insert(key, look.clone());
                     }
                     look
                 }
             };
-            if element.name == "html" && depth == 0 {
-                root = look.letters.size;
+            if element.name == "html" && element.parent == Some(0) {
+                looks.root = look.letters.size;
             }
             if look.display == Display::None || sight != Sight::Seen {
                 let is_drawing = sight == Sight::Drawing || element.name == "svg";
                 if has_uses {
                     let sight = if is_drawing { Sight::Drawing } else { Sight::Hidden };
-                    waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), depth + 1, sight)));
+                    waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight)));
+                    kept.push(look.clone());
                 }
-                if sight == Sight::Seen || is_drawing {
-                    looks.own[node] = Some(look);
-                }
+                looks.own[node] = if sight == Sight::Seen || is_drawing { Some(look) } else { None };
                 continue;
             }
-            for (list, all) in [(before, &mut looks.before), (after, &mut looks.after)] {
-                if !list.is_empty() {
-                    let extra = self.decide(&look, &list, &[], "", &view, root);
-                    if extra.content.is_some() && extra.display != Display::None {
-                        all.insert(node, Rc::new(extra));
-                    }
-                }
-            }
-            waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), depth + 1, sight)));
+            let root = looks.root;
+            let look = moves.aim((node, 0), &look, &|name, look| self.tracks(name, look, view, root));
+            self.extras(node, [before, after], &look, looks, moves, view);
+            waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight)));
             looks.own[node] = Some(look);
         }
-        looks
+    }
+
+    /// O que se inventa antes e depois de uma etiqueta.
+    fn extras(&self, node: usize, [before, after]: [Vec<u32>; 2], look: &Rc<Look>, looks: &mut Looks, moves: &mut Moves, view: &View) {
+        let root = looks.root;
+        for (part, list, all) in [(1, before, &mut looks.before), (2, after, &mut looks.after)] {
+            if list.is_empty() {
+                continue;
+            }
+            let extra = self.decide(look, &list, &[], "", view, root);
+            if extra.content.is_some() && extra.display != Display::None {
+                all.insert(node, moves.aim((node, part), &Rc::new(extra), &|name, look| self.tracks(name, look, view, root)));
+            }
+        }
+    }
+
+    /// Os passos de uma animação, para uma etiqueta que sem ela tem este aspeto.
+    fn tracks(&self, name: &str, aim: &Look, view: &View, root: f32) -> Vec<Track> {
+        let mut all = self.sheets.iter().rev().flat_map(|sheet| sheet.frames.iter().rev().map(move |frames| (sheet, frames)));
+        let Some((sheet, frames)) = all.find(|(sheet, frames)| frames.name == name && sheet.applies(frames.condition, view)) else { return Vec::new() };
+        let names = &aim.letters.names;
+        let mut tracks: Vec<Track> = Vec::new();
+        for (place, from, to) in &frames.steps {
+            let mut look = aim.clone();
+            let mut groups: Vec<&'static str> = Vec::new();
+            let mut ease = None;
+            // As letras primeiro, que as outras medidas podem depender delas.
+            let mut own: Vec<&Declaration> = sheet.declarations[*from as usize..*to as usize].iter().filter(|one| !one.is_important).collect();
+            own.sort_by_key(|one| !matches!(sheet.read(one.name), "font-size" | "color"));
+            for one in own {
+                let (name, Some(value)) = (sheet.read(one.name), resolved(sheet.read(one.value), names)) else { continue };
+                let units = view.units(look.letters.size, root);
+                match name {
+                    "animation-timing-function" | "-webkit-animation-timing-function" => ease = Ease::read(&value),
+                    "font-size" => look.letters.size = font_size(&value, &units, view).unwrap_or(look.letters.size),
+                    _ => _ = look.set(name, &value, &units, &sheet.base),
+                }
+                groups.extend(moves::groups(name).iter().filter(|group| !groups.contains(group)).collect::<Vec<_>>());
+            }
+            look.motion = None;
+            let look = Rc::new(look);
+            for group in groups {
+                let track = match tracks.iter().position(|track| track.group == group) {
+                    Some(at) => &mut tracks[at],
+                    None => {
+                        tracks.push(Track { group, stops: Vec::new() });
+                        tracks.last_mut().unwrap()
+                    }
+                };
+                track.stops.push((*place, look.clone(), ease));
+            }
+        }
+        // O que os passos não dizem é o que a etiqueta tem sem a animação.
+        let usual = Rc::new(Look { motion: None, ..aim.clone() });
+        for track in &mut tracks {
+            if track.stops[0].0 > 0.0 {
+                track.stops.insert(0, (0.0, usual.clone(), None));
+            }
+            if track.stops.last().is_some_and(|(place, ..)| *place < 1.0) {
+                track.stops.push((1.0, usual.clone(), None));
+            }
+        }
+        tracks
     }
 
     /// O que estas regras dizem: só o importante, ou só o que não é.

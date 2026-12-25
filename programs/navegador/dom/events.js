@@ -128,7 +128,9 @@
   const PromiseRejectionEvent = kindOfEvent("PromiseRejectionEvent", { promise: null, reason: undefined });
   kindOfEvent("MediaQueryListEvent", { media: "", matches: false });
   for (const name of ["CompositionEvent", "TouchEvent"]) kindOfEvent(name, {}, UIEvent);
-  for (const name of ["ClipboardEvent", "AnimationEvent", "TransitionEvent", "StorageEvent", "BeforeUnloadEvent", "PageTransitionEvent"]) kindOfEvent(name);
+  const AnimationEvent = kindOfEvent("AnimationEvent", { animationName: "", elapsedTime: 0, pseudoElement: "" });
+  const TransitionEvent = kindOfEvent("TransitionEvent", { propertyName: "", elapsedTime: 0, pseudoElement: "" });
+  for (const name of ["ClipboardEvent", "StorageEvent", "BeforeUnloadEvent", "PageTransitionEvent"]) kindOfEvent(name);
   kindOfEvent("DragEvent", { dataTransfer: null }, MouseEvent);
 
   // Quem ouve o quê, e o que se pôs em `onclick` e companhia.

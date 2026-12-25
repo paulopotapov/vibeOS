@@ -7,9 +7,10 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::bend::{self, Bend};
 use super::boxes;
 use super::css::look::{Backdrop, Case, Gradient, Look, Shadow, TextAlign};
-use super::css::{Styles, View};
+use super::css::{Change, Looks, Styles, View};
 use super::html::Document;
 use super::layout;
 use super::selector::Now;
@@ -36,6 +37,17 @@ impl Area {
         let (x, y) = (self.x.max(other.x), self.y.max(other.y));
         let (right, bottom) = ((self.x + self.w).min(other.x + other.w), (self.y + self.h).min(other.y + other.h));
         Area { x, y, w: (right - x).max(0), h: (bottom - y).max(0) }
+    }
+
+    /// O retângulo mais pequeno onde cabem os dois.
+    pub fn join(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = ((self.x + self.w).max(other.x + other.w), (self.y + self.h).max(other.y + other.h));
+        Area { x, y, w: right - x, h: bottom - y }
+    }
+
+    pub fn has(self, x: i32, y: i32) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
     }
 }
 
@@ -90,6 +102,8 @@ pub enum Kind {
     Field(Box<Dress>),
     /// Um sítio com nome, para onde uma ligação pode saltar.
     Anchor,
+    /// Onde ficou uma caixa torta. Só existe enquanto se arruma a página.
+    Bend(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +126,8 @@ pub struct Item {
     pub clip: Option<Area>,
     /// O que a segura quando a página desliza: zero é nada, um é o primeiro de `Layout::pins`.
     pub pin: u32,
+    /// A caixa torta mais de dentro onde está: zero é nenhuma, um é a primeira de `Layout::bends`.
+    pub bend: u32,
 }
 
 /// Uma caixa que não desliza com o resto da página, ou só a partir de certo ponto.
@@ -141,6 +157,8 @@ pub struct Layout {
     pub places: BTreeMap<usize, Area>,
     /// O aspeto de cada etiqueta.
     pub looks: Vec<Option<Rc<Look>>>,
+    /// O que a folha de estilo inventa antes e depois de cada uma, e o tamanho das letras.
+    pub extras: Looks,
     /// A cor da folha.
     pub paper: u32,
     pub width: i32,
@@ -148,6 +166,8 @@ pub struct Layout {
     /// O que fica preso quando a página desliza, e a altura da janela.
     pub pins: Vec<Pin>,
     pub view: i32,
+    /// O que a página roda, inclina ou muda de tamanho.
+    pub bends: Vec<Bend>,
     /// As etiquetas de `places` que vão com eles.
     pub held: Vec<(usize, u32)>,
 }
@@ -177,11 +197,84 @@ impl Layout {
                 clip.y += more;
             }
         }
+        for bend in self.bends.iter_mut().filter(|bend| bend.pin > 0) {
+            let more = moves[bend.pin as usize - 1];
+            bend.area.y += more;
+            if let Some(clip) = &mut bend.clip {
+                clip.y += more;
+            }
+        }
         for (node, pin) in &self.held {
             if let Some(place) = self.places.get_mut(node) {
                 place.y += moves[*pin as usize - 1];
             }
         }
+    }
+}
+
+impl Layout {
+    fn bend(&self, number: u32) -> Option<&Bend> {
+        self.bends.get((number as usize).checked_sub(1)?)
+    }
+
+    /// Das caixas tortas que estão dentro desta (zero é a página), a que tem lá dentro a `inner`.
+    pub fn next_bend(&self, outer: u32, inner: u32) -> Option<u32> {
+        let mut at = inner;
+        loop {
+            let parent = self.bend(at)?.parent;
+            if parent == outer {
+                return Some(at);
+            }
+            at = parent;
+        }
+    }
+
+    /// Onde se vê um ponto que está numa caixa torta, a contar de dentro da `outer`.
+    fn out(&self, mut point: (f32, f32), mut inner: u32, outer: u32) -> (f32, f32) {
+        while inner != outer {
+            let Some(bend) = self.bend(inner) else { break };
+            point = bend.out(point);
+            inner = bend.parent;
+        }
+        point
+    }
+
+    /// O retângulo direito onde cabe isto, que está numa caixa torta, a contar de dentro da `outer`.
+    pub fn seen(&self, area: Area, slack: f32, inner: u32, outer: u32) -> Area {
+        if inner == outer {
+            return area;
+        }
+        bend::around(area, slack, |point| self.out(point, inner, outer))
+    }
+
+    /// Que ponto de dentro de uma caixa torta está neste sítio da página. Nada se ali não se vê.
+    fn inside(&self, number: u32, x: i32, y: i32) -> Option<(i32, i32)> {
+        if number == 0 {
+            return Some((x, y));
+        }
+        let bend = self.bend(number)?;
+        let (x, y) = self.inside(bend.parent, x, y)?;
+        if bend.clip.is_some_and(|clip| !clip.has(x, y)) {
+            return None;
+        }
+        // O meio do ponto, e não o canto.
+        let (x, y) = bend.back((x as f32 + 0.5, y as f32 + 0.5))?;
+        Some((super::maths::floor(x.into()) as i32, super::maths::floor(y.into()) as i32))
+    }
+
+    /// Em que caixa torta está esta etiqueta.
+    fn bend_of(&self, document: &Document, node: usize) -> u32 {
+        if self.bends.is_empty() {
+            return 0;
+        }
+        let mut at = Some(node);
+        while let Some(node) = at {
+            if let Some(number) = self.bends.iter().rposition(|bend| bend.node == Some(node)) {
+                return number as u32 + 1;
+            }
+            at = document.nodes[node].parent;
+        }
+        0
     }
 }
 
@@ -410,17 +503,40 @@ pub fn is_space(letter: char) -> bool {
 /// Devolve também o aspeto de cada etiqueta.
 pub fn arrange(document: &Document, sizes: &Sizes, styles: &mut Styles, now: Now<'_>, view: View) -> Layout {
     let looks = styles.looks(document, now, view);
-    let is_paper = !styles.is_dressed;
+    dressed(document, sizes, looks, !styles.is_dressed, view)
+}
+
+fn dressed(document: &Document, sizes: &Sizes, mut looks: Looks, is_paper: bool, view: View) -> Layout {
     let Some(root) = boxes::build(document, &looks, sizes) else { return Layout::default() };
     let mut layout = layout::arrange(document, &root, view, is_paper);
-    layout.looks = looks.own;
+    layout.looks = core::mem::take(&mut looks.own);
+    layout.extras = looks;
     layout
+}
+
+/// Passou o tempo: arruma outra vez, se algo se mexeu. Quase tudo fica como estava.
+pub fn step(document: &Document, sizes: &Sizes, styles: &mut Styles, now: Now<'_>, view: View, layout: &mut Layout) -> bool {
+    let mut looks = core::mem::take(&mut layout.extras);
+    looks.own = core::mem::take(&mut layout.looks);
+    let change = styles.step(document, &mut looks, now, view);
+    if let Change::All = change {
+        *layout = dressed(document, sizes, looks, !styles.is_dressed, view);
+        return true;
+    }
+    layout.looks = core::mem::take(&mut looks.own);
+    layout.extras = looks;
+    let Change::Bent(all) = change else { return false };
+    for (node, matrix) in all {
+        layout.bends.iter_mut().filter(|bend| bend.node == Some(node)).for_each(|bend| bend.matrix = matrix);
+    }
+    true
 }
 
 /// Onde está um nó na folha: o retângulo que tem lá dentro tudo o que é dele.
 pub fn place(document: &Document, layout: &Layout, node: usize) -> Option<Area> {
+    let inner = layout.bend_of(document, node);
     if let Some(area) = layout.places.get(&node) {
-        return Some(*area);
+        return Some(layout.seen(*area, bend::NEAR, inner, 0));
     }
     let all: BTreeSet<usize> = document.inside(node).into_iter().collect();
     let mine = layout.items.iter().filter(|item| all.contains(&item.source) && (item.w, item.h) != (0, 0));
@@ -429,7 +545,7 @@ pub fn place(document: &Document, layout: &Layout, node: usize) -> Option<Area> 
     let mark = layout.items.iter().find(|item| item.kind == Kind::Anchor && item.node == Some(node)).filter(|_| mine.is_empty());
     let edges = mine.into_iter().chain(mark).map(|item| (item.x, item.y, item.x + item.w, item.y + item.h));
     let (x, y, right, bottom) = edges.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
-    Some(Area { x, y, w: right - x, h: bottom - y })
+    Some(layout.seen(Area { x, y, w: right - x, h: bottom - y }, bend::NEAR, inner, 0))
 }
 
 /// O que está desenhado por cima de tudo neste sítio da folha.
@@ -437,7 +553,8 @@ pub fn top(layout: &Layout, x: i32, y: i32) -> Option<&Item> {
     let hit = |item: &&Item| {
         // Nas letras não é preciso acertar tanto.
         let slack = if matches!(item.kind, Kind::Text { .. }) { 3 } else { 0 };
-        let is_seen = item.clip.is_none_or(|clip| (clip.x..clip.x + clip.w).contains(&x) && (clip.y..clip.y + clip.h).contains(&y));
+        let Some((x, y)) = layout.inside(item.bend, x, y) else { return false };
+        let is_seen = item.clip.is_none_or(|clip| clip.has(x, y));
         is_seen && (item.x..item.x + item.w).contains(&x) && (item.y - slack..item.y + item.h + slack).contains(&y)
     };
     layout.order.iter().rev().map(|at| &layout.items[*at as usize]).find(hit)
@@ -461,8 +578,8 @@ pub fn at(document: &Document, layout: &Layout, x: i32, y: i32) -> Option<usize>
         Some(count)
     };
     let from = item.map(|item| item.source);
-    let is_here = |area: &Area| (area.x..area.x + area.w).contains(&x) && (area.y..area.y + area.h).contains(&y);
-    let inside = layout.places.iter().filter(|(_, area)| is_here(area)).filter_map(|(node, _)| Some((depth(*node, from)?, *node)));
+    let is_here = |node: usize, area: &Area| layout.inside(layout.bend_of(document, node), x, y).is_some_and(|(x, y)| area.has(x, y));
+    let inside = layout.places.iter().filter(|(node, area)| is_here(**node, area)).filter_map(|(node, _)| Some((depth(*node, from)?, *node)));
     inside.max().map(|(_, node)| node).or(from)
 }
 

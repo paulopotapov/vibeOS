@@ -27,6 +27,14 @@ pub enum Length {
 impl Length {
     pub const ZERO: Self = Length::Sum(0.0, 0.0);
 
+    /// A `part` do caminho até outra. As que não se podem misturar trocam a meio.
+    pub fn between(&self, other: &Self, part: f32) -> Self {
+        match (self, other) {
+            (Length::Sum(a, b), Length::Sum(c, d)) => Length::Sum(a + (c - a) * part, b + (d - b) * part),
+            _ => if part < 0.5 { self.clone() } else { other.clone() },
+        }
+    }
+
     /// Em pontos, se `whole` for o espaço todo. Nada se a página não disse quanto.
     pub fn of(&self, whole: Option<f32>) -> Option<f32> {
         match self {
