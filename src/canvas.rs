@@ -171,8 +171,11 @@ impl Canvas {
     /// Pinta cada ponto com a cor que `color` disser.
     pub fn paint(&mut self, area: Rect, color: impl Fn(i32, i32) -> Color) {
         let area = area.meet(&self.clip);
+        if area.is_empty() {
+            return;
+        }
         for y in area.y..area.bottom() {
-            let row = self.row(y, area.x, area.right().max(area.x));
+            let row = self.row(y, area.x, area.right());
             row.iter_mut().zip(area.x..).for_each(|(pixel, x)| *pixel = color(x, y));
         }
     }
@@ -298,6 +301,9 @@ impl Canvas {
     /// Igual, mas só muda o que estiver dentro de `part`.
     pub fn copy_part(&mut self, other: &Canvas, x: i32, y: i32, part: Rect) {
         let area = other.bounds().moved(x, y).meet(&self.clip).meet(&part);
+        if area.is_empty() {
+            return;
+        }
         for row in area.y..area.bottom() {
             let start = ((row - y) * other.width + area.x - x) as usize;
             self.row(row, area.x, area.right()).copy_from_slice(&other.pixels[start..start + area.w as usize]);

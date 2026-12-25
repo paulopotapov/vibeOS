@@ -657,11 +657,15 @@ fn canvas_never_paints_outside() {
     let mut glyphs = canvas::Glyphs::new();
     let mut canvas = canvas::Canvas::new(120, 80);
     let area = canvas::Rect::new(20, 10, 60, 50);
+    let mut picture = canvas::Canvas::new(40, 30);
+    picture.fill(picture.bounds(), 7);
     canvas.set_clip(area);
     let mut number = |limit: i32| random.below(limit as usize) as i32 - limit / 3;
     for _ in 0..3_000 {
         let rect = canvas::Rect::new(number(150), number(150), number(150), number(150));
         canvas.fill(rect, 1);
+        canvas.copy(&picture, rect.x, rect.y);
+        canvas.copy_part(&picture, rect.w, rect.h, rect);
         canvas.rounded_gradient(rect, 9, 5, 0xffffff);
         canvas.paint(rect, |x, y| (x ^ y) as u32 | 1);
         canvas.rounded(rect, number(30).max(0), 0xff, 128);

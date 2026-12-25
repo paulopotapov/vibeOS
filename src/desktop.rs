@@ -444,6 +444,8 @@ impl Desktop {
             Grab::Nothing => {}
             Grab::Move { window, dx, dy } => {
                 let Some(index) = self.position(window) else { return };
+                // Quem arrasta não está a fazer um duplo clique.
+                self.last_click = (0, 0);
                 self.damage_window(index);
                 let limits = self.free_area();
                 let area = &mut self.windows[index].area;
