@@ -135,8 +135,9 @@ struct Page {
     trail: Vec<String>,
     step: usize,
     script: Option<Box<Script>>,
-    /// Tinha programas, e eles já não existem: para voltar a ela é preciso pedi-la outra vez.
-    is_spent: bool,
+    /// Traz programas, que não esperam por ninguém: para voltar a ela é preciso pedi-la outra
+    /// vez.
+    has_programs: bool,
     document: Document,
     values: Values,
     layout: Layout,
@@ -158,7 +159,7 @@ impl Page {
             trail: Vec::from([place.show()]),
             step: 0,
             script: None,
-            is_spent: false,
+            has_programs: false,
             title: document.title().unwrap_or_else(|| place.show()),
             place,
             document,
@@ -173,14 +174,13 @@ impl Page {
         }
     }
 
-    /// Como fica guardada enquanto se anda por outras. Os programas não esperam por ninguém.
-    fn retired(mut self) -> Self {
-        if self.script.take().is_none() {
+    /// Como fica guardada enquanto se anda por outras.
+    fn retired(self) -> Self {
+        if !self.has_programs {
             return self;
         }
-        let mut page = Page::new(self.place, Document::parse(""));
-        (page.trail, page.step, page.scroll, page.title, page.is_spent) = (self.trail, self.step, self.scroll, self.title, true);
-        page
+        let empty = Page::new(self.place, Document::parse(""));
+        Page { trail: self.trail, step: self.step, scroll: self.scroll, title: self.title, has_programs: true, ..empty }
     }
 }
 
@@ -284,10 +284,20 @@ enum Next {
     Go(Place, Option<String>),
 }
 
-/// Uma ligação que, entre bocados, vê se a pessoa já desistiu. A de uma imagem para
-/// logo que haja outra coisa para fazer.
+/// Para que é um pedido.
+#[derive(Clone, Copy, PartialEq)]
+enum Errand {
+    /// Uma página nova: os cliques na que se vê já não contam.
+    Page,
+    /// O que os programas da página que se vê precisam.
+    Program,
+    /// O que pode ficar para depois: para logo que haja outra coisa para fazer.
+    Shy,
+}
+
+/// Uma ligação que, entre bocados, vê se a pessoa já desistiu.
 struct Watched<'a, 'b> {
-    is_shy: bool,
+    errand: Errand,
     connection: Connection,
     window: &'a RefCell<&'b mut Window>,
     received: usize,
@@ -304,15 +314,16 @@ const CLOSED: i64 = -100;
 
 impl Watched<'_, '_> {
     fn look(&mut self) -> Result<(), i64> {
-        if self.is_shy {
+        if self.errand == Errand::Shy {
             return Ok(());
         }
         let mut window = self.window.borrow_mut();
-        while let Some((kind, a, _)) = window.wait(0) {
-            match kind {
+        while let Some(event) = window.wait(0) {
+            match event.0 {
                 abi::EVENT_CLOSE => return Err(CLOSED),
-                abi::EVENT_KEY if a as u32 == abi::KEY_ESCAPE => return Err(GAVE_UP),
-                _ => {}
+                abi::EVENT_KEY if event.1 as u32 == abi::KEY_ESCAPE => return Err(GAVE_UP),
+                abi::EVENT_PRESS | abi::EVENT_DRAG | abi::EVENT_RELEASE | abi::EVENT_MENU if self.errand == Errand::Page => {}
+                _ => scripts::keep_event(event),
             }
         }
         let now = system::time();
@@ -636,7 +647,7 @@ impl Browser {
         }
         let data = match &place {
             Place::File(path) => system::read_file(path).map_err(http::Error::Network),
-            Place::Web(url) => self.ask(url.clone(), None, true).map(|(_, response)| response.body),
+            Place::Web(url) => self.ask(url.clone(), None, Errand::Shy).map(|(_, response)| response.body),
             Place::Home => return,
         };
         if matches!(data, Err(http::Error::Network(GAVE_UP))) {
@@ -934,37 +945,36 @@ impl Browser {
         Some((page, picture))
     }
 
-    fn ask(&mut self, url: Url, form: Option<&str>, is_picture: bool) -> Result<(Url, Response), http::Error<i64>> {
+    fn ask(&mut self, url: Url, form: Option<&str>, errand: Errand) -> Result<(Url, Response), http::Error<i64>> {
         let kind = (String::from("Content-Type"), String::from("application/x-www-form-urlencoded"));
         let request = match form {
             Some(form) => http::Request { method: "POST", headers: Vec::from([kind]), body: form.as_bytes(), ..Default::default() },
             None => http::Request::default(),
         };
-        self.request(url, request, is_picture)
+        self.request(url, request, errand)
     }
 
-    /// Faz um pedido. Se for `is_shy`, desiste logo que haja outra coisa para fazer.
-    fn request(&mut self, url: Url, request: http::Request<'_>, is_shy: bool) -> Result<(Url, Response), http::Error<i64>> {
+    fn request(&mut self, url: Url, request: http::Request<'_>, errand: Errand) -> Result<(Url, Response), http::Error<i64>> {
         let window = RefCell::new(&mut self.window);
-        let impatience = if is_shy { 2 } else { 1 };
+        let impatience = if errand == Errand::Shy { 2 } else { 1 };
         self.session.now = system::time();
         request.send(url, &mut self.session, |url, old| {
             let connection = match old {
                 Some(old) => old.with_impatience(impatience),
                 None => Connection::open_impatiently(&url.host, url.port, url.secure, impatience)?,
             };
-            let mut watched = Watched { is_shy, connection, window: &window, received: 0, shown: system::time() };
+            let mut watched = Watched { errand, connection, window: &window, received: 0, shown: system::time() };
             watched.look()?;
             Ok(watched)
         })
     }
 
     fn load(&mut self, mut url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {
-        let result = self.ask(url.clone(), form, false);
+        let result = self.ask(url.clone(), form, Errand::Page);
         // Há sites pequenos que só têm http. Isso vê-se depois na barra.
         if matches!(result, Err(http::Error::Network(abi::NOBODY_THERE))) && url.secure && url.port == 443 && form.is_none() {
             (url.secure, url.port) = (false, 80);
-            return self.ask(url, None, false);
+            return self.ask(url, None, Errand::Page);
         }
         result
     }
@@ -976,7 +986,7 @@ impl Browser {
         }
         let (from, to) = if backwards { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
         let Some(page) = from.pop() else { return };
-        let is_spent = page.is_spent;
+        let has_programs = page.has_programs;
         to.push(core::mem::replace(&mut self.page, page).retired());
         self.focus = Focus::Page;
         self.search = Search::default();
@@ -987,7 +997,7 @@ impl Browser {
         if self.page.layout.width != self.window.width - SCROLL {
             self.arrange();
         }
-        if is_spent {
+        if has_programs {
             let (address, scroll) = (self.page.trail[self.page.step].clone(), self.page.scroll);
             let Some((page, picture)) = self.fetch(self.page.place.clone(), None) else { return };
             self.page = Page { trail: Vec::from([address]), scroll, ..page };

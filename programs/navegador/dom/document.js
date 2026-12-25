@@ -268,26 +268,26 @@
     d.focus(node);
     if (old && isConnected(old)) {
       settle(old);
-      send(old, new FocusEvent("blur", { relatedTarget: node }));
-      send(old, new FocusEvent("focusout", { bubbles: true, relatedTarget: node }));
+      send(old, trusted(FocusEvent, "blur", { cancelable: false, bubbles: false, relatedTarget: node }));
+      send(old, trusted(FocusEvent, "focusout", { cancelable: false, relatedTarget: node }));
     }
     // Quem ouviu isto pode já ter mudado de ideias.
     if (!node || d.focused() !== node) return;
     own(node).before = isTyped(node) ? d.value(node) : undefined;
-    send(node, new FocusEvent("focus", { relatedTarget: old }));
-    send(node, new FocusEvent("focusin", { bubbles: true, relatedTarget: old }));
+    send(node, trusted(FocusEvent, "focus", { cancelable: false, bubbles: false, relatedTarget: old }));
+    send(node, trusted(FocusEvent, "focusin", { cancelable: false, relatedTarget: old }));
   };
   // O `change` de um campo onde se escreve só vem quando se acaba de escrever.
   const settle = (node) => {
     const { before } = own(node);
     if (before === undefined || before === d.value(node)) return;
     own(node).before = d.value(node);
-    send(node, new Event("change", { bubbles: true }));
+    send(node, trusted(Event, "change", { cancelable: false }));
   };
   const submitForm = (form, button) => {
     const isFree = d.get(form, "novalidate") !== null || (button && d.get(button, "formnovalidate") !== null);
     if (!isFree && !form.reportValidity()) return;
-    if (send(form, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button }))) d.submit(form, button);
+    if (send(form, trusted(SubmitEvent, "submit", { submitter: button }))) d.submit(form, button);
   };
   // O que um clique faz, se ninguém disse que não.
   const act = (target) => {
@@ -306,7 +306,7 @@
         const details = d.parent(node);
         if (d.name(details) !== "details") return;
         details.open = !details.open;
-        return void send(details, new Event("toggle"));
+        return void later(() => send(details, new Event("toggle")));
       }
     }
     const { type } = node;
@@ -314,8 +314,8 @@
     if (type === "submit" || type === "image") { if (form) submitForm(form, node); }
     else if (type === "reset") form?.reset();
     else if (BOXES.has(type)) {
-      send(node, new InputEvent("input", { bubbles: true }));
-      send(node, new Event("change", { bubbles: true }));
+      send(node, trusted(InputEvent, "input", { cancelable: false }));
+      send(node, trusted(Event, "change", { cancelable: false }));
     }
   };
   // Uma caixa muda antes de se ouvir o clique, e volta atrás se alguém disser que não.
@@ -448,8 +448,8 @@
     stage = next;
     send(document, trusted(Event, "readystatechange", { bubbles: false }));
     if (next !== "complete") return;
-    send(global, trusted(Event, "load", { bubbles: false }));
-    send(global, trusted(Event, "pageshow", { bubbles: false }));
+    send(global, trusted(Event, "load", { bubbles: false }), document);
+    send(global, trusted(Event, "pageshow", { bubbles: false }), document);
   };
   d.broken = say;
   // Uma promessa que falhou sem ninguém à espera.

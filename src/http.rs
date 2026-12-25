@@ -33,9 +33,7 @@ impl Url {
             Some((host, port)) => (host, port.parse().ok()?),
             None => (place, if secure { 443 } else { 80 }),
         };
-        if host.is_empty() || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte)) {
-            return None;
-        }
+        let host = plain_name(host)?;
         let mut clean = String::from(if path.starts_with('/') { "" } else { "/" });
         for byte in path.bytes() {
             // O que não pode ir como está vai pelo número: %20 é um espaço.
@@ -45,7 +43,7 @@ impl Url {
                 clean.push_str(&alloc::format!("%{byte:02X}"));
             }
         }
-        Some(Self { secure, host: host.to_ascii_lowercase(), port, path: clean })
+        Some(Self { secure, host, port, path: clean })
     }
 
     /// O endereço de uma ligação que está nesta página.
@@ -299,13 +297,23 @@ pub struct Request<'a> {
     pub method: &'a str,
     pub headers: Vec<(String, String)>,
     pub body: &'a [u8],
-    /// Se o site fica a saber quem pede.
-    pub has_cookies: bool,
+    pub cookies: Share,
+}
+
+/// Com quem se partilham os cookies.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Share {
+    /// Com quem responder, mesmo que o pedido acabe noutro site.
+    Always,
+    /// Só com o site a que se pede.
+    #[allow(dead_code)] // Só os programas das páginas pedem assim.
+    Home,
+    Never,
 }
 
 impl Default for Request<'_> {
     fn default() -> Self {
-        Self { method: "GET", headers: Vec::new(), body: &[], has_cookies: true }
+        Self { method: "GET", headers: Vec::new(), body: &[], cookies: Share::Always }
     }
 }
 
@@ -325,7 +333,7 @@ impl Request<'_> {
         for (name, value) in usual.into_iter().filter(missing).chain(own) {
             head.push_str(&alloc::format!("{name}: {value}\r\n"));
         }
-        if self.has_cookies {
+        if self.cookies != Share::Never {
             head.push_str(&session.cookies.header(url));
         }
         if !self.body.is_empty() || !matches!(self.method, "GET" | "HEAD" | "OPTIONS") {
@@ -358,12 +366,20 @@ impl Request<'_> {
                     Err((error, _)) => return Err(error),
                 }
             };
-            for (_, line) in response.headers.iter().filter(|(name, _)| self.has_cookies && name.eq_ignore_ascii_case("set-cookie")) {
+            for (_, line) in response.headers.iter().filter(|(name, _)| self.cookies != Share::Never && name.eq_ignore_ascii_case("set-cookie")) {
                 session.cookies.learn(&url, line, true);
             }
             match (response.status, response.header("location")) {
                 (301 | 302 | 303 | 307 | 308, Some(link)) => {
-                    url = url.join(link).ok_or(Error::BadUrl)?;
+                    let next = url.join(link).ok_or(Error::BadUrl)?;
+                    if (next.secure, &next.host, next.port) != (url.secure, &url.host, url.port) {
+                        // Uma chave para um site não se mostra a outro.
+                        self.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                        if self.cookies == Share::Home {
+                            self.cookies = Share::Never;
+                        }
+                    }
+                    url = next;
                     // Só o 307 e o 308 querem tudo outra vez.
                     if response.status <= 303 && self.method != "HEAD" {
                         (self.method, self.body) = ("GET", &[]);
@@ -523,4 +539,74 @@ fn read_from<S: Stream>(reader: &mut Reader<'_, S>, is_head: bool) -> Result<(Re
     }
     response.body = body;
     Ok((response, stays && has_end && reader.at == reader.data.len()))
+}
+
+/// O nome de um site como a rede o conhece: só com letras simples. `olá.pt` passa a
+/// `xn--ol-nia.pt`. Nada, se não for um nome.
+pub fn plain_name(name: &str) -> Option<String> {
+    let mut out = String::new();
+    for (at, part) in name.split('.').enumerate() {
+        if at > 0 {
+            out.push('.');
+        }
+        let part = part.to_lowercase();
+        if part.is_ascii() {
+            out.push_str(&part);
+        } else if part.chars().all(|letter| letter.is_alphanumeric() || letter == '-') {
+            out.push_str("xn--");
+            punycode(&part, &mut out)?;
+        } else {
+            return None;
+        }
+    }
+    let is_good = !out.is_empty() && out.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte));
+    is_good.then_some(out)
+}
+
+/// As letras simples primeiro, e depois quais são as outras e onde entram (RFC 3492).
+fn punycode(name: &str, out: &mut String) -> Option<()> {
+    let letters: Vec<u32> = name.chars().map(u32::from).collect();
+    let plain = name.chars().filter(char::is_ascii).inspect(|letter| out.push(*letter)).count() as u32;
+    if plain > 0 {
+        out.push('-');
+    }
+    let (mut code, mut delta, mut bias, mut done) = (128u32, 0u32, 72u32, plain);
+    while (done as usize) < letters.len() {
+        let next = letters.iter().copied().filter(|letter| *letter >= code).min()?;
+        delta = delta.checked_add((next - code).checked_mul(done + 1)?)?;
+        code = next;
+        for letter in &letters {
+            if *letter < code {
+                delta = delta.checked_add(1)?;
+            }
+            if *letter != code {
+                continue;
+            }
+            let (mut rest, mut place) = (delta, 36);
+            loop {
+                let limit = if place <= bias { 1 } else { (place - bias).min(26) };
+                let digit = if rest < limit { rest } else { limit + (rest - limit) % (36 - limit) };
+                out.push(char::from(if digit < 26 { b'a' + digit as u8 } else { b'0' + (digit - 26) as u8 }));
+                if rest < limit {
+                    break;
+                }
+                rest = (rest - limit) / (36 - limit);
+                place += 36;
+            }
+            // Quanto se deve esperar da próxima, pelo que esta foi.
+            delta = if done == plain { delta / 700 } else { delta / 2 };
+            delta += delta / (done + 1);
+            let mut turns = 0;
+            while delta > 455 {
+                delta /= 35;
+                turns += 36;
+            }
+            bias = turns + 36 * delta / (delta + 38);
+            delta = 0;
+            done += 1;
+        }
+        delta += 1;
+        code += 1;
+    }
+    Some(())
 }

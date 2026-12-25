@@ -5,6 +5,14 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::html::Document;
+use super::page::{self, Field, Values};
+
+/// O que não está no texto da página: onde está o cursor e o que os campos têm.
+#[derive(Clone, Copy, Default)]
+pub struct Now<'a> {
+    pub focus: Option<usize>,
+    pub values: Option<&'a Values>,
+}
 
 /// Vários, separados por vírgulas: basta um servir.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +49,7 @@ enum Part {
     Scope,
     Checked,
     Disabled(bool),
+    Required,
     Link,
     Focus,
     /// Os que nunca acontecem aqui, como `:hover`.
@@ -63,15 +72,15 @@ impl Selector {
         reader.selector(false).filter(|_| reader.rest.is_empty())
     }
 
-    pub fn is(&self, document: &Document, node: usize, scope: usize, focus: Option<usize>) -> bool {
-        self.0.iter().any(|path| path.is(document, node, 0, scope, focus))
+    pub fn is(&self, document: &Document, node: usize, scope: usize, now: Now<'_>) -> bool {
+        self.0.iter().any(|path| path.is(document, node, 0, scope, now))
     }
 }
 
 impl Path {
-    fn is(&self, document: &Document, node: usize, at: usize, scope: usize, focus: Option<usize>) -> bool {
+    fn is(&self, document: &Document, node: usize, at: usize, scope: usize, now: Now<'_>) -> bool {
         let Some((_, parts)) = self.0.get(at) else { return true };
-        if !is_element(document, node) || !parts.iter().all(|part| part.is(document, node, scope, focus)) {
+        if !is_element(document, node) || !parts.iter().all(|part| part.is(document, node, scope, now)) {
             return false;
         }
         // O que liga este ao de fora está guardado no de fora.
@@ -83,7 +92,7 @@ impl Path {
                 Link::Next | Link::After => before(document, next),
             };
             let Some(found) = found else { return false };
-            if self.is(document, found, at + 1, scope, focus) {
+            if self.is(document, found, at + 1, scope, now) {
                 return true;
             }
             if matches!(link, Link::Child | Link::Next) {
@@ -110,7 +119,7 @@ fn before(document: &Document, node: usize) -> Option<usize> {
 }
 
 impl Part {
-    fn is(&self, document: &Document, index: usize, scope: usize, focus: Option<usize>) -> bool {
+    fn is(&self, document: &Document, index: usize, scope: usize, now: Now<'_>) -> bool {
         let node = &document.nodes[index];
         match self {
             Part::Any => true,
@@ -129,9 +138,9 @@ impl Part {
                     _ => true,
                 }
             }),
-            Part::Is(inside) => inside.is(document, index, scope, focus),
-            Part::Not(inside) => !inside.is(document, index, scope, focus),
-            Part::Has(inside) => document.inside(index).into_iter().skip(1).any(|node| inside.is(document, node, index, focus)),
+            Part::Is(inside) => inside.is(document, index, scope, now),
+            Part::Not(inside) => !inside.is(document, index, scope, now),
+            Part::Has(inside) => document.inside(index).into_iter().skip(1).any(|node| inside.is(document, node, index, now)),
             Part::Nth(step, first, from_end, same_name) => {
                 let same = |other: &usize| !same_name || document.nodes[*other].name == node.name;
                 let place = if *from_end {
@@ -145,13 +154,18 @@ impl Part {
             Part::Empty => !node.children.iter().any(|child| is_element(document, *child) || document.nodes[*child].name.is_empty()),
             Part::Root => node.parent == Some(0),
             Part::Scope => index == scope || scope == 0 && node.parent == Some(0),
-            Part::Checked => node.attribute("checked").is_some() || node.attribute("selected").is_some(),
+            Part::Checked => match (&node.name[..], now.values) {
+                ("input", Some(values)) => matches!(page::field(document, index), Some(Field::Check | Field::Radio)) && page::value(document, values, index).on,
+                ("option", Some(values)) => page::is_chosen(document, values, index),
+                _ => node.attribute("checked").is_some() || node.attribute("selected").is_some(),
+            },
             Part::Disabled(wanted) => {
                 matches!(&node.name[..], "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset")
-                    && node.attribute("disabled").is_some() == *wanted
+                    && document.is_disabled(index) == *wanted
             }
+            Part::Required => node.attribute("required").is_some(),
             Part::Link => node.name == "a" && node.attribute("href").is_some(),
-            Part::Focus => focus == Some(index),
+            Part::Focus => now.focus == Some(index),
             Part::Never => false,
         }
     }
@@ -332,6 +346,7 @@ impl Reader<'_> {
             "scope" => Part::Scope,
             "checked" => Part::Checked,
             "disabled" => Part::Disabled(true),
+            "required" => Part::Required,
             "enabled" => Part::Disabled(false),
             "link" | "any-link" => Part::Link,
             "focus" | "focus-visible" => Part::Focus,
@@ -393,10 +408,10 @@ fn steps(text: &str) -> Option<(i32, i32)> {
 
 impl Document {
     /// Os nós dentro deste que o seletor diz, pela ordem da página.
-    pub fn select(&self, from: usize, selector: &Selector, only_first: bool, focus: Option<usize>) -> Vec<usize> {
+    pub fn select(&self, from: usize, selector: &Selector, only_first: bool, now: Now<'_>) -> Vec<usize> {
         let mut found = Vec::new();
         for node in self.inside(from).into_iter().skip(1) {
-            if selector.is(self, node, from, focus) {
+            if selector.is(self, node, from, now) {
                 found.push(node);
                 if only_first {
                     break;

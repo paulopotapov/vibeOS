@@ -245,7 +245,7 @@
   // ---- Pôr tudo no sítio.
 
   const shown = [
-    EventTarget, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Element, HTMLElement, HTMLMediaElement, SVGElement, Document, HTMLDocument, NodeList, HTMLCollection, DOMTokenList,
+    EventTarget, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Element, HTMLElement, HTMLMediaElement, SVGElement, Document, HTMLDocument, NodeList, HTMLCollection, HTMLFormControlsCollection, RadioNodeList, DOMTokenList,
     CSSStyleDeclaration, DOMRectReadOnly, DOMRect, Attr, Range, TreeWalker, DOMParser, XMLSerializer, XPathEvaluator, Selection, MutationObserver, MutationRecord, IntersectionObserver, ResizeObserver, CustomElementRegistry,
     URL, URLSearchParams, Location, History, Storage, Headers, Request, Response, Blob, File, FormData, FileReader, XMLHttpRequest, XMLHttpRequestEventTarget, AbortSignal, AbortController, ReadableStream,
     TextDecoder, TextEncoder, MessagePort, MessageChannel, BroadcastChannel, MediaQueryList, Window, ...new Set(Object.values(CLASSES)),
@@ -324,7 +324,8 @@
       if (width !== undefined) node.width = width;
       if (height !== undefined) node.height = height;
     }),
-    Option: built("option", HTMLOptionElement, (node, text = "", value, isDefault) => {
+    Option: built("option", HTMLOptionElement, (node, text = "", value, isDefault, isChosen) => {
+      if (isChosen) d.setOn(node, true);
       if (text !== "") node.textContent = text;
       if (value !== undefined) node.value = value;
       if (isDefault) node.defaultSelected = true;

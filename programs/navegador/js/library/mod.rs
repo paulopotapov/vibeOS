@@ -847,6 +847,33 @@ fn basics(machine: &mut Machine) {
                 let text = machine.text_argument(call, 0)?;
                 decode(machine, &text, ";/?:@&=+$,#")
             }),
+            ("escape", 1, |machine, call| {
+                let mut out = String::new();
+                for unit in machine.text_argument(call, 0)?.units() {
+                    match unit {
+                        0..=127 if (unit as u8).is_ascii_alphanumeric() || b"@*_+-./".contains(&(unit as u8)) => out.push(unit as u8 as char),
+                        0..=255 => out += &format!("%{unit:02X}"),
+                        _ => out += &format!("%u{unit:04X}"),
+                    }
+                }
+                Ok(out.into())
+            }),
+            ("unescape", 1, |machine, call| {
+                let units = machine.text_argument(call, 0)?.units();
+                let read = |from: usize, count: usize| {
+                    let mut digits = units.get(from..from + count)?.iter().map(|unit| char::from_u32((*unit).into())?.to_digit(16));
+                    digits.try_fold(0, |all, digit| Some(all * 16 + digit? as u16))
+                };
+                let (mut out, mut at) = (Vec::new(), 0);
+                while at < units.len() {
+                    let is_wide = units.get(at + 1) == Some(&u16::from(b'u'));
+                    let (from, count) = if is_wide { (at + 2, 4) } else { (at + 1, 2) };
+                    let found = if units[at] == u16::from(b'%') { read(from, count) } else { None };
+                    out.push(found.unwrap_or(units[at]));
+                    at = if found.is_some() { from + count } else { at + 1 };
+                }
+                Ok(Text::from_units(&out).into())
+            }),
             ("queueMicrotask", 1, |machine, call| {
                 let function = machine.argument(call, 0);
                 machine.need_function(&function)?;

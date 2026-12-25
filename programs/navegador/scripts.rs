@@ -5,6 +5,7 @@ use alloc::collections::VecDeque;
 use core::cell::{Cell, RefCell};
 
 use super::dom::{self, Wish, World};
+use super::http::Share;
 use super::js::machine::Machine;
 use super::js::value::{Answer, Ref, Value as Thing};
 use super::*;
@@ -83,16 +84,20 @@ fn is_enough() -> bool {
         let is_end = event.0 == abi::EVENT_CLOSE;
         if is_end || event.0 == abi::EVENT_KEY && event.1 as u32 == abi::KEY_ESCAPE {
             if is_end {
-                MEANWHILE.events.borrow_mut().push_back(event);
+                keep_event(event);
             }
             return true;
         }
-        MEANWHILE.events.borrow_mut().push_back(event);
+        keep_event(event);
     }
     false
 }
 
-/// O que ficou por tratar enquanto um programa corria.
+pub fn keep_event(event: system::Event) {
+    MEANWHILE.events.borrow_mut().push_back(event);
+}
+
+/// O que ficou por tratar enquanto um programa corria ou um pedido não vinha.
 pub fn missed_event() -> Option<system::Event> {
     MEANWHILE.events.borrow_mut().pop_front()
 }
@@ -341,6 +346,7 @@ impl Browser {
         if !has_programs(&self.page.document) {
             return;
         }
+        self.page.has_programs = true;
         let document = &mut self.page.document;
         // O que está nestes é só para quem não corre programas.
         for node in document.inside(0) {
@@ -504,7 +510,7 @@ impl Browser {
         let answer = match (place_of(address), &self.page.place) {
             // Um site não tem nada que ler do disco.
             (Some(Place::File(path)), Place::File(_)) => system::read_file(&path).map(|body| Response { status: 200, body, ..Response::default() }).map_err(|_| "não existe"),
-            (Some(Place::Web(url)), _) => self.ask(url, None, false).map(|(_, response)| response).map_err(|error| {
+            (Some(Place::Web(url)), _) => self.ask(url, None, Errand::Program).map(|(_, response)| response).map_err(|error| {
                 match error {
                     http::Error::Network(GAVE_UP) => drop(self.stop_waiting()),
                     http::Error::Network(CLOSED) => self.closed = true,
@@ -594,11 +600,11 @@ impl Browser {
             if !special.is_empty() {
                 question.push((String::from("Access-Control-Request-Headers"), special.join(",")));
             }
-            let request = http::Request { method: "OPTIONS", headers: question, has_cookies: false, ..Default::default() };
+            let request = http::Request { method: "OPTIONS", headers: question, cookies: Share::Never, ..Default::default() };
             let allows = |response: &Response, name: &str, wanted: &str| {
                 response.header(name).is_some_and(|all| all.split(',').any(|one| one.trim() == "*" || one.trim().eq_ignore_ascii_case(wanted)))
             };
-            let is_allowed = self.request(url.clone(), request, false).is_ok_and(|(_, response)| {
+            let is_allowed = self.request(url.clone(), request, Errand::Program).is_ok_and(|(_, response)| {
                 allows(&response, "access-control-allow-origin", &own)
                     && (ask.method == "POST" || allows(&response, "access-control-allow-methods", &ask.method))
                     && special.iter().all(|name| allows(&response, "access-control-allow-headers", name))
@@ -607,8 +613,8 @@ impl Browser {
                 return self.refuse(ask.id, "blocked by CORS");
             }
         }
-        let request = http::Request { method: &ask.method, headers, body: ask.body.as_deref().unwrap_or(&[]), has_cookies: is_same };
-        let (url, response) = match self.request(url, request, is_quiet) {
+        let request = http::Request { method: &ask.method, headers, body: ask.body.as_deref().unwrap_or(&[]), cookies: if is_same { Share::Home } else { Share::Never } };
+        let (url, response) = match self.request(url, request, if is_quiet { Errand::Shy } else { Errand::Program }) {
             Ok(answer) => answer,
             // A pessoa quer fazer alguma coisa: o pedido repete-se a seguir.
             Err(http::Error::Network(GAVE_UP)) if is_quiet => {

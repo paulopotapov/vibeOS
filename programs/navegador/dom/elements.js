@@ -199,25 +199,30 @@
   // O que está na sombra de uma etiqueta vê-se dentro dela, e o que lá estava antes vai
   // para os sítios que a sombra lhe guardar.
   const shade = (host, mode) => {
-    const light = d.children(host, false);
+    let light = d.children(host, false);
+    const placed = new Set();
     const settle = () => {
+      // Quem foi para outro lado já não é de cá.
+      light = light.filter((node) => !placed.has(node) || d.inside(node, host));
       const slots = d.select(host, "slot", false);
       for (const node of light) {
-        if (d.parent(node)) continue;
+        if (placed.has(node)) continue;
         const name = d.kind(node) === 1 ? d.get(node, "slot") ?? "" : "";
         const slot = slots.find((one) => (d.get(one, "name") ?? "") === name);
         if (!slot) continue;
-        if (!own(slot).isFilled) empty(slot);
-        own(slot).isFilled = true;
+        if (!own(slot).host) empty(slot);
+        own(slot).host = host;
+        placed.add(node);
         insert(slot, node, null);
       }
     };
     light.forEach(remove);
     const extra = { host, mode, getRootNode: () => host.getRootNode(), adoptedStyleSheets: [], activeElement: null, nodeType: 11, nodeName: "#document-fragment" };
-    return new Proxy(create(ShadowRoot.prototype), {
+    const inside = Object.getPrototypeOf(host);
+    const shadow = new Proxy(create(ShadowRoot.prototype), {
       get(_, name) {
         if (name in extra) return extra[name];
-        const value = host[name];
+        const value = Reflect.get(inside, name, host);
         if (typeof value !== "function") return value;
         return (...rest) => {
           const answer = value.apply(host, rest);
@@ -227,12 +232,51 @@
       },
       set(_, name, value) {
         if (name in extra) extra[name] = value;
-        else host[name] = value;
+        else Reflect.set(inside, name, value, host);
         settle();
         return true;
       },
       has: (_, name) => name in extra || name in host,
     });
+    // Por fora só se vê o que lá estava antes, como se a sombra não existisse.
+    const alive = () => (settle(), light);
+    const elements = () => alive().filter(isElement);
+    const add = (nodes, before) => {
+      const all = gather(nodes);
+      const added = d.kind(all) === 11 ? d.children(all, false) : [all];
+      const at = before ? alive().indexOf(before) : -1;
+      for (const node of added) {
+        if (d.parent(node)) remove(node);
+        placed.delete(node);
+      }
+      const kept = light.filter((node) => !added.includes(node));
+      light = at < 0 ? [...kept, ...added] : [...light.slice(0, at), ...added, ...light.slice(at)];
+      settle();
+    };
+    const clear = () => {
+      alive().filter((node) => d.parent(node)).forEach(remove);
+      light = [];
+    };
+    hide(host, {
+      get childNodes() { return listed(alive()); },
+      get children() { return listed(elements(), HTMLCollection); },
+      get firstChild() { return alive()[0] ?? null; },
+      get lastChild() { return alive().at(-1) ?? null; },
+      get firstElementChild() { return elements()[0] ?? null; },
+      get lastElementChild() { return elements().at(-1) ?? null; },
+      get childElementCount() { return elements().length; },
+      hasChildNodes: () => alive().length > 0,
+      get innerHTML() { return alive().map((node) => d.html(node, true)).join(""); },
+      set innerHTML(source) { clear(); add([quiet(parse(source ?? ""))]); },
+      get textContent() { return alive().map((node) => (d.kind(node) === 8 ? "" : node.textContent)).join(""); },
+      set textContent(text) { clear(); add([String(text ?? "")]); },
+      append: (...nodes) => add(nodes),
+      prepend: (...nodes) => add(nodes, alive()[0]),
+      replaceChildren: (...nodes) => { clear(); add(nodes); },
+      appendChild: (node) => (add([node]), node),
+      insertBefore: (node, before) => (add([node], before), node),
+    });
+    return shadow;
   };
   class ShadowRoot extends DocumentFragment {}
 
@@ -374,23 +418,31 @@
   // O texto como se vê, com uma linha para cada bloco.
   const wordsOf = (node) => {
     let out = "";
-    const newLine = () => { if (out && !out.endsWith("\n")) out = out.replace(/ $/, "") + "\n"; };
+    // As mudanças de linha só se escrevem quando vier mais alguma coisa.
+    let breaks = 0;
+    const add = (text) => {
+      if (out && breaks) out = out.replace(/ $/, "") + "\n".repeat(breaks);
+      breaks = 0;
+      out += text;
+    };
     const walk = (node) => {
       if (d.kind(node) === 3) {
-        const text = d.text(node).replace(/[ \t\r\n]+/g, " ");
-        out += out === "" || /\s$/.test(out) ? text.replace(/^ /, "") : text;
+        let text = d.text(node).replace(/[ \t\r\n]+/g, " ");
+        if (out === "" || breaks || /\s$/.test(out)) text = text.replace(/^ /, "");
+        if (text) add(text);
       }
       if (d.kind(node) !== 1) return;
       const name = d.name(node);
       if (HIDDEN.has(name) || isHidden(node)) return;
-      if (name === "br") out = out.replace(/ $/, "") + "\n";
-      if (BLOCKS.has(name)) newLine();
-      if ((name === "td" || name === "th") && beside(node, "previous")) out += "\t";
+      if (name === "br") add("\n");
+      const space = name === "p" ? 2 : BLOCKS.has(name) ? 1 : 0;
+      breaks = Math.max(breaks, space);
+      if ((name === "td" || name === "th") && beside(node, "previous")) add("\t");
       d.children(node, false).forEach(walk);
-      if (BLOCKS.has(name)) newLine();
+      breaks = Math.max(breaks, space);
     };
     d.children(node, false).forEach(walk);
-    return out.trim();
+    return out.replace(/ $/, "");
   };
 
   class HTMLElement extends Element {
@@ -433,7 +485,8 @@
   const typeOf = (node) => lower(d.get(node, "type") ?? "text");
   const isTyped = (node) => d.name(node) === "textarea" || (d.name(node) === "input" && !PRESSED.has(typeOf(node)));
   const setValue = (node, text) => {
-    d.setValue(node, String(text ?? ""));
+    if (typeOf(node) === "number" && isNaN(text)) text = "";
+    d.setValue(node, String(text ?? "").replace(d.name(node) === "textarea" ? /\r\n?/g : /[\r\n]/g, d.name(node) === "textarea" ? "\n" : ""));
     // O que um programa escreve não conta para o `change` de quando se sai do campo.
     if (own(node).before !== undefined) own(node).before = d.value(node);
   };
@@ -462,6 +515,12 @@
     set defaultValue(text) { this.textContent = text; }
     get textLength() { return this.value.length; }
   }
+  class HTMLFormControlsCollection extends HTMLCollection {
+    namedItem(name) {
+      const all = Array.prototype.filter.call(this, (field) => d.get(field, "name") === name || d.get(field, "id") === name);
+      return all.length > 1 ? listed(all, RadioNodeList) : all[0] ?? null;
+    }
+  }
   const optionsOf = (list) => d.select(list, "option", false);
   class HTMLSelectElement extends HTMLElement {
     get type() { return this.multiple ? "select-multiple" : "select-one"; }
@@ -469,8 +528,12 @@
     get length() { return optionsOf(this).length; }
     get value() { return optionsOf(this)[this.selectedIndex]?.value ?? ""; }
     set value(text) { this.selectedIndex = d.options(this).indexOf(String(text)); }
-    get selectedIndex() { return own(this).isEmpty ? -1 : d.options(this).indexOf(d.value(this)); }
+    get selectedIndex() {
+      if (this.multiple) return optionsOf(this).findIndex((option) => d.on(option));
+      return own(this).isEmpty ? -1 : d.options(this).indexOf(d.value(this));
+    }
     set selectedIndex(at) {
+      if (this.multiple) return optionsOf(this).forEach((option, place) => d.setOn(option, place === at));
       own(this).isEmpty = !(at >= 0 && at < this.length);
       if (!own(this).isEmpty) d.setValue(this, d.options(this)[at]);
     }
@@ -496,11 +559,11 @@
     }
     get selected() {
       const list = d.closest(this, "select");
-      return list ? list.selectedIndex === this.index : d.get(this, "selected") !== null;
+      return list && !list.multiple ? list.selectedIndex === this.index : d.on(this);
     }
     set selected(isOn) {
       const list = d.closest(this, "select");
-      if (!list) this.defaultSelected = isOn;
+      if (!list || list.multiple) d.setOn(this, !!isOn);
       else if (isOn) list.selectedIndex = this.index;
       else if (this.selected) list.selectedIndex = 0;
     }
@@ -513,7 +576,7 @@
   class HTMLFormElement extends HTMLElement {
     get elements() {
       const all = "input:not([type=image]), select, textarea, button, fieldset, output";
-      return once(this, "fields", () => living(() => d.select(isConnected(this) ? document : this, all, false).filter((field) => d.form(field) === this)));
+      return once(this, "fields", () => living(() => d.select(isConnected(this) ? document : this, all, false).filter((field) => d.form(field) === this), HTMLFormControlsCollection));
     }
     get length() { return this.elements.length; }
     get method() { return lower(d.get(this, "method") ?? "get"); }
@@ -524,6 +587,7 @@
       if (!send(this, new Event("reset", { bubbles: true, cancelable: true }))) return;
       for (const field of this.elements) {
         d.forget(field);
+        if (d.name(field) === "select") optionsOf(field).forEach(d.forget);
         own(field).isEmpty = false;
       }
     }
@@ -535,6 +599,22 @@
     }
     [Symbol.iterator]() { return [...this.elements].values(); }
   }
+  // Os campos também se chamam pelo nome, como `form.nome`. Se há vários, vêm todos.
+  class RadioNodeList extends NodeList {
+    get value() { return Array.prototype.find.call(this, (field) => field.type === "radio" && field.checked)?.value ?? ""; }
+    set value(text) {
+      const found = Array.prototype.find.call(this, (field) => field.type === "radio" && field.value === String(text));
+      if (found) found.checked = true;
+    }
+  }
+  const named = (form, name) => {
+    if (typeof name !== "string" || name === "") return undefined;
+    const all = [...form.elements].filter((field) => d.get(field, "name") === name || d.get(field, "id") === name);
+    return all.length > 1 ? listed(all, RadioNodeList) : all[0];
+  };
+  setPrototypeOf(HTMLFormElement.prototype, new Proxy(HTMLElement.prototype, {
+    get: (target, name, form) => (name in target ? Reflect.get(target, name, form) : isElement(form) ? named(form, name) : undefined),
+  }));
 
   // O que falta a um campo para estar como a página o quer, e como se diz isso a alguém.
   const check = (field) => {
@@ -598,15 +678,21 @@
     for (const [name, attribute] of [["maxLength", "maxlength"], ["minLength", "minlength"]]) {
       defineProperty(Class.prototype, name, { get() { return Number(d.get(this, attribute) ?? -1); }, set(value) { change(this, attribute, value); }, configurable: true });
     }
-    // Aqui o cursor está sempre no fim.
+    // O cursor fica onde os programas o puserem, até se escrever mais alguma coisa: aí
+    // passa para o fim.
+    const cursor = (field) => (own(field).cursor?.text === field.value ? own(field).cursor : { from: field.value.length, to: field.value.length });
     hide(Class.prototype, {
-      get selectionStart() { return this.value.length; },
-      set selectionStart(_) {},
-      get selectionEnd() { return this.value.length; },
-      set selectionEnd(_) {},
+      get selectionStart() { return cursor(this).from; },
+      set selectionStart(at) { this.setSelectionRange(at, Math.max(at, cursor(this).to)); },
+      get selectionEnd() { return cursor(this).to; },
+      set selectionEnd(at) { this.setSelectionRange(Math.min(at, cursor(this).from), at); },
       get selectionDirection() { return "none"; },
-      select() { this.focus(); },
-      setSelectionRange() {},
+      select() { this.setSelectionRange(0, this.value.length); },
+      setSelectionRange(from, to) {
+        const text = this.value;
+        to = Math.min(to ?? 0, text.length);
+        own(this).cursor = { text, from: Math.min(from ?? 0, to), to };
+      },
       setRangeText(text) { this.value += text; },
     });
   }

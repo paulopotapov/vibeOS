@@ -1,0 +1,79 @@
+<!doctype html><title>Janela</title><base href="/pasta/"><a id=a href="../x?a=1#z">x</a>
+<script>
+const diz = (...all) => console.log(all.map(one => typeof one === "string" ? one : JSON.stringify(one) ?? String(one)).join(" "));
+diz("sítio", location.href.split("//")[1].split("/").slice(1), document.URL === location.href, location.search, document.baseURI.endsWith("/pasta/"), a.pathname, a.hash, a.search);
+const url = new URL("../c?d=é#f", "http://utilizador:chave@Site.PT:8080/a/b/c.html?q");
+diz("endereço", url.href, url.origin, url.host, url.port, url.username, url.password, url.pathname, url.search, url.hash);
+url.searchParams.append("e", "a b&c");
+url.pathname = "/ã b";
+url.port = "80";
+url.hash = "";
+diz("mudado", String(url), [...url.searchParams]);
+diz("juntar", ["x", "/x", "//o.pt/x", "?x", "#x", "https:/x", "mailto:a@b", "./../../x/./y", "data:,a"].map(link => new URL(link, "http://s.pt/a/b?c#d").href));
+diz("esquisitos", new URL("http://A.com:80/%7Efoo/../bar baz?x=1&y='2'").href, new URL("HTTPS://á.pt/").host.length > 4, URL.canParse("nada"), URL.canParse("/x", "http://a"));
+try { new URL("isto não") } catch (thrown) { diz("erro", thrown.name) }
+const search = new URLSearchParams("?a=1&b=2&a=3+4&c=%C3%A9");
+search.delete("b");
+search.set("d", "ç&");
+diz("procura", search.getAll("a"), search.get("c"), search.has("b"), String(search), [...search.keys()], search.size);
+
+localStorage.clear();
+localStorage.setItem("a", 1);
+localStorage.b = "dois";
+diz("guardar", localStorage.length, localStorage.getItem("a"), localStorage.b, localStorage.getItem("nada"), Object.keys(localStorage).sort(), "b" in localStorage);
+localStorage.removeItem("a");
+delete localStorage.b;
+diz("esquecer", localStorage.length, sessionStorage.length);
+document.cookie = "z=1; path=/";
+document.cookie = "y=2; max-age=100";
+document.cookie = "w=3; path=/noutra";
+document.cookie = "z=9; path=/";
+diz("bolachas", document.cookie.split("; ").sort());
+document.cookie = "y=; max-age=0";
+diz("bolachas", document.cookie);
+
+diz("texto", btoa("ol\u00e1"), atob("b2zh"), encodeURIComponent("é ?&"), escape("é ã"), unescape("%E9"), new TextDecoder().decode(new TextEncoder().encode("é€😀")), new TextEncoder().encode("é€").length);
+diz("cópia", structuredClone({ a: [1, new Date(0)], m: new Map([[1, { b: 2 }]]) }).m.get(1), structuredClone([undefined, null]).length);
+try { structuredClone(() => 1) } catch (thrown) { diz("erro", thrown.name) }
+diz("janela", window === self, window === globalThis, window.document === document, typeof innerWidth, parent === window, "ontouchstart" in window, typeof navigator.userAgent, navigator.onLine, typeof screen.width, name === "");
+diz("medidas", matchMedia("(min-width: 1px)").matches, matchMedia("(max-width: 1px)").matches, matchMedia("print").matches, devicePixelRatio > 0, performance.now() >= 0, a.getBoundingClientRect().width > 0, a.offsetHeight > 0);
+diz("estilos", getComputedStyle(a).display, getComputedStyle(document.querySelector("script")).display, CSS.escape("1a b"));
+diz("sortes", crypto.getRandomValues(new Uint8Array(4)).length);
+
+const headers = new Headers({ "X-A": "1", accept: "b" });
+headers.append("x-a", "2");
+diz("cabeçalhos", headers.get("X-A"), [...headers], headers.has("nada"));
+const blob = new Blob(["olá", new Uint8Array([33])], { type: "Text/Plain" });
+diz("monte", blob.size, blob.type, blob.slice(0, 1).size);
+(async () => {
+  diz("ler", await blob.text(), (await blob.arrayBuffer()).byteLength);
+  const answer = await fetch('data:application/json,{"a":[1,2]}');
+  diz("resposta", answer.ok, answer.status, answer.headers.get("content-type"), answer.type, answer.bodyUsed, await answer.json(), answer.bodyUsed);
+  try { await answer.text() } catch (thrown) { diz("erro", thrown.name) }
+  const made = new Response(JSON.stringify({ b: 1 }), { status: 201, headers: { a: "1" } });
+  diz("feita", made.status, made.ok, made.headers.get("A"), await made.clone().text(), await made.json());
+  const parts = [];
+  const reader = new Response("aos bocados").body.getReader();
+  for (let part; !(part = await reader.read()).done;) parts.push(part.value.length);
+  diz("bocados", parts);
+  const dados = await fetch("/dados.json", { headers: { "x-meu": "1" } });
+  diz("do site", dados.status, dados.url.endsWith("/dados.json"), dados.redirected, dados.type, dados.headers.get("x-seu"), dados.headers.get("set-cookie"), await dados.json());
+  const post = await fetch("/eco", { method: "post", body: new URLSearchParams({ a: "é", b: 2 }) });
+  diz("mandado", await post.json());
+  const json = await fetch("/eco", { method: "PUT", body: JSON.stringify({ a: 1 }), headers: { "Content-Type": "application/json" } });
+  diz("mandado", await json.json());
+  diz("não há", (await fetch("/nada")).status, (await fetch("/nada")).ok);
+  const control = new AbortController();
+  const waiting = fetch("/dados.json", { signal: control.signal });
+  control.abort();
+  await waiting.catch(thrown => diz("desistiu", thrown.name, control.signal.aborted));
+  const old = new XMLHttpRequest();
+  const states = [];
+  old.onreadystatechange = () => states.push(old.readyState);
+  old.open("GET", "/dados.json?velho");
+  old.responseType = "json";
+  old.onload = () => diz("à antiga", old.status, old.response, states, old.getResponseHeader("X-Seu"), old.statusText);
+  old.onloadend = () => diz("acabou");
+  old.send();
+})().catch(thrown => diz("falhou", String(thrown)));
+</script>

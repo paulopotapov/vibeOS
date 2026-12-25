@@ -81,3 +81,5 @@ true true ["12",null] 2026 true false true true true ["b",null,"b"]
 255 -2 -257 1.5
 [2,4,6] [1] 5 1
 $1,234.50 1,234,567.891 26% December 25, 2026 25/12/2026 sexta-feira, 25 de dezembro de 2026 one 3:05:00 PM
+%E9%20%E3+/%u20AC é€%zz% true
+true 120 0

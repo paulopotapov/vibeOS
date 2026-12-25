@@ -109,8 +109,7 @@ pub fn is_writable(document: &Document, node: usize) -> bool {
 
 /// As opções de um `select`: o que se vê e o que se manda.
 pub fn options(document: &Document, node: usize) -> Vec<(String, String)> {
-    let options = document.inside(node).into_iter().filter(|index| document.nodes[*index].name == "option");
-    options
+    options_of(document, node)
         .map(|index| {
             let label = document.text(index);
             let value = document.nodes[index].attribute("value").map_or_else(|| label.clone(), ToString::to_string);
@@ -130,14 +129,33 @@ pub fn value(document: &Document, values: &Values, index: usize) -> Value {
         Some(Field::Area) => node.children.iter().map(|child| &document.nodes[*child].text[..]).collect(),
         Some(Field::Choice) => {
             let is_chosen = |option: &usize| document.nodes[*option].attribute("selected").is_some();
-            let all: Vec<usize> = document.inside(index).into_iter().filter(|option| document.nodes[*option].name == "option").collect();
-            let chosen = all.iter().position(is_chosen).unwrap_or(0);
+            let chosen = options_of(document, index).position(|option| is_chosen(&option)).unwrap_or(0);
             options(document, index).into_iter().nth(chosen).map_or(String::new(), |(_, value)| value)
         }
         Some(Field::Check | Field::Radio) => node.attribute("value").unwrap_or("on").to_string(),
         Some(_) => node.attribute("value").unwrap_or("").to_string(),
     };
-    Value { text, on: node.attribute("checked").is_some() }
+    Value { text, on: node.attribute(if node.name == "option" { "selected" } else { "checked" }).is_some() }
+}
+
+fn options_of(document: &Document, node: usize) -> impl Iterator<Item = usize> + '_ {
+    document.inside(node).into_iter().filter(|index| document.nodes[*index].name == "option")
+}
+
+/// Se esta opção é a escolhida, ou uma delas, quando se podem escolher várias.
+pub fn is_chosen(document: &Document, values: &Values, option: usize) -> bool {
+    let mut at = document.nodes[option].parent;
+    while let Some(outer) = at.filter(|outer| document.nodes[*outer].name != "select") {
+        at = document.nodes[outer].parent;
+    }
+    match at {
+        Some(list) if document.nodes[list].attribute("multiple").is_none() => {
+            let now = value(document, values, list).text;
+            let place = options(document, list).into_iter().position(|(_, value)| value == now);
+            place.is_some_and(|place| options_of(document, list).nth(place) == Some(option))
+        }
+        _ => value(document, values, option).on,
+    }
 }
 
 /// Marca uma opção redonda, e desmarca as outras do mesmo grupo.
@@ -167,13 +185,22 @@ pub fn encode_form(document: &Document, values: &Values, form: usize, pressed: O
             Some(_) => true,
         };
         let Some(name) = node.attribute("name").filter(|name| !name.is_empty()) else { continue };
-        if counts && node.attribute("disabled").is_none() && document.form(index) == Some(form) {
+        if !counts || document.is_disabled(index) || document.form(index) != Some(form) {
+            continue;
+        }
+        let mut add = |text: &str| {
             if !out.is_empty() {
                 out.push('&');
             }
             encode(name, &mut out);
             out.push('=');
-            encode(&value.text, &mut out);
+            encode(text, &mut out);
+        };
+        if node.name == "select" && node.attribute("multiple").is_some() {
+            let chosen = options_of(document, index).zip(options(document, index)).filter(|(option, _)| is_chosen(document, values, *option));
+            chosen.for_each(|(_, (_, text))| add(&text));
+        } else {
+            add(&value.text);
         }
     }
     out

@@ -489,6 +489,9 @@ impl Machine {
             let values = self.list_values;
             self.heap[list].properties.set(names::ITERATOR, values.into(), HIDDEN);
             self.heap[list].properties.set(names::TO_STRING_TAG, "Arguments".into(), HIDDEN);
+            if !code.is_strict {
+                self.heap[list].properties.set(names::CALLEE, function.into(), HIDDEN);
+            }
             (slot, list)
         });
         let rest = code.rest.map(|slot| {

@@ -58,7 +58,9 @@
       const [, place, path] = (protocol === "file:" ? /^(?:\/\/([^/]*))?(.*)$/ : /^\/*([^/]*)(.*)$/).exec(clean);
       const [, user = "", password = "", host, port = ""] = /^(?:([^:]*)(?::(.*))?@)?(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(place ?? "") ?? [];
       if (host === undefined || (host === "" && protocol !== "file:") || Number(port) > 65535 || /[\s<>^|%#]/.test(host)) return false;
-      [this.#user, this.#password, this.#host] = [user, password, host.toLowerCase()];
+      const plain = host === "" || host[0] === "[" ? lower(host) : d.place(host);
+      if (plain === null) return false;
+      [this.#user, this.#password, this.#host] = [user, password, plain];
       this.port = port;
       this.pathname = path;
       this.search = query;
@@ -91,7 +93,7 @@
       if (port !== undefined) this.port = port;
     }
     get hostname() { return this.#host; }
-    set hostname(value) { if (value) this.#host = lower(value); }
+    set hostname(value) { if (value) this.#host = d.place(String(value)) ?? this.#host; }
     get port() { return this.#port; }
     set port(value) {
       value = String(value).replace(/\D.*$/, "").replace(/^0+(?=\d)/, "");
@@ -503,6 +505,10 @@
       for (const field of form?.elements ?? []) {
         const { type, name } = field;
         if (!name || isOff(field)) continue;
+        if (d.name(field) === "select") {
+          for (const option of field.selectedOptions) if (!isOff(option)) this.append(name, option.value);
+          continue;
+        }
         if (BOXES.has(type) ? !field.checked : (["button", "submit", "reset", "file"].includes(type) || type === undefined) && field !== button) continue;
         this.append(name, d.name(field) === "input" || d.name(field) === "textarea" ? d.value(field) : field.value);
       }
@@ -652,7 +658,7 @@
     const answer = await Promise.race([request(wanted.method, url, wanted.headers, body, wanted.mode === "no-cors"), stopped]);
     const { status, headers, address } = answer;
     const made = new Response([204, 205, 304].includes(status) ? null : answer.body, { status, statusText: PHRASES[status] ?? "", headers });
-    return assign(made, { url: address, type: URL.parse(address)?.origin === location.origin ? "basic" : "cors", redirected: address !== url.split("#")[0] });
+    return assign(made, { url: address, type: [location.origin, "null"].includes(URL.parse(address)?.origin) ? "basic" : "cors", redirected: address !== url.split("#")[0] });
   };
 
   class XMLHttpRequestEventTarget extends EventTarget {}

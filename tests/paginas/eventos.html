@@ -1,0 +1,88 @@
+<!doctype html><title>Eventos</title><div id=fora><div id=dentro><button id=b onclick="diz('no atributo', event.type, this.id, event === window.event)">Vai</button></div></div>
+<a id=a href="#fim">fim</a><p id=fim>fim</p><details id=mais><summary id=s>Mais</summary>escondido</details>
+<script>
+const diz = (...all) => console.log(all.map(one => typeof one === "string" ? one : JSON.stringify(one) ?? String(one)).join(" "));
+const $ = name => document.getElementById(name);
+const [fora, dentro, b] = [$("fora"), $("dentro"), $("b")];
+diz("estado", document.readyState);
+document.addEventListener("readystatechange", () => diz("estado", document.readyState));
+document.addEventListener("DOMContentLoaded", event => diz("DOMContentLoaded", event.bubbles, event.target === document));
+addEventListener("load", event => diz("load", event.target === document, event.currentTarget === window));
+window.onload = () => diz("onload");
+
+// Descem, chegam e sobem.
+for (const [name, node] of [["janela", window], ["documento", document], ["fora", fora], ["dentro", dentro], ["botão", b]]) {
+  node.addEventListener("click", event => diz("desce", name, event.eventPhase), true);
+  node.addEventListener("click", event => diz("sobe", name, event.eventPhase, event.target.id, event.currentTarget === node));
+}
+b.click();
+const stop = event => { diz("para aqui"); event.stopPropagation(); };
+dentro.addEventListener("click", stop);
+dentro.addEventListener("click", () => diz("mas este ainda corre"));
+b.click();
+dentro.removeEventListener("click", stop);
+dentro.addEventListener("click", event => event.stopImmediatePropagation(), true);
+b.click();
+
+// Os próprios.
+const target = new EventTarget();
+let count = 0;
+const once = () => count++;
+target.addEventListener("algo", once, { once: true });
+target.addEventListener("algo", once, { once: true });
+target.dispatchEvent(new Event("algo"));
+target.dispatchEvent(new Event("algo"));
+diz("uma vez", count);
+const control = new AbortController();
+target.addEventListener("algo", () => diz("não devia"), { signal: control.signal });
+control.abort();
+target.dispatchEvent(new Event("algo"));
+fora.addEventListener("meu", event => { event.preventDefault(); diz("meu", event.detail, event.defaultPrevented, event.isTrusted, event.composedPath().length); });
+diz("deixa", b.dispatchEvent(new CustomEvent("meu", { detail: { n: 1 }, bubbles: true, cancelable: true })), b.dispatchEvent(new CustomEvent("meu", { detail: 2, bubbles: true })), b.dispatchEvent(new CustomEvent("meu")));
+fora.addEventListener("meu", { handleEvent(event) { diz("objeto", this === arguments.callee.owner, event.type); } });
+b.dispatchEvent(new CustomEvent("meu", { bubbles: true }));
+fora.onmeu = 1;
+b.onclick = null;
+diz("sem atributo", b.onclick, b.getAttribute("onclick").length > 5);
+b.onclick = () => false;
+const event = new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, ctrlKey: true, button: 1 });
+diz("rato", event.clientX, event.ctrlKey, event.button, event instanceof UIEvent, event.type, Object.prototype.toString.call(event));
+const key = new KeyboardEvent("keydown", { key: "a", code: "KeyA", shiftKey: true });
+diz("tecla", key.key, key.code, key.shiftKey, key.getModifierState("Shift"), key.repeat);
+$("a").addEventListener("click", event => { diz("ligação", event.cancelable); event.preventDefault(); });
+$("a").click();
+diz("ficou", location.hash);
+$("mais").addEventListener("toggle", () => diz("abriu", $("mais").open));
+
+addEventListener("load", () => setTimeout(() => {
+// A ordem por que as coisas correm.
+$("s").click();
+diz("aberto", $("mais").open);
+setTimeout(() => diz("tempo 0"), 0);
+setTimeout(name => diz("tempo", name), 5, "cinco");
+const every = setInterval(() => { diz("de cada vez", ++count); if (count > 3) clearInterval(every); }, 20);
+clearTimeout(setTimeout(() => diz("não devia"), 1));
+queueMicrotask(() => diz("logo a seguir"));
+Promise.resolve().then(() => { diz("promessa"); setTimeout(() => diz("tempo dentro da promessa"), 0); });
+const channel = new MessageChannel();
+channel.port1.onmessage = event => diz("mensagem", event.data);
+setTimeout(() => channel.port2.postMessage({ a: [1] }), 8);
+setTimeout(() => requestAnimationFrame(time => diz("desenho", typeof time, time > 0)), 100);
+addEventListener("error", event => { diz("erro", event.message, event.error.name); event.preventDefault(); });
+addEventListener("unhandledrejection", event => { diz("recusa", event.reason.message); event.preventDefault(); });
+setTimeout(() => { diz("rebenta"); nada.x; }, 120);
+setTimeout(() => Promise.reject(new Error("não quero")), 140);
+setTimeout(() => {
+  addEventListener("hashchange", event => diz("mudou o sítio", event.newURL.split("#")[1], location.hash));
+  location.hash = "fim";
+}, 160);
+setTimeout(() => {
+  addEventListener("popstate", event => diz("voltou", event.state, location.pathname));
+  history.pushState({ n: 1 }, "", "/outra");
+  history.pushState({ n: 2 }, "", "/mais?x=1");
+  diz("história", location.pathname + location.search, history.state);
+  history.back();
+}, 200);
+setTimeout(() => { history.replaceState("trocado", "", "?y"); diz("fim", location.pathname + location.search, history.state); }, 300);
+}, 50));
+</script>

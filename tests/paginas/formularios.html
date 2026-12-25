@@ -1,0 +1,82 @@
+<!doctype html><title>Formulários</title>
+<form id=f action=/enviar?velho=1><input name=nome id=n value=ana required maxlength=5><input type=checkbox id=c name=c checked><input type=checkbox name=d value=dê>
+<input type=radio name=r value=1 id=r1><input type=radio name=r value=2 id=r2 checked><select id=s name=s><option>um<option value=2>dois<optgroup label=g><option disabled>três</optgroup></select>
+<select id=m name=m multiple><option selected>a<option>b<option selected>c</select><textarea id=t name=t>
+linha 1
+linha 2</textarea><input type=hidden name=h value="a&b"><input name=x value=1 disabled><fieldset disabled><input name=y value=2></fieldset><input id=num type=number min=2 max=9 value=3 name=num>
+<label id=l for=n>Nome</label><label id=l2>C<input id=dl type=email></label><button id=mandar name=qual value=este>Mandar</button><button type=button id=nada>Nada</button><button type=reset id=limpar>Limpar</button></form>
+<input id=solto form=f name=fora value=longe>
+<script>
+const diz = (...all) => console.log(all.map(one => typeof one === "string" ? one : JSON.stringify(one) ?? String(one)).join(" "));
+const $ = name => document.getElementById(name);
+const [f, n, c, s, t] = [$("f"), $("n"), $("c"), $("s"), $("t")];
+const data = (...rest) => [...new FormData(f, ...rest)].map(pair => pair.join("=")).join("&");
+diz("dados", data());
+diz("campos", f.elements.length, f.length, f.elements.nome === n, f.nome === n, f.r.value, n.form === f, $("solto").form === f, f.method, f.action.split("/").pop());
+diz("valores", n.value, n.defaultValue, c.checked, c.value, s.value, s.selectedIndex, s.options.length, s.type, $("m").selectedOptions.length, t.value, t.defaultValue.length, $("mandar").type, $("num").valueAsNumber);
+n.value = "rui";
+diz("escrito", n.value, n.getAttribute("value"), n.defaultValue, document.querySelector("input[value=ana]") === n);
+n.setAttribute("value", "outra");
+diz("depois", n.value, n.defaultValue);
+s.value = "2";
+diz("escolha", s.selectedIndex, s.options[1].selected, s.selectedOptions[0].text);
+s.selectedIndex = 0;
+s.value = "não há";
+diz("nenhuma", s.selectedIndex, s.value);
+s.add(new Option("quatro", "4", false, true));
+diz("mais uma", s.value, s.options.length, s.innerHTML.slice(-34));
+$("r1").checked = true;
+diz("só um", $("r2").checked, f.r.value, f.querySelectorAll(":checked").length);
+t.value = "novo\r\ntexto";
+diz("texto", t.value, t.textContent.length, t.value.length);
+
+// Os cliques mudam-nos, e contam-no.
+for (const name of ["click", "input", "change", "submit", "reset", "invalid", "focus", "blur"]) f.addEventListener(name, event => {
+  diz(name, event.target.id, event.target.checked, event.submitter?.id);
+  if (name === "submit") { event.preventDefault(); diz("manda", data(event.submitter)); }
+}, true);
+c.click();
+c.addEventListener("click", event => event.preventDefault());
+c.click();
+diz("não deixou", c.checked);
+$("r2").click();
+$("r2").click();
+$("l").click();
+$("nada").click();
+n.focus();
+diz("ativo", document.activeElement.id);
+t.focus();
+t.blur();
+diz("ninguém", document.activeElement.nodeName);
+
+// Mandar só com tudo certo.
+n.value = "";
+$("mandar").click();
+diz("certo", n.checkValidity(), n.validity.valueMissing, n.willValidate, n.matches(":required"));
+n.value = "eva";
+$("num").value = 12;
+diz("número", $("num").validity.rangeOverflow, $("num").validity.valid);
+$("num").value = "abc";
+diz("letras", $("num").value, isNaN($("num").valueAsNumber));
+$("num").stepUp();
+$("num").value = 5;
+$("num").stepUp(2);
+diz("subir", $("num").value);
+$("dl").value = "isto não";
+diz("correio", $("dl").validity.typeMismatch, $("dl").validity.valid);
+$("dl").value = "a@b.pt";
+n.setCustomValidity("não gosto");
+diz("mensagem", n.validationMessage, n.validity.customError, f.checkValidity());
+n.setCustomValidity("");
+$("mandar").click();
+f.requestSubmit();
+diz("limpar");
+$("limpar").click();
+diz("limpo", n.value, c.checked, f.r.value, s.value, t.value, data());
+diz("desligado", $("mandar").disabled, f.y.disabled, f.y.matches(":disabled"), f.x.matches(":enabled"));
+n.setSelectionRange(1, 3);
+diz("cursor", n.selectionStart, n.selectionEnd);
+diz("etiquetas", n.labels.length, $("l").control === n, $("l2").control.id, $("dl").labels[0].id);
+const body = new URLSearchParams(new FormData(f));
+diz("texto", String(body));
+</script>

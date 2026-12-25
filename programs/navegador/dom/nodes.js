@@ -144,6 +144,8 @@
     if (!added.length) return node;
     if (observers.size) tell("childList", parent, { addedNodes: listed(added), previousSibling: d.previous(added[0]), nextSibling: d.next(added.at(-1)) });
     if (wasConnected) leaving(node);
+    // Uma opção nova que já vem escolhida passa a ser a escolhida.
+    if (d.name(parent) === "select") added.filter((one) => d.name(one) === "option" && d.on(one)).forEach((option) => { option.selected = true; });
     if (isConnected(parent)) added.forEach(arriving);
     return node;
   };
@@ -162,9 +164,12 @@
     if (wasConnected) leaving(node);
   };
   const empty = (node) => {
-    if (observers.size || registry.size) return d.children(node, false).forEach(remove);
+    const gone = observers.size || registry.size ? d.children(node, false) : [];
+    if (gone.length && observers.size) tell("childList", node, { removedNodes: listed(gone) });
+    const wasConnected = gone.length > 0 && registry.size > 0 && isConnected(node);
     unfocus(node, false);
     d.clear(node);
+    if (wasConnected) gone.forEach(leaving);
   };
   const parse = (source) => {
     const all = d.create("#fragment", "");
@@ -289,9 +294,13 @@
     get nodeName() { return { 3: "#text", 8: "#comment", 9: "#document", 11: "#document-fragment" }[d.kind(this)] ?? this.tagName; }
     get nodeValue() { return null; }
     set nodeValue(_) {}
-    get parentNode() { return d.parent(this); }
-    get parentElement() {
+    get parentNode() {
       const parent = d.parent(this);
+      // O que está num sítio guardado por uma sombra é filho de quem a tem.
+      return (parent && d.name(parent) === "slot" && own(parent).host) || parent;
+    }
+    get parentElement() {
+      const parent = this.parentNode;
       return parent && d.kind(parent) === 1 ? parent : null;
     }
     get childNodes() { return once(this, "nodes", () => living(() => d.children(this, false), NodeList)); }

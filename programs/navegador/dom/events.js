@@ -77,6 +77,7 @@
   hide(Event, PHASES);
   hide(Event.prototype, PHASES);
   hide(global, { DOMException, Event });
+  defineProperty(Event.prototype, Symbol.toStringTag, { value: "Event", configurable: true });
 
   // As outras espécies só acrescentam coisas, que quem as faz pode dizer.
   const kindOfEvent = (name, fields = {}, Base = Event) => {
@@ -89,6 +90,7 @@
       },
     }[name];
     hide(global, { [name]: Kind });
+    defineProperty(Kind.prototype, Symbol.toStringTag, { value: name, configurable: true });
     return Kind;
   };
   const CustomEvent = kindOfEvent("CustomEvent", { detail: null });
@@ -137,6 +139,14 @@
     if (!handlers.has(target)) handlers.set(target, new Map());
     handlers.get(target).set(type, isHandler(handler) ? handler : null);
   };
+  // Quem se põe em `onclick` tem a sua vez pela ordem em que lá apareceu.
+  const HANDLER = { work: null, capture: false, once: false, isGone: false };
+  const typesOf = (target, type) => {
+    if (!listeners.has(target)) listeners.set(target, new Map());
+    const types = listeners.get(target);
+    if (!types.has(type)) types.set(type, []);
+    return types.get(type);
+  };
   // Estes, quando estão escritos no `<body>`, são da janela.
   const OF_WINDOW = new Set(["load", "resize", "scroll", "hashchange", "popstate", "beforeunload", "unload", "message", "error", "pageshow", "storage"]);
   const handlerOf = (target, type) => {
@@ -172,17 +182,18 @@
   const hear = (target, event, isCapture) => {
     const all = listeners.get(target)?.get(event.type);
     const mine = all ? all.filter((listener) => listener.capture === isCapture) : [];
-    if (!isCapture && handlerOf(target, event.type)) mine.unshift(null);
+    // O que vem escrito na etiqueta já lá estava antes de todos.
+    if (!isCapture && !mine.includes(HANDLER) && handlerOf(target, event.type)) mine.unshift(HANDLER);
     if (!mine.length) return;
     event.currentTarget = target;
     const before = global.event;
     global.event = event;
     for (const listener of mine) {
-      if (listener?.isGone) continue;
+      if (listener.isGone) continue;
       if (stopsOf(event) === 2) break;
-      if (listener?.once) forget(target, event.type, listener);
+      if (listener.once) forget(target, event.type, listener);
       try {
-        if (!listener) runHandler(target, event);
+        if (listener === HANDLER) runHandler(target, event);
         else if (typeof listener.work === "function") listener.work.call(target, event);
         else listener.work.handleEvent(event);
       } catch (thrown) {
@@ -200,8 +211,8 @@
     return path;
   };
   // Da janela até ao alvo, e outra vez para cima. Diz se ninguém o impediu.
-  const send = (target, event) => {
-    event.target = target;
+  const send = (target, event, shown = target) => {
+    event.target = shown;
     // O `load` das coisas da página não chega à janela, que tem o seu.
     const path = event.type === "load" ? pathOf(target).filter((at) => at === target || at !== global) : pathOf(target);
     for (let at = path.length - 1; at > 0 && !stopsOf(event); at--) {
@@ -239,10 +250,7 @@
       const settings = typeof options === "object" && options ? options : { capture: !!options };
       if (settings.signal?.aborted) return;
       type = String(type);
-      if (!listeners.has(target)) listeners.set(target, new Map());
-      const types = listeners.get(target);
-      if (!types.has(type)) types.set(type, []);
-      const all = types.get(type);
+      const all = typesOf(target, type);
       const capture = !!settings.capture;
       if (all.some((other) => other.work === work && other.capture === capture)) return;
       const listener = { work, capture, once: !!settings.once, isGone: false };
@@ -263,7 +271,7 @@
     }
   }
   const NAMES = ("click dblclick mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave contextmenu wheel auxclick keydown keyup keypress input change " +
-    "submit reset focus blur focusin focusout load error abort scroll resize select toggle close cancel touchstart touchend touchmove touchcancel pointerdown " +
+    "submit reset focus blur focusin focusout load error abort scroll resize select toggle close cancel pointerdown " +
     "pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel drag dragstart dragend dragover dragenter dragleave drop copy cut " +
     "paste animationstart animationend animationiteration transitionend beforeinput invalid play playing pause ended loadstart loadend progress canplay " +
     "loadeddata loadedmetadata timeupdate volumechange").split(" ");
@@ -271,7 +279,13 @@
     for (const type of names) {
       defineProperty(object, "on" + type, {
         get() { return handlerOf(this ?? global, type) ?? null; },
-        set(handler) { setHandler(this ?? global, type, handler); },
+        set(handler) {
+          const target = this ?? global;
+          const isWritten = d.isNode(target) && d.kind(target) === 1 && d.get(target, "on" + type) !== null;
+          const all = typesOf(target, type);
+          if (!all.includes(HANDLER)) isWritten ? all.unshift(HANDLER) : all.push(HANDLER);
+          setHandler(target, type, handler);
+        },
         configurable: true,
         enumerable: true,
       });

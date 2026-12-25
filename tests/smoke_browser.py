@@ -41,6 +41,30 @@ PAGES = {
     "/fotos": ("text/html", "<img src=ameixa.png width=200 height=100><img src=ameixa.png width=50><img src=falta.png alt=falta><img src=lenta>"),
     "/ameixa.png": ("image/png", png(100, 60, PLUM)),
 }
+# Uma página que conta ao servidor tudo o que lhe acontece.
+PROGRAM = """<!doctype html><title>Programa</title><a href=/nunca id=a>carrega</a> <form id=f><input id=i></form><p id=p>
+<script src=/codigo.js></script>
+<script type=module>import { dois } from "/modulo.js"; diz("modulo", dois);</script>
+<script>
+a.onclick = event => { event.preventDefault(); diz("clique"); i.focus(); history.pushState(1, "", "/programa/dois"); };
+i.oninput = () => diz("letra", i.value);
+f.onsubmit = event => { event.preventDefault(); diz("enter"); };
+onpopstate = () => diz("voltou", location.pathname);
+setTimeout(() => diz("tempo", document.readyState), 300);
+fetch("/dados").then(answer => answer.json()).then(all => { p.textContent = all.nome; diz("dados", all.nome); });
+fetch("OUTRO/fechado").then(() => diz("fechado", "abriu"), () => diz("fechado", "recusado"));
+fetch("OUTRO/aberto").then(answer => answer.text()).then(text => diz("aberto", text));
+localStorage.nome = "rui";
+</script>"""
+FOREVER = """<a href=/nunca id=a>carrega</a><script src=/codigo.js></script><script>
+diz("guardado", localStorage.nome);
+a.onclick = () => { diz("eterno").then(() => { for (;;); }); return false; };
+</script>"""
+PAGES["/codigo.js"] = ("text/javascript", "const diz = (what, more = '') => fetch(`/diz?${what}=${more}`);")
+PAGES["/modulo.js"] = ("text/javascript", "import um from './pasta/um.js'; export const dois = um * 2;")
+PAGES["/pasta/um.js"] = ("text/javascript", "export default 1;")
+PAGES["/dados"] = ("application/json", '{"nome": "ana"}')
+PAGES["/eterno"] = ("text/html", FOREVER)
 asked: list[str] = []
 
 
@@ -52,10 +76,16 @@ class Site(http.server.BaseHTTPRequestHandler):
         asked.append(self.path)
         if self.path == "/lenta":
             time.sleep(20)
+        if self.path in ("/aberto", "/fechado"):
+            asked.append(f"{self.path} {self.headers.get('Origin')} {self.headers.get('Cookie')}")
         kind, text = PAGES.get(self.path, ("text/html", "<p>nada"))
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Set-Cookie", "visto=sim")
+        if self.path == "/aberto":
+            self.send_header("Access-Control-Allow-Origin", "*")
+            # Por https, sem isto não se sabia se a resposta tinha sido cortada a meio.
+            self.send_header("Content-Length", str(len(text)))
         self.end_headers()
         self.wfile.write(text if isinstance(text, bytes) else text.encode())
 
@@ -221,6 +251,37 @@ def run(qemu: str, image: str, folder: str) -> None:
         address("/ameixa.png")
         time.sleep(0.5)
         check("e uma do disco", plum(100 * 60)())
+
+        # Os programas das páginas.
+        told = lambda what: lambda: f"/diz?{what}" in asked
+        PAGES["/programa"] = ("text/html", PROGRAM.replace("OUTRO", f"https://{secure}"))
+        PAGES["/aberto"] = ("text/plain", "bem")
+        went("uma página com programas", "/programa", lambda: address(f"{home}/programa"))
+        eventually("correm, e um módulo vai buscar outro", told("modulo=2"))
+        eventually("contam o tempo", told("tempo=complete"))
+        eventually("vão buscar dados", told("dados=ana"))
+        eventually("não leem o que outro site não deixa", told("fechado=recusado"))
+        eventually("mas sim o que ele deixa", told("aberto=bem"))
+        check("sem lhe mostrar os cookies", f"/aberto http://{home} None" in asked, str(asked))
+        link()
+        eventually("sabem dos cliques, e a ligação não se segue", told("clique="))
+        vm.type("ola")
+        eventually("e das letras", told("letra=ola"))
+        vm.keys("ret")
+        eventually("e do Enter", told("enter="))
+        vm.click(x + 20, y + 20)
+        eventually("andar para trás fica na mesma página", told("voltou=/programa"))
+        check("sem ir a lado nenhum", "/nunca" not in asked and asked.count("/programa") == 1, str(asked))
+        went("outra página", "/eterno", lambda: address(f"{home}/eterno"))
+        eventually("sabe o que a primeira guardou", told("guardado=rui"))
+        link()
+        eventually("um programa que nunca acaba", told("eterno="))
+        time.sleep(2.5)
+        vm.keys("esc")
+        time.sleep(0.5)
+        went("para com Escape, e a página continua viva", "/nunca", link)
+        vm.keys("backspace")
+        eventually("voltar a uma página com programas pede-a outra vez", lambda: asked.count("/eterno") == 1)
 
         asked.clear()
         address(f"{home}/lenta")

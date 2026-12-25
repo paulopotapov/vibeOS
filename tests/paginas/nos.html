@@ -1,0 +1,127 @@
+<!doctype html><html lang=pt><head><title>  Olá   mundo </title><meta charset=utf-8></head><body>
+<h1 id=titulo class="a b">Um <b>dois</b></h1><ul id=lista><li>a<li class=x>b<li>c</ul><table id=tab><tr><td>1<td>2</table>
+<p id=p hidden data-uma-coisa=1>texto<!-- nota --></p><div id=caixa></div><template id=molde><i>molde</i></template><svg id=desenho viewBox="0 0 1 1"><path d="M0 0"/></svg>
+<script>
+const diz = (...all) => console.log(all.map(one => typeof one === "string" ? one : JSON.stringify(one) ?? String(one)).join(" "));
+const $ = name => document.getElementById(name);
+const lista = $("lista"), caixa = $("caixa");
+diz("documento", document.title, document.nodeName, document.nodeType, document.compatMode, document.documentElement.lang, document.contentType);
+diz("contas", document.querySelectorAll("li").length, lista.children.length, lista.childNodes.length, document.forms.length, document.getElementsByTagName("*").length > 10);
+diz("nomes", lista.tagName, lista.localName, $("desenho").tagName, lista.firstChild.nodeType, lista.firstChild.firstChild.nodeType, lista.firstChild.firstChild.data);
+diz("texto", $("titulo").textContent, $("titulo").innerHTML, $("titulo").outerHTML);
+diz("nota", $("p").lastChild.nodeType, $("p").lastChild.data, $("p").innerHTML, $("p").hidden);
+
+// Criar, pôr, tirar e copiar.
+const li = document.createElement("li");
+li.className = "novo";
+li.append("d", document.createElement("em"), 5);
+lista.appendChild(li);
+lista.insertBefore(li.cloneNode(), lista.children[1]);
+lista.prepend("antes");
+lista.children[0].replaceWith("trocado", document.createElement("hr"));
+lista.lastElementChild.after("depois");
+diz("lista", lista.innerHTML);
+lista.lastChild.remove();
+diz("tirar", lista.removeChild(lista.firstChild).data, lista.childElementCount, li.nextSibling, li.previousElementSibling.outerHTML);
+li.normalize();
+caixa.insertAdjacentHTML("beforeend", "<p>1<p>2");
+caixa.insertAdjacentHTML("afterbegin", "zero");
+caixa.insertAdjacentElement("beforeend", li);
+caixa.firstElementChild.insertAdjacentText("beforebegin", "!");
+diz("caixa", caixa.innerHTML, caixa.innerText);
+const piece = document.createDocumentFragment();
+piece.append(...[1, 2].map(number => Object.assign(document.createElement("i"), { textContent: number })));
+caixa.replaceChildren(piece);
+diz("pedaço", caixa.outerHTML, piece.childNodes.length);
+diz("molde", $("molde").innerHTML, $("molde").childNodes.length, $("molde").content.firstChild.outerHTML);
+caixa.append($("molde").content.cloneNode(true));
+caixa.innerHTML += "&lt;b&gt; &amp;nbsp; <a href='x?a=1&b=2'>é</a><br><img alt='\"'>";
+diz("html", caixa.innerHTML);
+diz("iguais", li.isEqualNode(li.cloneNode(true)), caixa.contains(caixa.lastChild), caixa.contains(li), li.isConnected, caixa.compareDocumentPosition(lista), document.body.contains(null));
+
+// Atributos, classes, estilos e dados.
+const p = $("p");
+p.dataset.outraCoisa = "2";
+diz("dados", { ...p.dataset }, p.getAttribute("data-outra-coisa"), "umaCoisa" in p.dataset, delete p.dataset.umaCoisa, p.hasAttribute("data-uma-coisa"));
+p.classList.add("um", "dois", "um");
+diz("classes", p.className, p.classList.toggle("dois"), p.classList.toggle("três", true), p.classList.contains("um"), p.classList.length, p.classList.replace("um", "one"), String(p.classList));
+p.style.color = "red";
+p.style.setProperty("margin", "1px 2px");
+p.style.backgroundColor = "blue";
+diz("estilo", p.style.cssText, p.style.marginLeft, p.getAttribute("style"), "color" in p.style);
+p.style.cssText = "display: none; width: 10px";
+p.style.width = "";
+diz("outro", p.outerHTML, p.style.length, p.style[0]);
+diz("atributos", p.getAttributeNames(), p.toggleAttribute("hidden"), p.toggleAttribute("inert", true), p.getAttribute("nada"), p.attributes.length, p.attributes[0].name);
+p.id = "novo";
+p.title = "dica";
+p.tabIndex = 3;
+diz("espelhos", $("p"), $("novo") === p, p.getAttribute("title"), p.getAttribute("tabindex"), document.querySelector("a").href.slice(-7), document.querySelector("a").getAttribute("href"));
+
+// Procurar.
+const all = selector => [...document.querySelectorAll(selector)].map(node => node.outerHTML.slice(0, 14));
+diz("procurar", all("#lista > li"), all("li:nth-child(odd)"), all("h1.a.b b, em"), all("[data-outra-coisa='2']"), all("ul li:not(.x):last-child"), all("tr:has(td)"));
+diz("subir", document.querySelector("td").closest("div, table").id, document.querySelector("b").matches("h1 > b"), document.querySelector("td").cellIndex, $("tab").rows.length, $("tab").tBodies.length);
+try { document.querySelector("a[") } catch (thrown) { diz("erro", thrown.name, thrown instanceof DOMException, thrown.code) }
+try { li.appendChild(null) } catch (thrown) { diz("erro", thrown.name) }
+try { caixa.firstChild.appendChild(document.body) } catch (thrown) { diz("erro", thrown.name) }
+const live = document.getElementsByClassName("novo");
+const before = live.length;
+document.body.append(li);
+diz("viva", before, live.length, live[0] === lista.querySelector(".novo"), live.item(9), document.body.lastChild === li);
+
+// Andar pela árvore, e escolher pedaços dela.
+const walker = document.createTreeWalker($("titulo"), NodeFilter.SHOW_TEXT);
+const words = [];
+while (walker.nextNode()) words.push(walker.currentNode.data);
+diz("andar", words);
+const text = $("titulo").firstChild;
+const rest = text.splitText(1);
+rest.appendData("?");
+rest.replaceData(0, 1, "_");
+diz("partir", text.data, rest.data, $("titulo").childNodes.length, rest.previousSibling === text);
+diz("tipos", li instanceof HTMLLIElement, li instanceof HTMLElement, li instanceof Node, li instanceof EventTarget, li instanceof HTMLDivElement, Object.prototype.toString.call(li), li.constructor.name, String(document.querySelector("a")).slice(-7));
+diz("listas", [...lista.children].length, lista.childNodes.forEach.name, Array.from(document.querySelectorAll("td"), td => td.textContent), Object.prototype.toString.call(lista.children), Object.prototype.toString.call(lista.childNodes));
+
+// Elementos novos, com o seu próprio interior.
+class Tag extends HTMLElement {
+  static observedAttributes = ["cor"];
+  constructor() { super(); diz("nasce", this.isConnected); this.attachShadow({ mode: "open" }).innerHTML = "<i>dentro</i><slot></slot>"; }
+  connectedCallback() { diz("entra", this.getAttribute("cor")); }
+  disconnectedCallback() { diz("sai"); }
+  attributeChangedCallback(...all) { diz("muda", ...all.slice(0, 3)); }
+}
+caixa.innerHTML = "<x-tag cor=azul>luz</x-tag>";
+const tag = caixa.firstChild;
+diz("antes", tag instanceof Tag);
+customElements.define("x-tag", Tag);
+diz("depois", tag instanceof Tag, tag.shadowRoot.querySelector("i").textContent, tag.innerHTML, tag.textContent, tag.shadowRoot.host === tag);
+tag.setAttribute("cor", "verde");
+tag.setAttribute("outra", "1");
+tag.remove();
+const fresh = document.createElement("x-tag");
+diz("novo", fresh.localName, fresh.isConnected, customElements.get("x-tag") === Tag);
+setTimeout(() => customElements.whenDefined("x-tag").then(found => diz("definido", found === Tag)), 50);
+// Por fora não se dá pela sombra.
+caixa.append(fresh);
+fresh.innerHTML = "<b>um</b>dois";
+fresh.append(document.createElement("u"));
+fresh.firstChild.remove();
+diz("por fora", fresh.innerHTML, fresh.childNodes.length, fresh.children[0].parentNode === fresh, fresh.shadowRoot.querySelector("i").textContent);
+caixa.textContent = "";
+
+// Ver o que muda.
+new MutationObserver(records => diz("mudou", records.map(record => [record.type, record.target.nodeName, record.addedNodes.length, record.removedNodes.length, record.attributeName, record.oldValue])))
+  .observe(caixa, { childList: true, attributes: true, subtree: true, characterData: true, attributeOldValue: true, characterDataOldValue: true });
+caixa.append("a", "b");
+caixa.id = "outra";
+caixa.firstChild.data = "z";
+caixa.textContent = "";
+const parsed = new DOMParser().parseFromString("<title>Outra</title><p>olá", "text/html");
+diz("ler", parsed.title, parsed.body.innerHTML, parsed.querySelector("p").ownerDocument === parsed, parsed.defaultView);
+diz("escrever", new XMLSerializer().serializeToString(document.createElement("br")).includes("<br"));
+document.title = " novo  título ";
+diz("título", document.title, document.querySelector("title").textContent);
+document.write("<p id=escrito>escrito</p>");
+diz("escrito", $("escrito").textContent, document.scripts.length, document.currentScript === document.scripts[0]);
+</script></body></html>

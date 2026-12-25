@@ -13,7 +13,7 @@ use super::js::library;
 use super::js::machine::{Call, Machine};
 use super::js::value::*;
 use super::page::{self, Field, Layout, Sizes, Values};
-use super::selector::Selector;
+use super::selector::{Now, Selector};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
@@ -79,6 +79,10 @@ pub struct World {
 }
 
 impl World {
+    fn now(&self) -> Now<'_> {
+        Now { focus: self.focus, values: Some(&self.values) }
+    }
+
     pub fn new(document: Document) -> Self {
         Self { document, is_old: true, ..Self::default() }
     }
@@ -318,6 +322,11 @@ const NODES: library::Methods<'static> = &[
         let (Some(node), Some(outer)) = (maybe_node(machine, call, 0), maybe_node(machine, call, 1)) else { return Ok(false.into()) };
         Ok(world(machine).document.is_inside(node, outer).into())
     }),
+    ("place", 1, |machine, call| {
+        // O nome de um site só com letras simples, ou nada se não servir.
+        let name = machine.text_argument(call, 0)?.show();
+        Ok(super::http::plain_name(&name).map_or(Value::Null, |name| name[..].into()))
+    }),
     ("turn", 0, |machine, _| Ok(f64::from(world(machine).turn).into())),
     ("order", 2, |machine, call| {
         // Qual vem primeiro na página: -1, 0 ou 1.
@@ -371,19 +380,19 @@ const ATTRIBUTES: library::Methods<'static> = &[
     ("select", 3, |machine, call| {
         let (node, selector, only_first) = (node(machine, call, 0)?, selector(machine, call, 1)?, machine.argument(call, 2).is_true());
         let page = world(machine);
-        let found = page.document.select(node, &selector, only_first, page.focus);
+        let found = page.document.select(node, &selector, only_first, page.now());
         if only_first { Ok(maybe(machine, found.first().copied())) } else { Ok(list_of(machine, found)) }
     }),
     ("is", 2, |machine, call| {
         let (node, selector) = (node(machine, call, 0)?, selector(machine, call, 1)?);
         let page = world(machine);
-        Ok(selector.is(&page.document, node, node, page.focus).into())
+        Ok(selector.is(&page.document, node, node, page.now()).into())
     }),
     ("closest", 2, |machine, call| {
         let (node, selector) = (node(machine, call, 0)?, selector(machine, call, 1)?);
         let page = world(machine);
         let mut at = Some(node);
-        while let Some(outer) = at.filter(|outer| !selector.is(&page.document, *outer, node, page.focus)) {
+        while let Some(outer) = at.filter(|outer| !selector.is(&page.document, *outer, node, page.now())) {
             at = page.document.nodes[outer].parent;
         }
         Ok(maybe(machine, at))

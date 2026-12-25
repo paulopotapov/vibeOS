@@ -9,6 +9,8 @@ mod bitmap;
 mod browser;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
+#[path = "../programs/navegador/dom.rs"]
+mod dom;
 #[path = "../src/editor.rs"]
 mod editor;
 #[path = "../src/elf.rs"]
@@ -28,6 +30,7 @@ mod selector;
 mod page;
 #[path = "../src/picture/mod.rs"]
 mod picture;
+mod scripts;
 mod pictures;
 #[path = "../src/calendar.rs"]
 mod calendar;
@@ -1501,8 +1504,51 @@ mod pages {
             assert_eq!(url.join(link).map(|url| url.show()).as_deref(), Some(wanted), "{link}");
         }
         assert!(url.join("mailto:a@b.pt").is_none() && url.join("javascript:x()").is_none());
-        for bad in ["", "ftp://a", "http://", "http://a b/", "a:99999", "http://é.pt"] {
+        for bad in ["", "ftp://a", "http://", "http://a b/", "a:99999", "http://é!.pt"] {
             assert!(Url::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn keys_stay_with_their_site() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        struct Site<'a>(&'a std::cell::RefCell<Vec<String>>, Vec<u8>);
+        impl Stream for Site<'_> {
+            type Error = ();
+            fn read(&mut self, data: &mut [u8]) -> Result<usize, ()> {
+                let count = self.1.len().min(data.len());
+                data[..count].copy_from_slice(&self.1[..count]);
+                self.1.drain(..count);
+                Ok(count)
+            }
+            fn write(&mut self, data: &[u8]) -> Result<(), ()> {
+                self.0.borrow_mut().push(String::from_utf8(data.to_vec()).unwrap());
+                Ok(())
+            }
+        }
+        impl From<Site<'_>> for () {
+            fn from(_: Site<'_>) {}
+        }
+        let mut session = http::Session::<()>::new(0);
+        for site in ["http://a.pt/", "http://b.pt/"] {
+            session.cookies.learn(&Url::parse(site).unwrap(), "quem=eu", true);
+        }
+        let headers = vec![("Authorization".to_string(), "chave".to_string()), ("X-Outra".to_string(), "1".to_string())];
+        let request = http::Request { headers, cookies: http::Share::Home, ..Default::default() };
+        let open = |url: &Url, _| {
+            let answer = if url.host == "a.pt" { "HTTP/1.1 302 X\r\nLocation: http://b.pt/x\r\nContent-Length: 0\r\n\r\n" } else { "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" };
+            Ok::<_, ()>(Site(&asked, answer.as_bytes().to_vec()))
+        };
+        assert!(request.send(Url::parse("http://a.pt/").unwrap(), &mut session, open).is_ok());
+        let asked = asked.into_inner();
+        assert!(asked[0].contains("Authorization: chave") && asked[0].contains("quem=eu") && asked[0].contains("X-Outra"));
+        assert!(!asked[1].contains("Authorization") && !asked[1].contains("quem=eu") && asked[1].contains("X-Outra"), "{}", asked[1]);
+    }
+
+    #[test]
+    fn names_with_accents() {
+        for (name, plain) in [("é.pt", "xn--9ca.pt"), ("olá.pt", "xn--ol-nia.pt"), ("loja.são-joão.com", "loja.xn--so-joo-3tae.com"), ("日本語.jp", "xn--wgv71a119e.jp"), ("ĀéÇ.pt", "xn--7cad5e.pt")] {
+            assert_eq!(Url::parse(name).unwrap().host, plain);
         }
     }
 
@@ -2120,7 +2166,7 @@ fn selectors_find_what_browsers_find() {
     let document = html::Document::parse(source);
     let all = |text: &str| -> String {
         let selector = selector::Selector::parse(text).unwrap_or_else(|| panic!("{text}"));
-        document.select(0, &selector, false, None).iter().map(|node| document.nodes[*node].attribute("id").unwrap()).collect::<Vec<_>>().join("")
+        document.select(0, &selector, false, selector::Now::default()).iter().map(|node| document.nodes[*node].attribute("id").unwrap()).collect::<Vec<_>>().join("")
     };
     for (text, right) in [
         ("p", "bc"), ("#a .y", "c"), (".x.y", "a"), ("div > p", "bc"), ("p + p", "c"), ("p ~ ul", "d"), ("ul li", "efg"), ("a[href]", "h"),

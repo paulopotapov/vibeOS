@@ -350,7 +350,7 @@
     structuredClone(value) {
       const seen = new Map();
       const copy = (value) => {
-        if (typeof value === "function" || typeof value === "symbol") throw new Error("DataCloneError: value could not be cloned");
+        if (typeof value === "function" || typeof value === "symbol") throw Object.assign(new Error("The value could not be cloned."), { name: "DataCloneError" });
         if (typeof value !== "object" || value === null) return value;
         if (seen.has(value)) return seen.get(value);
         const keep = (made) => { seen.set(value, made); return made; };

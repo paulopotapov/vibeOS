@@ -1,0 +1,209 @@
+//! Os programas das páginas, sem janela: o que cada página de `tests/paginas` diz tem de ser
+//! igual ao que disse no Chromium (os `.txt` ao lado).
+
+use std::cell::Cell;
+
+use crate::dom::{self, Wish, World};
+use crate::html::Document;
+use crate::http::Url;
+use crate::js::machine::Machine;
+use crate::js::value::{Ref, Value};
+use crate::page::arrange;
+
+const START: f64 = 1_766_000_000_000.0;
+
+thread_local! {
+    /// O tempo só passa quando se espera por ele.
+    static NOW: Cell<f64> = const { Cell::new(START) };
+}
+
+struct Page {
+    machine: Machine,
+    bridge: Ref,
+    said: Vec<String>,
+    /// Por onde os programas andaram, e em que sítio se vai.
+    trail: Vec<String>,
+    step: usize,
+}
+
+impl Page {
+    /// `every` é de quantos em quantos objetos se deita o lixo fora.
+    fn open(source: &str, every: usize) -> Self {
+        let mut document = Document::parse(source);
+        document.complete(0);
+        let mut world = World::new(document);
+        (world.width, world.height, world.size) = (1280, 720, 16);
+        world.layout = arrange(&world.document, &world.sizes, world.width, world.size);
+        world.address = "http://site.test/a/b.html?q=1".into();
+        world.url = Url::parse(&world.address);
+        world.random = Some(|| NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let trail = vec![world.address.clone()];
+        let here = 0u8;
+        let (mut machine, bridge) = dom::start(&raw const here as usize - (6 << 20), || NOW.get(), |seconds| seconds, world);
+        machine.heap.limit = every;
+        let mut page = Page { machine, bridge, said: Vec::new(), trail, step: 0 };
+        let scripts = page.ask("scripts", &[]);
+        for script in page.machine.items(&scripts).unwrap_or_default() {
+            match dom::node_of(&page.machine, &script) {
+                Some(node) => {
+                    let text = dom::source(&dom::world(&mut page.machine).document, node);
+                    page.ask("running", &[script]);
+                    if let Err(thrown) = page.machine.eval("página", &text) {
+                        page.ask("broken", &[thrown]);
+                    }
+                    page.settle();
+                    page.ask("running", &[Value::Null]);
+                }
+                None => drop(page.ask("stage", &["interactive".into()])),
+            }
+        }
+        page.ask("stage", &["ready".into()]);
+        page.ask("stage", &["complete".into()]);
+        page
+    }
+
+    fn ask(&mut self, name: &str, all: &[Value]) -> Value {
+        let answer = dom::ask(&mut self.machine, self.bridge, name, all);
+        let answer = answer.unwrap_or_else(|thrown| {
+            self.machine.complain(&thrown);
+            Value::Undefined
+        });
+        self.settle();
+        answer
+    }
+
+    fn settle(&mut self) {
+        self.machine.run_jobs();
+        self.said.append(&mut self.machine.complaints);
+        let world = dom::world(&mut self.machine);
+        if std::mem::take(&mut world.is_old) {
+            world.layout = arrange(&world.document, &world.sizes, world.width, world.size);
+        }
+    }
+
+    /// Deixa passar este tempo, e faz de site.
+    fn wait(&mut self, time: f64) {
+        let end = NOW.get() + time;
+        loop {
+            for wish in std::mem::take(&mut dom::world(&mut self.machine).wishes) {
+                self.grant(wish);
+            }
+            let Value::Number(left) = self.ask("left", &[]) else { panic!("sem relógio") };
+            if !dom::world(&mut self.machine).wishes.is_empty() {
+                continue;
+            }
+            if left < 0.0 || NOW.get() + left > end {
+                return NOW.set(end);
+            }
+            NOW.set(NOW.get() + left);
+            self.ask("tick", &[]);
+        }
+    }
+
+    fn grant(&mut self, wish: Wish) {
+        match wish {
+            Wish::Push { address, is_new } => {
+                if is_new {
+                    self.step += 1;
+                    self.trail.truncate(self.step);
+                    self.trail.push(String::new());
+                }
+                self.trail[self.step] = address.clone();
+                self.moved(address);
+            }
+            Wish::Travel(steps) => {
+                let from = self.trail[self.step].clone();
+                self.step = self.step.saturating_add_signed(steps as isize).min(self.trail.len() - 1);
+                self.moved(self.trail[self.step].clone());
+                self.ask("travelled", &[f64::from(steps).into(), from[..].into()]);
+            }
+            Wish::Ask { id, method, address, headers, body, .. } => {
+                let kind = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type")).map(|(_, value)| value.clone());
+                let body = String::from_utf8(body.unwrap_or_default()).unwrap();
+                let path = address.trim_start_matches("http://site.test").split('?').next().unwrap();
+                let quote = |text: Option<String>| text.map_or("null".into(), |text| format!("\"{}\"", text.replace('"', "\\\"")));
+                let (status, answer) = match path {
+                    "/dados.json" => (200.0, "{\"x\":42}".to_string()),
+                    "/eco" => (200.0, format!("[\"{method}\",{},{}]", quote(kind), quote(Some(body)))),
+                    _ => (404.0, "nada".to_string()),
+                };
+                let pairs = [["content-type", "application/json"], ["x-seu", "sim"]].map(|pair| {
+                    let pair = pair.map(Value::from).to_vec();
+                    self.machine.list(pair).into()
+                });
+                let headers = self.machine.list(pairs.to_vec()).into();
+                let body = self.machine.bytes(answer.into_bytes()).into();
+                self.ask("answered", &[id.into(), status.into(), headers, body, address[..].into()]);
+            }
+            _ => {}
+        }
+    }
+
+    fn moved(&mut self, address: String) {
+        let world = dom::world(&mut self.machine);
+        world.url = Url::parse(&address);
+        world.address = address;
+    }
+}
+
+/// Os programas das páginas gastam muita pilha, mais do que os testes costumam ter.
+fn with_room(work: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(work).unwrap().join().unwrap();
+}
+
+#[test]
+fn pages_say_what_they_say_in_chromium() {
+    // Com o lixo a passar a toda a hora, nada do que faz falta pode desaparecer.
+    let all = ["nos", "eventos", "formularios", "janela"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
+    for (name, every) in all {
+        with_room(move || {
+            let read = |kind: &str| std::fs::read_to_string(format!("tests/paginas/{name}.{kind}")).unwrap();
+            NOW.set(START);
+            let mut page = Page::open(&read("html"), every);
+            page.wait(900.0);
+            let (said, expected) = (page.said.join("\n") + "\n", read("txt"));
+            let mut lines = said.lines().chain([""]).zip(expected.lines().chain([""])).enumerate();
+            if let Some((at, (ours, theirs))) = lines.find(|(_, (ours, theirs))| ours != theirs) {
+                std::fs::write(format!("build/{name}.txt"), &said).unwrap();
+                panic!("{name}, linha {}:\n  aqui: {ours}\n  devia: {theirs}", at + 1);
+            }
+        });
+    }
+}
+
+/// O que a pessoa faz chega aos programas como num navegador a sério.
+#[test]
+fn pages_hear_what_the_person_does() {
+    let source = r#"<input id=a><input id=c type=checkbox><button id=b>Vai</button><a id=l href="/x">x</a><textarea id=t></textarea><form id=f><input id=q name=q></form>
+        <script>
+        for (const type of ["pointerdown", "mousedown", "focus", "blur", "mouseup", "click", "keydown", "keyup", "beforeinput", "input", "change", "submit"])
+          document.addEventListener(type, event => console.log(type, event.target.id || event.target.nodeName, event.key ?? event.data ?? "", event.isTrusted), true);
+        a.onkeydown = event => event.key !== "z";
+        l.onclick = event => event.preventDefault();
+        f.onsubmit = () => false;
+        </script>"#;
+    with_room(move || {
+        let mut page = Page::open(source, 1000);
+        let mut act = |name: &str, id: &str, rest: &[Value]| {
+            page.said.clear();
+            let selector = crate::selector::Selector::parse(id).unwrap();
+            let node = dom::world(&mut page.machine).document.select(0, &selector, true, Default::default())[0];
+            let node = dom::wrap(&mut page.machine, node);
+            let all: Vec<Value> = if name == "key" { rest.to_vec() } else { [&[node], rest].concat() };
+            let answer = page.ask(name, &all).is_true();
+            (page.said.join("; "), answer)
+        };
+        let at = [Value::from(5.0), Value::from(5.0)];
+        assert_eq!(act("press", "#b", &at).0, "pointerdown b  true; mousedown b  true; focus b  true; mouseup b  true; click b  true");
+        assert_eq!(act("press", "#a", &at).0, "pointerdown a  true; mousedown a  true; blur b  true; focus a  true; mouseup a  true; click a  true");
+        assert_eq!(act("key", "#a", &["o".into(), false.into()]), ("keydown a o true; keyup a o true".into(), true));
+        assert_eq!(act("typed", "#a", &["o".into(), "o".into()]).0, "beforeinput a o true; input a o true");
+        assert_eq!(act("key", "#a", &["z".into(), false.into()]).1, false, "a página não quer esta letra");
+        assert_eq!(act("press", "#c", &at).0, "pointerdown c  true; mousedown c  true; change a  true; blur a  true; focus c  true; mouseup c  true; click c  true; input c  true; change c  true");
+        assert_eq!(act("press", "#l", &at).1, false, "a ligação fica por seguir");
+        act("enter", "#q", &[]);
+        act("typed", "#q", &["x".into(), "x".into()]);
+        assert!(act("confirm", "#q", &[]).0.ends_with("submit f  true"));
+        assert!(dom::world(&mut page.machine).wishes.is_empty(), "e não se foi a lado nenhum");
+    });
+}

@@ -1,0 +1,59 @@
+dados nome=ana&c=on&r=2&s=um&m=a&m=c&t=linha 1
+linha 2&h=a&b&num=3&fora=longe
+campos 18 18 true true 2 true true get enviar?velho=1
+valores ana ana true on um 0 3 select-one 2 linha 1
+linha 2 15 submit 3
+escrito rui ana ana true
+depois rui outra
+escolha 1 true dois
+nenhuma -1 
+mais uma 4 4 ><option value="4">quatro</option>
+só um false 1 5
+texto novo
+texto 15 10
+click c false undefined
+input c false undefined
+change c false undefined
+click c true undefined
+não deixou false
+click r2 true undefined
+input r2 true undefined
+change r2 true undefined
+click r2 true undefined
+click l undefined undefined
+focus n false undefined
+click n false undefined
+click nada undefined undefined
+ativo n
+blur n false undefined
+focus t undefined undefined
+blur t undefined undefined
+ninguém BODY
+click mandar undefined undefined
+invalid n false undefined
+focus n false undefined
+invalid n false undefined
+certo false true true true
+número true false
+letras  true
+subir 7
+correio true false
+invalid n false undefined
+mensagem não gosto true false
+click mandar undefined undefined
+submit f undefined mandar
+manda nome=eva&r=2&s=4&m=a&m=c&t=novo
+texto&h=a&b&num=7&qual=este&fora=longe
+submit f undefined undefined
+manda nome=eva&r=2&s=4&m=a&m=c&t=novo
+texto&h=a&b&num=7&fora=longe
+limpar
+click limpar undefined undefined
+reset f undefined undefined
+limpo outra true 2 um linha 1
+linha 2 nome=outra&c=on&r=2&s=um&m=a&m=c&t=linha 1
+linha 2&h=a&b&num=3&fora=longe
+desligado false false true false
+cursor 1 3
+etiquetas 1 true dl l2
+texto nome=outra&c=on&r=2&s=um&m=a&m=c&t=linha+1%0Alinha+2&h=a%26b&num=3&fora=longe

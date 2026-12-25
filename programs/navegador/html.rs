@@ -315,6 +315,16 @@ impl Document {
 
     /// O formulário de um campo: o que o tem dentro, o que ele diz ser o dele, ou o que
     /// estava aberto quando ele apareceu.
+    /// Desligado, ele ou o conjunto de campos onde está.
+    pub fn is_disabled(&self, node: usize) -> bool {
+        let is_off = |node: usize| self.nodes[node].attribute("disabled").is_some();
+        let mut at = self.nodes[node].parent;
+        while let Some(outer) = at.filter(|outer| !(self.nodes[*outer].name == "fieldset" && is_off(*outer))) {
+            at = self.nodes[outer].parent;
+        }
+        is_off(node) || at.is_some()
+    }
+
     pub fn form(&self, node: usize) -> Option<usize> {
         if let Some(name) = self.nodes[node].attribute("form") {
             return self.inside(0).into_iter().find(|form| self.nodes[*form].name == "form" && self.nodes[*form].attribute("id") == Some(name));
@@ -396,6 +406,14 @@ impl<'a> Reader<'a> {
             }
             self.open.truncate(at);
         }
+        // As linhas de uma tabela estão sempre num corpo, e as casas numa linha.
+        for (needs, outer) in [("tbody", &["table"][..]), ("tr", &["tbody", "thead", "tfoot"])] {
+            let is_loose = self.open.last().is_some_and(|open| outer.contains(&self.name(*open)));
+            if is_loose && (matches!(&name[..], "td" | "th") || name == "tr" && needs == "tbody") {
+                let node = self.add(needs.to_string(), String::new(), Vec::new());
+                self.open.push(node);
+            }
+        }
         let node = self.add(name.clone(), String::new(), attributes);
         if name == "form" {
             self.form = Some(node);
@@ -413,6 +431,8 @@ impl<'a> Reader<'a> {
         }
         if is_raw(&name) {
             let text = self.raw(&name);
+            // Uma linha vazia logo ao princípio é só para o HTML ficar bonito.
+            let text = if name == "textarea" { text.strip_prefix("\r\n").or(text.strip_prefix('\n')).unwrap_or(text) } else { text };
             let text = if matches!(&name[..], "textarea" | "title") { decode(text) } else { text.to_string() };
             let text = self.document.create("", &text);
             self.document.insert(node, text, None);
