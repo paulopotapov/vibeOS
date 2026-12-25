@@ -18,6 +18,8 @@ mod compiler;
 mod http;
 #[path = "vibe/lexer.rs"]
 mod lexer;
+#[path = "vibe/live.rs"]
+mod live;
 #[path = "../src/maths.rs"]
 #[allow(dead_code)]
 mod maths;
@@ -70,9 +72,7 @@ fn main() {
         None => arguments.split_once(' ').unwrap_or((&arguments, "")),
     };
     if name.is_empty() {
-        println!("Diz que ficheiro queres correr, por exemplo: vibe jogo.vibe");
-        println!("Em /exemplos há alguns, e linguagem.md explica como se escrevem.");
-        return;
+        return live::run();
     }
     let source = read(name).unwrap_or_else(|reason| stop(&alloc::format!("não consegui ler {name}: {reason}")));
     let mut sources = Sources::default();
@@ -82,8 +82,7 @@ fn main() {
             runtime::run(sources.names, program, rest.split_whitespace().map(String::from).collect());
         }
         Err(Mistake { line, text }) => {
-            let (name, line) = sources::place(&sources.names, line);
-            stop(&alloc::format!("{name}, linha {line}: {text}"))
+            stop(&alloc::format!("{}{text}", sources::whereabouts(&sources.names, line)))
         }
     }
 }

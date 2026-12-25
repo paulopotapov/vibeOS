@@ -7,7 +7,7 @@
 pub const EXIT: u64 = 0;
 /// write(texto, tamanho): mostra texto UTF-8 no terminal.
 pub const WRITE: u64 = 1;
-/// read_line(destino, espaço): uma linha escrita no terminal, sem o Enter. A seguir a um
+/// read_line(destino, espaço, pergunta, tamanho): uma linha escrita no terminal, sem o Enter. A seguir a um
 /// |, uma linha do que o comando anterior mostrou, ou `NOT_FOUND` quando acabarem.
 pub const READ_LINE: u64 = 2;
 /// sleep(milissegundos)

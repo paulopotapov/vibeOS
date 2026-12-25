@@ -11,7 +11,6 @@ use crate::desktop::{self, Event, Window};
 use crate::fs;
 use crate::http::Stream;
 use crate::keys::Key;
-use crate::line::History;
 use crate::net;
 use crate::network::{Line, Server};
 use crate::program::{self, Frame, Program};
@@ -88,7 +87,7 @@ pub fn answer(frame: &mut Frame) -> i64 {
             terminal::write_str(&text);
             0
         }),
-        READ_LINE => read_line(program, a, b),
+        READ_LINE => read_line(program, a, b, (c, d)),
         SLEEP => {
             let deadline = scheduler::deadline(a.min(1 << 40));
             while !scheduler::is_doomed() && scheduler::wait_until(deadline) {}
@@ -240,12 +239,16 @@ impl Program {
     }
 }
 
-fn read_line(program: &mut Program, address: u64, room: u64) -> Answer {
+fn read_line(program: &mut Program, address: u64, room: u64, prompt: (u64, u64)) -> Answer {
     if let Some(line) = terminal::given_line() {
         let line = line.ok_or(NOT_FOUND)?;
         return program.give(line.as_bytes(), address, room);
     }
-    let line = Keyboard::default().read_line("", &History::EMPTY);
+    let prompt = program.text(prompt.0, prompt.1)?;
+    let line = Keyboard::default().read_line(&prompt, &program.history);
+    if let Some(line) = &line {
+        program.history.add(line);
+    }
     match line {
         Some(line) => program.give(line.as_bytes(), address, room),
         None => Err(INTERRUPTED),

@@ -100,11 +100,11 @@ pub fn report(text: &str) {
     call(REPORT, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0]);
 }
 
-/// Espera por uma linha escrita no terminal, ou lê a seguinte do comando anterior. O
+/// Mostra `prompt` e espera por uma linha escrita no terminal, ou lê a seguinte do comando anterior. O
 /// erro é `NOT_FOUND` se já não houver mais.
-pub fn read_line() -> Result<String, i64> {
+pub fn read_line(prompt: &str) -> Result<String, i64> {
     let mut data = alloc::vec![0; 1 << 16];
-    let len = check(call(READ_LINE, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0]))?;
+    let len = check(call(READ_LINE, [data.as_mut_ptr() as u64, data.len() as u64, prompt.as_ptr() as u64, prompt.len() as u64, 0, 0]))?;
     data.truncate(len as usize);
     Ok(String::from_utf8_lossy(&data).into_owned())
 }

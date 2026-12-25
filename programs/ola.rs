@@ -9,8 +9,7 @@ mod system;
 fn main() {
     let mut name = system::arguments();
     if name.is_empty() {
-        system::write("Como te chamas? ");
-        name = system::read_line().unwrap_or_default();
+        name = system::read_line("Como te chamas? ").unwrap_or_default();
     }
     println!("Olá, {}!", if name.is_empty() { "mundo" } else { &name });
 }

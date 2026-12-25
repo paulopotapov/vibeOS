@@ -36,6 +36,7 @@ impl Type {
     }
 }
 
+#[derive(Clone)]
 pub struct Structure {
     pub name: String,
     pub fields: Vec<(String, Type)>,
@@ -50,6 +51,9 @@ pub struct Compiled {
     /// Os tipos de que o código fala por número.
     pub types: Vec<Type>,
     pub structures: Vec<Structure>,
+    /// Onde pôr na mesa o endereço de cada função, contado em instruções. Só quando se
+    /// escreve linha a linha.
+    pub functions: Vec<(usize, usize)>,
 }
 
 type Result<T> = core::result::Result<T, Mistake>;
@@ -63,10 +67,13 @@ const CALL: Reg = 16;
 const CHUNK: usize = 200;
 const MAX_LOCALS: usize = 4_000;
 
+#[derive(Clone)]
 struct Signature {
     name: String,
     parameters: Vec<Type>,
     result: Type,
+    /// Onde está o endereço dela na mesa, se se escreve linha a linha.
+    slot: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +86,7 @@ enum Place {
     Table(usize, bool),
 }
 
+#[derive(Clone)]
 struct Variable {
     name: String,
     kind: Type,
@@ -86,18 +94,26 @@ struct Variable {
 }
 
 /// Saltos por acertar para o fim e para a volta seguinte.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Loop {
     breaks: Vec<usize>,
     continues: Vec<usize>,
 }
 
-struct Compiler {
+/// Guarda-se de uma linha para a outra quando se escreve no terminal: o que já existe
+/// continua a existir.
+#[derive(Clone)]
+pub struct Compiler {
+    /// Escreve-se linha a linha. As funções chamam-se pela mesa, para se poderem trocar,
+    /// e o valor de uma conta solta mostra-se.
+    live: bool,
     structures: Vec<Structure>,
     functions: Vec<Signature>,
     types: Vec<Type>,
     slots: usize,
     texts: BTreeMap<String, usize>,
+    /// Os que ainda não foram para a mesa.
+    new_texts: Vec<String>,
     code: Vec<u32>,
     /// Chamadas a funções do programa, por acertar.
     calls: Vec<(usize, usize)>,
@@ -131,51 +147,67 @@ impl fmt::Display for Names<'_> {
 }
 
 pub fn compile(program: &Program) -> Result<Compiled> {
-    let mut compiler = Compiler {
-        structures: Vec::new(),
-        functions: Vec::new(),
-        types: Vec::new(),
-        slots: builtins::FUNCTIONS + BUILTINS.len(),
-        texts: BTreeMap::new(),
-        code: Vec::new(),
-        calls: Vec::new(),
-        globals: Vec::new(),
-        scopes: Vec::new(),
-        locals: 0,
-        most_locals: 0,
-        loops: Vec::new(),
-        failures: Vec::new(),
-        result: Type::Nothing,
-        in_main: true,
-    };
-    compiler.declare(program)?;
-    // O Rust entra por aqui, com a mesa em x0. O programa começa logo a seguir.
-    for instruction in [push(30), push(TABLE), mov(TABLE, 0), bl(4), pop(TABLE), pop(30), RET] {
-        compiler.emit(instruction);
-    }
-    compiler.function(Vec::new(), &program.main, 1)?;
-    compiler.in_main = false;
-    let mut addresses = Vec::new();
-    for (number, function) in program.functions.iter().enumerate() {
-        addresses.push(compiler.code.len());
-        compiler.result = compiler.functions[number].result.clone();
-        let names = function.parameters.iter().map(|(name, _)| name.clone());
-        let parameters = names.zip(compiler.functions[number].parameters.iter().cloned()).collect();
-        let ends = compiler.function(parameters, &function.body, function.line)?;
-        if !ends && compiler.result != Type::Nothing {
-            return mistake(function.line, alloc::format!("a função {} pode chegar ao fim sem devolver nada", function.name));
+    Compiler::new(false).add(program)
+}
+
+impl Compiler {
+    pub fn new(live: bool) -> Self {
+        Self {
+            live,
+            structures: Vec::new(),
+            functions: Vec::new(),
+            types: Vec::new(),
+            slots: builtins::FUNCTIONS + BUILTINS.len(),
+            texts: BTreeMap::new(),
+            new_texts: Vec::new(),
+            code: Vec::new(),
+            calls: Vec::new(),
+            globals: Vec::new(),
+            scopes: Vec::new(),
+            locals: 0,
+            most_locals: 0,
+            loops: Vec::new(),
+            failures: Vec::new(),
+            result: Type::Nothing,
+            in_main: true,
         }
     }
-    for (at, function) in core::mem::take(&mut compiler.calls) {
-        compiler.code[at] = bl(addresses[function] as i32 - at as i32);
+
+    /// Junta mais um bocado ao programa. Se tiver erros, este compilador já não serve:
+    /// é preciso ter guardado uma cópia de antes.
+    pub fn add(&mut self, program: &Program) -> Result<Compiled> {
+        (self.in_main, self.result) = (true, Type::Nothing);
+        let numbers = self.declare(program)?;
+        // O Rust entra por aqui, com a mesa em x0. O programa começa logo a seguir.
+        for instruction in [push(30), push(TABLE), mov(TABLE, 0), bl(4), pop(TABLE), pop(30), RET] {
+            self.emit(instruction);
+        }
+        self.function(Vec::new(), &program.main, 1)?;
+        self.in_main = false;
+        let mut addresses = Vec::new();
+        for (number, function) in numbers.into_iter().zip(&program.functions) {
+            addresses.push((self.functions[number].slot, self.code.len()));
+            self.result = self.functions[number].result.clone();
+            let names = function.parameters.iter().map(|(name, _)| name.clone());
+            let parameters = names.zip(self.functions[number].parameters.iter().cloned()).collect();
+            let ends = self.function(parameters, &function.body, function.line)?;
+            if !ends && self.result != Type::Nothing {
+                return mistake(function.line, alloc::format!("a função {} pode chegar ao fim sem devolver nada", function.name));
+            }
+        }
+        for (at, function) in core::mem::take(&mut self.calls) {
+            self.code[at] = bl(addresses[function].1 as i32 - at as i32);
+        }
+        let texts = self.new_texts.drain(..).map(|text| (self.texts[&text], text)).collect();
+        Ok(Compiled {
+            code: core::mem::take(&mut self.code),
+            slots: self.slots,
+            texts,
+            types: self.types.clone(),
+            structures: self.structures.clone(),
+            functions: addresses,
+        })
     }
-    Ok(Compiled {
-        code: compiler.code,
-        slots: compiler.slots,
-        texts: compiler.texts.into_iter().map(|(text, slot)| (slot, text)).collect(),
-        types: compiler.types,
-        structures: compiler.structures,
-    })
 }
 
 /// Um valor que se carrega para qualquer registo sem mexer nos outros.
@@ -187,15 +219,17 @@ enum Simple {
 
 impl Compiler {
     /// Toma nota de todas as estruturas e funções, para se poderem usar antes de
-    /// aparecerem.
-    fn declare(&mut self, program: &Program) -> Result<()> {
+    /// aparecerem. Devolve o número de cada função.
+    fn declare(&mut self, program: &Program) -> Result<Vec<usize>> {
+        let before = self.structures.len();
+        let mut numbers = Vec::new();
         for structure in &program.structures {
             if self.structures.iter().any(|other| other.name == structure.name) {
                 return mistake(structure.line, alloc::format!("já há uma estrutura chamada {}", structure.name));
             }
             self.structures.push(Structure { name: structure.name.clone(), fields: Vec::new() });
         }
-        for (number, structure) in program.structures.iter().enumerate() {
+        for (number, structure) in (before..).zip(&program.structures) {
             for (name, kind) in &structure.fields {
                 let kind = self.resolve(kind, structure.line)?;
                 let fields = &mut self.structures[number].fields;
@@ -209,7 +243,8 @@ impl Compiler {
             }
         }
         for Function { line, name, parameters, result, .. } in &program.functions {
-            if self.functions.iter().any(|other| other.name == *name) {
+            let old = self.functions.iter().position(|other| other.name == *name);
+            if old.is_some_and(|old| !self.live || numbers.contains(&old)) {
                 return mistake(*line, alloc::format!("já há uma função chamada {name}"));
             }
             if ["print", "write"].contains(&name.as_str()) {
@@ -225,9 +260,19 @@ impl Compiler {
             }
             let parameters = parameters.iter().map(|(_, kind)| self.resolve(kind, *line)).collect::<Result<_>>()?;
             let result = result.as_ref().map_or(Ok(Type::Nothing), |kind| self.resolve(kind, *line))?;
-            self.functions.push(Signature { name: name.clone(), parameters, result });
+            if let Some(old) = old {
+                // Quem já a chama conta com ela como era.
+                if (&self.functions[old].parameters, &self.functions[old].result) != (&parameters, &result) {
+                    return mistake(*line, alloc::format!("a função {name} já existe e recebia ou devolvia outra coisa; dá-lhe outro nome"));
+                }
+                numbers.push(old);
+                continue;
+            }
+            numbers.push(self.functions.len());
+            let slot = if self.live { self.new_slot() } else { 0 };
+            self.functions.push(Signature { name: name.clone(), parameters, result, slot });
         }
-        Ok(())
+        Ok(numbers)
     }
 
     fn resolve(&self, name: &TypeName, line: u32) -> Result<Type> {
@@ -260,6 +305,11 @@ impl Compiler {
 
     fn show(&self, kind: &Type) -> String {
         Names(kind, &self.structures).to_string()
+    }
+
+    fn new_slot(&mut self) -> usize {
+        self.slots += 1;
+        self.slots - 1
     }
 
     fn type_number(&mut self, kind: &Type) -> usize {
@@ -438,11 +488,19 @@ impl Compiler {
     fn declare_variable(&mut self, name: &str, kind: Type, line: u32) -> Result<Place> {
         let name = name.to_string();
         if self.in_main && self.scopes.len() == 1 {
-            if self.globals.iter().any(|variable| variable.name == name) {
-                return mistake(line, alloc::format!("{name} já existe; para mudar o valor, tira o let"));
+            if let Some(old) = self.globals.iter().position(|variable| variable.name == name) {
+                if !self.live {
+                    return mistake(line, alloc::format!("{name} já existe; para mudar o valor, tira o let"));
+                }
+                let old = self.globals.remove(old);
+                // As funções que usam a antiga passam a ver esta, se for do mesmo tipo.
+                if old.kind == kind {
+                    let place = old.place;
+                    self.globals.push(old);
+                    return Ok(place);
+                }
             }
-            let place = Place::Table(self.slots, false);
-            self.slots += 1;
+            let place = Place::Table(self.new_slot(), false);
             self.globals.push(Variable { name, kind, place });
             return Ok(place);
         }
@@ -460,9 +518,10 @@ impl Compiler {
         }
         let variable = self.globals.iter().find(|variable| variable.name == name)?;
         let Place::Table(slot, _) = variable.place else { return None };
-        // Uma função pode correr antes de a variável ter valor. Num número lê-se
+        // Uma função pode correr antes de a variável ter valor, e uma linha pode parar
+        // antes de lho dar. Num número lê-se
         // zero; num objeto é preciso ver se já lá está.
-        Some((variable.kind.clone(), Place::Table(slot, !self.in_main && variable.kind.is_object())))
+        Some((variable.kind.clone(), Place::Table(slot, (self.live || !self.in_main) && variable.kind.is_object())))
     }
 
     // ---- Instruções ----
@@ -632,6 +691,16 @@ impl Compiler {
             }
             // `sources.rs` já os trocou pelo que estava nos ficheiros.
             StatementKind::Use(name) => return mistake(line, alloc::format!("não sei ir buscar {name}")),
+            StatementKind::Do(value) if self.live && self.in_main && self.scopes.len() == 1 => {
+                let kind = self.expression(value, None)?;
+                if kind != Type::Nothing {
+                    self.to_text(&kind, line)?;
+                    let slot = self.text_slot("\n");
+                    self.table_load(1, slot);
+                    self.call("@concat", line);
+                    self.call("@print", line);
+                }
+            }
             StatementKind::Do(value) => {
                 match &value.kind {
                     ExprKind::Call(name, _) => {
@@ -849,9 +918,10 @@ impl Compiler {
         if let Some(slot) = self.texts.get(text) {
             return *slot;
         }
-        self.texts.insert(text.to_string(), self.slots);
-        self.slots += 1;
-        self.slots - 1
+        let slot = self.new_slot();
+        self.texts.insert(text.to_string(), slot);
+        self.new_texts.push(text.to_string());
+        slot
     }
 
     fn simple(&self, value: &Expr) -> Option<Simple> {
@@ -1327,18 +1397,23 @@ impl Compiler {
     }
 
     fn call_function(&mut self, number: usize, arguments: &[Expr], line: u32) -> Result<Type> {
-        let Signature { name, parameters, result } = &self.functions[number];
+        let Signature { name, parameters, result, slot } = &self.functions[number];
         if parameters.len() != arguments.len() {
             return mistake(line, alloc::format!("{name} recebe {} e aqui tem {}", parameters.len(), arguments.len()));
         }
-        let (parameters, result) = (parameters.clone(), result.clone());
+        let (parameters, result, slot) = (parameters.clone(), result.clone(), *slot);
         for (argument, wanted) in arguments.iter().zip(&parameters) {
             let found = self.expression(argument, Some(wanted))?;
             self.convert(&found, wanted, argument.line)?;
             self.emit(push(0));
         }
-        let at = self.hole(0);
-        self.calls.push((at, number));
+        if self.live {
+            self.table_load(CALL, slot);
+            self.emit(blr(CALL));
+        } else {
+            let at = self.hole(0);
+            self.calls.push((at, number));
+        }
         self.release(arguments.len());
         Ok(result)
     }

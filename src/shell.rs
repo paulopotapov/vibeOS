@@ -53,6 +53,7 @@ Sistema
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
   <ficheiro.vibe>        corre um programa escrito por ti
+  vibe                   escreve a linguagem linha a linha e ve logo o resultado
   examples               volta a por os exemplos em /exemplos
   programs               programas que vem com o sistema; corre-se pelo nome
   tasks, kill <id>       tarefas; acaba com uma

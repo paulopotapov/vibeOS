@@ -13,7 +13,7 @@ const LINE_BITS: u32 = 20;
 const MAX_FILES: usize = 200;
 
 /// Os ficheiros já lidos, pela ordem dos números.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sources {
     pub names: Vec<String>,
 }
@@ -22,6 +22,15 @@ pub struct Sources {
 pub fn place(names: &[String], line: u32) -> (&str, u32) {
     let name = names.get((line >> LINE_BITS) as usize).map_or("", String::as_str);
     (name, line & ((1 << LINE_BITS) - 1))
+}
+
+/// Como começa um erro: "jogo.vibe, linha 3: ". Numa linha solta do terminal, nada.
+pub fn whereabouts(names: &[String], line: u32) -> String {
+    match place(names, line) {
+        ("", 1) => String::new(),
+        ("", line) => alloc::format!("linha {line}: "),
+        (name, line) => alloc::format!("{name}, linha {line}: "),
+    }
 }
 
 /// `name`, escrito num ficheiro chamado `from`, visto de onde este se vê.

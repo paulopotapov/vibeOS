@@ -48,6 +48,40 @@ MISTAKES = [
 ]
 
 
+LIVE = [
+    ("2 + 3 * 4", "14\n"),
+    ("let x = 5", ""),
+    ("x == 5", "true\n"),
+    ("x += 1; x", "6\n"),
+    ("y", "não conheço y\n"),
+    ("fn dobro(n: int) -> int {\nreturn n * 2\n}", ""),
+    ("dobro(x)", "12\n"),
+    ("fn quatro(n: int) -> int { return dobro(dobro(n)) }", ""),
+    # Trocar uma função muda-a também para quem já a usava.
+    ("fn dobro(n: int) -> int { return n * 3 }", ""),
+    ("quatro(1)", "9\n"),
+    ("fn dobro(n: text) { }", "a função dobro já existe e recebia ou devolvia outra coisa; dá-lhe outro nome\n"),
+    ("let nomes = [\"ana\"]", ""),
+    ("nomes.push(\"rui\"); nomes", "[\"ana\", \"rui\"]\n"),
+    # Um erro a correr não acaba com o resto.
+    ("nomes[7]", "não há lugar 7; a lista tem 2, do 0 ao 1\n"),
+    ("let z = nomes[9]", "não há lugar 9; a lista tem 2, do 0 ao 1\n"),
+    ("z", "esta variável ainda não tem valor\n"),
+    ("let x = \"agora texto\"", ""),
+    ("x", "agora texto\n"),
+    ("for i in 0..200000 { nomes = [\"n{i}\"] }", ""),
+    ("nomes", "[\"n199999\"]\n"),
+    ("fn fundo(n: int) -> int { return fundo(n + 1) + 1 }", ""),
+    ("fundo(0)", "a função chamou-se a si própria vezes a mais\n"),
+    ("struct P { x: int }", ""),
+    ("[P { x: 1 }, P { x: 2 }]", "[P { x: 1 }, P { x: 2 }]\n"),
+    ("use \"/jogo/contas.vibe\"", ""),
+    ("mais(1)", "11\n"),
+    ("mal()", "/jogo/contas.vibe, linha 3: não se pode dividir por zero\n"),
+    ("print(\"olá\")", "olá\n"),
+]
+
+
 def language(qemu: str, image: str) -> None:
     with VM(qemu, image) as vm:
         vm.boot()
@@ -66,6 +100,24 @@ def language(qemu: str, image: str) -> None:
         check("use traz outro ficheiro, e um erro diz em qual foi", "15\n" in shown and "/jogo/contas.vibe, linha 3: não se pode dividir por zero" in shown, shown)
         shown = vm.run("/exemplos/palavras.vibe") + vm.run("/exemplos/palavras.vibe /exemplos/ola.vibe")
         check("o exemplo das palavras conta-as", "palavras diferentes" in shown and "= " in shown, shown)
+
+        # Sem ficheiro, escreve-se linha a linha e vê-se logo o resultado.
+        vm.send("vibe\r")
+        vm.until("vibe> ")
+        for written, wanted in LIVE:
+            for line in written.split("\n"):
+                vm.send(line + "\r")
+                vm.until(line + "\n")
+                shown = vm.until("> " if line == written.split("\n")[-1] else "... ")
+            check(f"no terminal: {written.splitlines()[0]}", shown == wanted + "vibe> ", shown)
+        # A seta para cima traz a linha anterior.
+        vm.send("7 * 6\r")
+        vm.until("42\nvibe> ")
+        vm.send("\x1b[A\r")
+        vm.until("42\nvibe> ")
+        print("OK: no terminal, a seta para cima")
+        vm.send("exit()\r")
+        vm.until("vibeOS> ")
 
         for source, line, reason in MISTAKES:
             vm.save("mau.vibe", source)

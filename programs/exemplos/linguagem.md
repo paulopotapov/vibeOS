@@ -47,6 +47,19 @@ As variáveis de fora de tudo são vistas em todas as funções.
 Listas, dicionários e estruturas não se copiam ao passar de um lado para o outro: muda-se a
 mesma. Para ter outra lista há copy(lista). a.f(b) é o mesmo que f(a, b).
 
+## Escrever e ver logo
+
+No terminal, vibe sem mais nada deixa escrever a linguagem linha a linha. Uma conta
+solta mostra o resultado:
+
+    vibe> let lado = 4
+    vibe> lado * lado
+    16
+
+O que se guarda numa linha serve nas seguintes, as setas trazem as anteriores e uma
+chaveta aberta continua na linha a seguir. Escrever outra vez uma função troca-a. Um
+erro não estraga o que já lá estava. exit() sai.
+
 ## Vários ficheiros
 
     use "sons.vibe"

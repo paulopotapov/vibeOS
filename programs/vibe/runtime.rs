@@ -3,6 +3,7 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::arch::global_asm;
 use core::fmt::Write;
 use core::mem::ManuallyDrop;
 use core::ptr::null_mut;
@@ -71,6 +72,8 @@ struct Runtime {
     arguments: Vec<String>,
     /// A porta onde se atende, ou zero, e quem está à espera de resposta.
     port: i64,
+    /// Escreve-se linha a linha: um erro volta à linha seguinte em vez de acabar tudo.
+    live: bool,
     visitor: Option<Connection>,
 }
 
@@ -82,27 +85,76 @@ fn runtime() -> &'static mut Runtime {
     unsafe { RUNTIME.as_mut() }.expect("o programa ainda não começou")
 }
 
+global_asm!(
+    // enter_code(código, mesa, regresso): corre o código. Guarda em `regresso` o que é
+    // preciso para `leave_code` voltar aqui a meio.
+    ".global enter_code",
+    "enter_code:",
+    "stp x19, x20, [x2]",
+    "stp x21, x22, [x2, #16]",
+    "stp x23, x24, [x2, #32]",
+    "stp x25, x26, [x2, #48]",
+    "stp x27, x28, [x2, #64]",
+    "stp x29, x30, [x2, #80]",
+    "stp d8, d9, [x2, #96]",
+    "stp d10, d11, [x2, #112]",
+    "stp d12, d13, [x2, #128]",
+    "stp d14, d15, [x2, #144]",
+    "mov x9, sp",
+    "str x9, [x2, #160]",
+    "stp x29, x30, [sp, #-16]!",
+    "mov x9, x0",
+    "mov x0, x1",
+    "blr x9",
+    "ldp x29, x30, [sp], #16",
+    "ret",
+    // leave_code(regresso): como se `enter_code` tivesse acabado agora.
+    ".global leave_code",
+    "leave_code:",
+    "ldp x19, x20, [x0]",
+    "ldp x21, x22, [x0, #16]",
+    "ldp x23, x24, [x0, #32]",
+    "ldp x25, x26, [x0, #48]",
+    "ldp x27, x28, [x0, #64]",
+    "ldp x29, x30, [x0, #80]",
+    "ldp d8, d9, [x0, #96]",
+    "ldp d10, d11, [x0, #112]",
+    "ldp d12, d13, [x0, #128]",
+    "ldp d14, d15, [x0, #144]",
+    "ldr x9, [x0, #160]",
+    "mov sp, x9",
+    "ret",
+);
+
+unsafe extern "C" {
+    fn enter_code(code: usize, table: *mut u64, back: *mut u64);
+    fn leave_code(back: *const u64) -> !;
+}
+
+static mut BACK: [u64; 21] = [0; 21];
+
+/// Quantos números cabem na mesa quando se escreve linha a linha. Ela não pode mudar de
+/// sítio, por isso reserva-se logo.
+const LIVE_SLOTS: usize = 1 << 16;
+
 /// Põe o programa a correr. `names` são os ficheiros de que é feito.
 pub fn run(names: Vec<String>, program: Compiled, arguments: Vec<String>) {
-    let bytes: Vec<u8> = program.code.iter().flat_map(|code| code.to_le_bytes()).collect();
-    let code = system::call(abi::CODE, [bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0, 0]);
-    if code < 0 {
-        println!("O programa não cabe na memória.");
-        system::exit(1);
-    }
-    let here = 0u8;
-    let stack_base = &raw const here as usize;
-    let mut table = alloc::vec![0; program.slots];
-    table[builtins::STACK_LIMIT] = (system::stack_limit() + STACK_RESERVE) as u64;
-    for (index, function) in FUNCTIONS.iter().enumerate() {
-        table[builtins::FUNCTIONS + index] = function.0 as u64;
-    }
+    prepare(arguments);
+    let state = runtime();
+    state.live = false;
+    state.table = alloc::vec::Vec::with_capacity(program.slots);
+    run_part(names, program);
+    finish();
+}
+
+/// O que é preciso antes de correr seja o que for.
+pub fn prepare(arguments: Vec<String>) {
     let state = Runtime {
-        names,
-        types: program.types,
-        structures: program.structures,
-        table,
-        stack_base,
+        names: Vec::new(),
+        types: Vec::new(),
+        structures: Vec::new(),
+        table: Vec::with_capacity(LIVE_SLOTS),
+        stack_base: 0,
         slabs: Vec::new(),
         free: null_mut(),
         spent: 0,
@@ -114,16 +166,38 @@ pub fn run(names: Vec<String>, program: Compiled, arguments: Vec<String>) {
         mouse: Mouse::default(),
         arguments,
         port: 0,
+        live: true,
         visitor: None,
     };
     unsafe { RUNTIME = Some(state) };
+}
+
+/// Corre mais um bocado de programa, com o que já lá estava dos anteriores.
+pub fn run_part(names: Vec<String>, program: Compiled) {
+    let here = 0u8;
+    let state = runtime();
+    state.stack_base = &raw const here as usize;
+    (state.names, state.types, state.structures) = (names, program.types, program.structures);
+    let bytes: Vec<u8> = program.code.iter().flat_map(|code| code.to_le_bytes()).collect();
+    let code = system::call(abi::CODE, [bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0, 0]);
+    if code < 0 || program.slots > state.table.capacity() {
+        println!("O programa não cabe na memória.");
+        system::exit(1);
+    }
+    let table = &mut state.table;
+    table.resize(program.slots, 0);
+    table[builtins::STACK_LIMIT] = (system::stack_limit() + STACK_RESERVE) as u64;
+    for (index, function) in FUNCTIONS.iter().enumerate() {
+        table[builtins::FUNCTIONS + index] = function.0 as u64;
+    }
+    for (slot, offset) in program.functions.into_iter().filter(|(slot, _)| *slot > 0) {
+        table[slot] = code as u64 + 4 * offset as u64;
+    }
     for (slot, text) in program.texts {
         let object = new_text(text);
         runtime().table[slot] = object as u64;
     }
-    let start: extern "C" fn(*mut u64) = unsafe { core::mem::transmute(code as usize) };
-    start(runtime().table.as_mut_ptr());
-    finish();
+    unsafe { enter_code(code as usize, runtime().table.as_mut_ptr(), &raw mut BACK as *mut u64) };
 }
 
 /// Ouve-se até ao fim o que ficou a tocar, a não ser que já tenham fechado a janela.
@@ -139,8 +213,10 @@ fn fail(reason: &str) -> ! {
 }
 
 fn fail_line(line: u64, reason: &str) -> ! {
-    let (name, line) = sources::place(&runtime().names, line as u32);
-    println!("{name}, linha {line}: {reason}");
+    println!("{}{reason}", sources::whereabouts(&runtime().names, line as u32));
+    if runtime().live {
+        unsafe { leave_code(&raw const BACK as *const u64) };
+    }
     system::exit(1)
 }
 
@@ -960,12 +1036,20 @@ extern "C" fn print(text: &Object) {
 }
 
 extern "C" fn input(question: &Object) -> *mut Object {
-    system::write(question.text());
-    input_plain()
+    // A última linha da pergunta vai com o pedido, para não se apagar ao corrigir.
+    let (before, last) = question.text().rsplit_once('\n').unwrap_or(("", question.text()));
+    if !before.is_empty() {
+        println!("{before}");
+    }
+    read_answer(last)
 }
 
 extern "C" fn input_plain() -> *mut Object {
-    match system::read_line() {
+    read_answer("")
+}
+
+fn read_answer(question: &str) -> *mut Object {
+    match system::read_line(question) {
         Ok(line) => new_text(line),
         // Leu-se tudo o que o comando anterior tinha mostrado.
         Err(abi::NOT_FOUND) => system::exit(0),
