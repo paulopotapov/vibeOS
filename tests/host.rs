@@ -8,6 +8,8 @@ mod dtb;
 mod bitmap;
 #[path = "../src/editor.rs"]
 mod editor;
+#[path = "../src/elf.rs"]
+mod elf;
 #[path = "../src/heap.rs"]
 mod heap;
 
@@ -833,6 +835,52 @@ fn bitmaps_are_read_and_written() {
             let mut bad = data.clone();
             bad[random.below(54)] = random.next() as u8;
             bitmap::decode(&bad);
+        }
+    }
+}
+
+/// Um ELF com duas partes, feito à mão.
+fn small_elf() -> Vec<u8> {
+    let mut data = b"\x7fELF\x02\x01\x01".to_vec();
+    data.resize(16, 0);
+    data.extend([2, 0, 183, 0, 1, 0, 0, 0]);
+    for value in [0x4000_1000u64, 64, 0] {
+        data.extend(value.to_le_bytes());
+    }
+    data.extend([0; 6]);
+    data.extend([56, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+    for (flags, address, in_file, size) in [(5u32, 0x4000_1000u64, 8u64, 8u64), (6, 0x4000_2000, 4, 100)] {
+        data.extend(1u32.to_le_bytes());
+        data.extend(flags.to_le_bytes());
+        for value in [176, address, address, in_file, size, 4096] {
+            data.extend(value.to_le_bytes());
+        }
+    }
+    data.extend(b"abcdefgh");
+    data
+}
+
+#[test]
+fn elf_is_never_trusted() {
+    let good = small_elf();
+    let program = elf::parse(&good).unwrap();
+    assert_eq!((program.entry, program.segments.len()), (0x4000_1000, 2));
+    assert_eq!((program.segments[0].data, program.segments[0].executable), (&b"abcdefgh"[..], true));
+    assert_eq!((program.segments[1].size, program.segments[1].writable), (100, true));
+    let mut random = Random(3);
+    for end in 0..good.len() {
+        assert!(elf::parse(&good[..end]).is_none());
+    }
+    for _ in 0..200_000 {
+        let mut bad = good.clone();
+        for _ in 0..1 + random.below(4) {
+            let at = random.below(bad.len());
+            bad[at] = if random.below(3) == 0 { 0xff } else { random.next() as u8 };
+        }
+        if let Some(program) = elf::parse(&bad) {
+            for segment in program.segments {
+                assert!(segment.data.len() <= segment.size && segment.address.checked_add(segment.size).is_some());
+            }
         }
     }
 }

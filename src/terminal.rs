@@ -203,7 +203,7 @@ fn read_byte(timeout_ms: Option<u64>) -> Option<u8> {
         if let Some(byte) = take_byte(number) {
             return Some(byte);
         }
-        if !scheduler::wait_on(address(number), deadline) {
+        if scheduler::is_doomed() || !scheduler::wait_on(address(number), deadline) {
             return None;
         }
     }
@@ -223,6 +223,9 @@ impl Keyboard {
 
     pub fn read(&mut self) -> Key {
         loop {
+            if scheduler::is_doomed() {
+                return Key::Ctrl('c');
+            }
             let timeout = self.decoder.is_waiting().then_some(ESCAPE_MS);
             let key = match read_byte(timeout) {
                 Some(byte) => self.decoder.push(byte),

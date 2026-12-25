@@ -1,17 +1,21 @@
 .section .text, "ax"
 .balign 4
 .global irq_current_spx
+.global sync_from_program
+.global enter_program
+.type enter_program, %function
 
-// Uma IRQ pode interromper qualquer instrução Rust. Preservar todos os
-// registos gerais, SIMD e o estado de FP antes de chamar o handler.
+// Uma IRQ pode interromper qualquer instrução, do kernel ou de um programa.
+// Preservar todos os registos gerais, SIMD e o estado de FP antes de chamar Rust.
 //
 // irq_dispatch pode trocar de tarefa antes de voltar. Este bloco fica na pilha
-// da tarefa interrompida e só é reposto quando ela voltar a correr. Entretanto
-// outras IRQs reescrevem ELR_EL1 e SPSR_EL1, por isso também vão na pilha.
+// de kernel da tarefa interrompida e só é reposto quando ela voltar a correr.
+// Entretanto outras IRQs reescrevem ELR_EL1 e SPSR_EL1, por isso também vão na
+// pilha. A pilha do programa (SP_EL0) é guardada por context_switch.s.
 //
 //  0..247: x0..x30; 256..767: q0..q31; 768: FPCR; 776: FPSR;
 //  784: ELR_EL1 (onde continuar); 792: SPSR_EL1 (estado do processador).
-irq_current_spx:
+.macro save_frame
     sub sp, sp, #800
     stp x0, x1, [sp, #0]
     stp x2, x3, [sp, #16]
@@ -52,9 +56,9 @@ irq_current_spx:
     mrs x0, elr_el1
     mrs x1, spsr_el1
     stp x0, x1, [x2, #16]
+.endm
 
-    bl irq_dispatch
-
+.macro restore_frame_and_return
     add x2, sp, #768
     ldp x0, x1, [x2, #16]
     msr elr_el1, x0
@@ -95,4 +99,43 @@ irq_current_spx:
     ldp x28, x29, [sp, #224]
     ldr x30, [sp, #240]
     add sp, sp, #800
+    eret
+.endm
+
+irq_current_spx:
+    save_frame
+    bl irq_dispatch
+    restore_frame_and_return
+
+// Um programa em EL0 fez um SVC, ou algo que não pode. O mesmo bloco serve de
+// pedido e de resposta: Rust lê os argumentos e escreve lá o resultado.
+sync_from_program:
+    save_frame
+    mrs x0, esr_el1                 // Motivo da exceção.
+    mrs x1, far_el1                 // Endereço que falhou, se houver.
+    mov x2, sp                      // O bloco que se acabou de guardar.
+    msr daifclr, #7                 // Daqui em diante já pode haver IRQs e trocas.
+    bl program_exception
+    msr daifset, #7                 // ELR e SPSR não podem mudar até ao ERET.
+    restore_frame_and_return
+
+// enter_program(entrada, topo_da_pilha, argumento)
+//
+// Desce para EL0. Não volta: um programa acaba por uma chamada de sistema ou por
+// um erro. Os registos vão a zeros, para não levarem nada do kernel com eles.
+enter_program:
+    msr daifset, #0xf
+    msr elr_el1, x0
+    msr sp_el0, x1
+    msr spsr_el1, xzr               // EL0, com as interrupções abertas.
+    mov x0, x2
+    .irp register, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
+    mov x\register, xzr
+    .endr
+    .irp register, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    movi v\register\().2d, #0
+    .endr
+    msr fpcr, xzr
+    msr fpsr, xzr
+    msr tpidr_el0, xzr
     eret

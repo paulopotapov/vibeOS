@@ -2,6 +2,12 @@
 .balign 4
 .global enable_mmu
 .type enable_mmu, %function
+.global use_table
+.type use_table, %function
+.global forget_space
+.type forget_space, %function
+.global publish_code
+.type publish_code, %function
 
 // enable_mmu(tabela, mair, tcr, início, fim)
 //
@@ -40,4 +46,45 @@ enable_mmu:
     orr x5, x5, x6
     msr sctlr_el1, x5
     isb                             // A partir daqui todos os endereços são traduzidos.
+    ret
+
+// use_table(ttbr0)
+//
+// Muda de espaço de endereços. O número dele (ASID) vai nos bits de cima, por
+// isso as traduções dos outros espaços podem ficar guardadas. O kernel está nos
+// mesmos endereços em todos.
+use_table:
+    msr ttbr0_el1, x0
+    isb
+    ret
+
+// forget_space(asid): esquece todas as traduções deste espaço.
+forget_space:
+    dsb ishst
+    lsl x0, x0, #48
+    tlbi aside1, x0
+    dsb nsh
+    isb
+    ret
+
+// publish_code(início, fim)
+//
+// O que se escreveu como dados vai ser executado. Passar as linhas da cache de
+// dados para onde a de instruções as vá buscar, e deitar fora as antigas desta.
+publish_code:
+    mrs x2, ctr_el0
+    ubfx x2, x2, #16, #4
+    mov x3, #4
+    lsl x3, x3, x2                  // Tamanho da linha em bytes.
+    sub x4, x3, #1
+    bic x0, x0, x4
+.Lclean:
+    dc cvau, x0
+    add x0, x0, x3
+    cmp x0, x1
+    b.lo .Lclean
+    dsb ish
+    ic iallu
+    dsb nsh
+    isb
     ret

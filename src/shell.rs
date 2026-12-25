@@ -14,8 +14,9 @@ use crate::keyboard::Layout;
 use crate::keys::UNREADABLE;
 use crate::line::History;
 use crate::log::{self, Error};
+use crate::program::{self, Ending, Refusal};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, clock, desktop, edit, files, interrupts, memory, scheduler, settings, show};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, scheduler, settings, show};
 
 const HELP: &str = "\
 Ficheiros
@@ -38,6 +39,7 @@ Sistema
   calc [conta]           calculadora
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
+  programs               programas que vem com o sistema; corre-se pelo nome
   tasks, kill <id>       tarefas; acaba com uma
   open <app ou ficheiro> abre uma janela, se houver ecra
   keyboard <pt ou us>    lingua do teclado das janelas
@@ -233,6 +235,8 @@ impl Shell {
                 Ok(_) => return Err(invalid("essa tarefa nao existe ou o kernel precisa dela")),
                 Err(_) => return Err(invalid("usa kill <id>; ve os numeros com tasks")),
             },
+            "programs" if argument.is_empty() => built_in::PROGRAMS.iter().for_each(|(name, _)| show!("{name}\n")),
+            _ if self.is_program(name) => self.run_program(name, argument)?,
             // Os restantes não aceitam nada a seguir ao nome.
             _ if !argument.is_empty() => return Err(unknown()),
             "help" => show!("{HELP}"),
@@ -330,6 +334,42 @@ impl Shell {
             _ => return Err(invalid("faltam ou sobram nomes; ve com help")),
         }
         Ok(())
+    }
+
+    /// Há um programa com este nome, no disco ou vindo com o sistema?
+    fn is_program(&self, name: &str) -> bool {
+        let is_file = || files::with(|fs| fs.stat(&self.path(name))).is_ok_and(|node| node.kind == Kind::File);
+        built_in::find(name).is_some() || name.contains('/') && is_file()
+    }
+
+    /// Corre um programa e espera que acabe.
+    fn run_program(&self, name: &str, arguments: &str) -> Result<(), Failure> {
+        let (id, outcome) = {
+            let read;
+            let image = match built_in::find(name) {
+                Some(image) => image,
+                None => {
+                    read = files::with(|fs| fs.read(&self.path(name)))?;
+                    &read
+                }
+            };
+            // O Ctrl+C passa a ser para o programa; este comando fica para contar
+            // como ele acabou.
+            let _guard = IrqGuard::new();
+            let (id, outcome) = program::start(name, image, arguments, &self.directory).map_err(|refusal| match refusal {
+                Refusal::NotProgram => failure(Error::InvalidValue, "isto nao e um programa do vibeOS"),
+                Refusal::NoRoom => failure(Error::NoRoom, "o programa nao cabe na memoria"),
+            })?;
+            terminal::set_command(Some(id));
+            (id, outcome)
+        };
+        scheduler::join(id);
+        match outcome.get() {
+            Ending::Exited(0) => Ok(()),
+            Ending::Exited(code) => Err(failure(Error::ProgramFailed, alloc::format!("acabou com o codigo {code}"))),
+            Ending::Failed(reason) => Err(failure(Error::ProgramFailed, String::from(reason.as_str()))),
+            Ending::Killed => Err(failure(Error::Interrupted, "alguem o parou a meio")),
+        }
     }
 
     fn write(&self, append: bool, argument: &str) -> Result<(), Failure> {

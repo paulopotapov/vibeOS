@@ -43,6 +43,12 @@ pub fn zeroed_pages(count: usize) -> Option<NonNull<u8>> {
     Some(pointer)
 }
 
+/// # Safety
+/// `pages` tem de vir de `zeroed_pages` e já ninguém o pode usar.
+pub unsafe fn free_pages(pages: NonNull<u8>) {
+    with(|heap| unsafe { heap.free(pages) });
+}
+
 struct Allocator;
 
 #[global_allocator]

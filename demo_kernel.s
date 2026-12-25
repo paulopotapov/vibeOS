@@ -113,6 +113,8 @@ exception_dispatch:
 
 .global crash_dispatch
 .type crash_dispatch, %function
+.global program_exception
+program_exception:                 // Aqui não há programas.
 crash_dispatch:
     adr x2, .Lcrash
     bl .Lprint_string

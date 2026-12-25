@@ -5,8 +5,10 @@
 //! O kernel vê a RAM nos endereços verdadeiros dela. As pilhas das tarefas são a
 //! exceção: moram numa zona à parte, com espaço proibido por baixo de cada uma.
 
+use alloc::vec::Vec;
 use core::arch::asm;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::arch::IrqGuard;
 use crate::memory;
@@ -32,28 +34,40 @@ const TABLE_OR_PAGE: u64 = 1 << 1;
 const READ_ONLY: u64 = 1 << 7;
 const SHARED: u64 = 3 << 8;
 const ACCESSED: u64 = 1 << 10;
+/// A tradução só vale para o espaço onde foi feita.
+const PER_SPACE: u64 = 1 << 11;
+const USER: u64 = 1 << 6;
 const NO_KERNEL_EXEC: u64 = 1 << 53;
 const NO_USER_EXEC: u64 = 1 << 54;
 const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
 
-/// O que se pode fazer com uma página do kernel.
-#[derive(Clone, Copy)]
+/// O que se pode fazer com uma página. As três últimas são dos programas; as
+/// outras só existem para o kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Code,
     ReadOnly,
     Data,
     Device,
+    ProgramCode,
+    ProgramReadOnly,
+    ProgramData,
 }
 
 impl Access {
     fn bits(self) -> u64 {
         // O índice em MAIR (bits 2 a 4): 0 para dispositivos, 1 para RAM com cache.
         const RAM: u64 = 1 << 2 | SHARED | ACCESSED | NO_USER_EXEC;
+        const PROGRAM: u64 = USER | PER_SPACE | NO_KERNEL_EXEC;
         match self {
             Access::Code => RAM | READ_ONLY,
             Access::ReadOnly => RAM | READ_ONLY | NO_KERNEL_EXEC,
             Access::Data => RAM | NO_KERNEL_EXEC,
             Access::Device => ACCESSED | NO_KERNEL_EXEC | NO_USER_EXEC,
+            // O kernel nunca executa nada que seja de um programa.
+            Access::ProgramCode => RAM & !NO_USER_EXEC | PROGRAM | READ_ONLY,
+            Access::ProgramReadOnly => RAM | PROGRAM | READ_ONLY,
+            Access::ProgramData => RAM | PROGRAM,
         }
     }
 }
@@ -64,6 +78,10 @@ const STACKS: usize = 128 * GIB;
 const STACK_WINDOW: usize = 1 << 20;
 const MAX_STACKS: usize = 1024;
 
+/// A parte dos endereços que é de cada programa: a metade de cima. A de baixo é do
+/// kernel e igual em todos os espaços.
+pub const PROGRAMS: core::ops::Range<usize> = 256 * GIB..512 * GIB;
+
 unsafe extern "C" {
     static __image_start: u8;
     static __rodata_start: u8;
@@ -71,6 +89,9 @@ unsafe extern "C" {
     static __stack_guard: u8;
     static __image_end: u8;
     fn enable_mmu(table: usize, mair: u64, tcr: u64, start: usize, end: usize);
+    fn use_table(ttbr0: u64);
+    fn forget_space(asid: u64);
+    fn publish_code(start: usize, end: usize);
 }
 
 /// Primeiro endereço livre a seguir ao kernel.
@@ -92,10 +113,10 @@ fn barrier() {
     unsafe { asm!("dsb ishst", "isb", options(nostack, preserves_flags)) };
 }
 
-/// A entrada que descreve `address`, no nível 2 (2 MiB) ou 3 (uma página). Cria
-/// as tabelas que faltarem pelo caminho.
-fn entry(address: usize, level: usize) -> Option<*mut u64> {
-    let mut table = (&raw mut EARLY_TABLES).cast::<Table>();
+/// A entrada que descreve `address` a partir desta tabela, no nível 2 (2 MiB) ou 3
+/// (uma página). Cria com `new_table` as tabelas que faltarem pelo caminho.
+fn entry_in(root: *mut Table, address: usize, level: usize, mut new_table: impl FnMut() -> Option<*mut Table>) -> Option<*mut u64> {
+    let mut table = root;
     for current in 1..=level {
         let index = address >> (39 - 9 * current) & (ENTRIES - 1);
         let entry = unsafe { (&raw mut (*table).0).cast::<u64>().add(index) };
@@ -115,14 +136,18 @@ fn entry(address: usize, level: usize) -> Option<*mut u64> {
     None
 }
 
+fn kernel_root() -> *mut Table {
+    (&raw mut EARLY_TABLES).cast()
+}
+
 fn map_page(address: usize, physical: usize, access: Access) -> Option<()> {
-    let entry = entry(address, 3)?;
+    let entry = entry_in(kernel_root(), address, 3, new_table)?;
     unsafe { entry.write_volatile(physical as u64 | access.bits() | TABLE_OR_PAGE | VALID) };
     Some(())
 }
 
 fn map_block(address: usize, access: Access) -> Option<()> {
-    let entry = entry(address, 2)?;
+    let entry = entry_in(kernel_root(), address, 2, new_table)?;
     unsafe { entry.write_volatile(address as u64 | access.bits() | VALID) };
     Some(())
 }
@@ -155,6 +180,10 @@ pub fn init(start: usize, end: usize) -> Option<()> {
     for block in (detailed_end..end).step_by(BLOCK) {
         map_block(block, Access::Data)?;
     }
+
+    // Os espaços dos programas copiam a primeira tabela, por isso as entradas dela
+    // têm de estar todas feitas desde já. Só falta a da zona das pilhas.
+    entry_in(kernel_root(), STACKS, 2, new_table)?;
 
     let features: u64;
     unsafe { asm!("mrs {value}, id_aa64mmfr0_el1", value = out(reg) features, options(nomem, nostack, preserves_flags)) };
@@ -189,4 +218,163 @@ pub fn create_stack(slot: usize, pages: usize) -> Option<usize> {
 pub fn is_stack_guard(address: usize) -> bool {
     let guard = &raw const __stack_guard as usize;
     (guard..guard + PAGE).contains(&address) || (STACKS..STACKS + MAX_STACKS * STACK_WINDOW).contains(&address)
+}
+
+/// Páginas que são só de quem as pediu, e que se devolvem sozinhas.
+pub struct Pages {
+    start: NonNull<u8>,
+    count: usize,
+}
+
+unsafe impl Send for Pages {}
+
+impl Pages {
+    /// Vêm a zeros.
+    pub fn new(count: usize) -> Option<Self> {
+        Some(Self { start: memory::zeroed_pages(count)?, count })
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn address(&self) -> usize {
+        self.start.as_ptr() as usize
+    }
+
+    pub fn bytes(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.start.as_ptr(), self.count * PAGE) }
+    }
+
+    /// Vai ser executado: a cache de instruções tem de ver o que se escreveu.
+    pub fn publish_code(&self) {
+        unsafe { publish_code(self.address(), self.address() + self.count * PAGE) };
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        unsafe { memory::free_pages(self.start) };
+    }
+}
+
+/// O que o CPU está a usar para traduzir endereços: a tabela e o número do espaço.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Active(u64);
+
+impl Active {
+    /// Só o kernel, sem nenhum programa.
+    pub fn kernel() -> Self {
+        Self(kernel_root() as u64)
+    }
+
+    /// O kernel está igual em todos os espaços, por isso pode mudar a qualquer hora.
+    pub fn enter(self) {
+        unsafe { use_table(self.0) };
+    }
+}
+
+/// Que números de espaço estão a ser usados.
+static ASIDS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+
+/// Os endereços de um programa: o que lá está e o que se pode fazer com isso.
+pub struct Space {
+    asid: u64,
+    /// A primeira tabela e todas as que ela alcança, fora as do kernel.
+    tables: Vec<Pages>,
+    regions: Vec<Region>,
+}
+
+struct Region {
+    start: usize,
+    pages: Pages,
+    access: Access,
+}
+
+impl Space {
+    pub fn new() -> Option<Self> {
+        // O zero é o do kernel. Cada número só está num espaço de cada vez.
+        let number = (1..ASIDS.len()).find(|number| !ASIDS[*number].swap(true, Ordering::Relaxed))?;
+        let mut space = Self { asid: number as u64, tables: Vec::new(), regions: Vec::new() };
+        let root = Pages::new(1)?;
+        let half = ENTRIES / 2 * size_of::<u64>();
+        unsafe { core::ptr::copy_nonoverlapping(kernel_root().cast::<u8>(), root.address() as *mut u8, half) };
+        space.tables.push(root);
+        Some(space)
+    }
+
+    pub fn active(&self) -> Active {
+        Active(self.tables[0].address() as u64 | self.asid << 48)
+    }
+
+    /// Põe estas páginas no espaço a partir de `start`. Falha se já lá houver algo
+    /// ou se a zona não for dos programas.
+    pub fn map(&mut self, start: usize, pages: Pages, access: Access) -> Option<()> {
+        let end = start.checked_add(pages.count() * PAGE)?;
+        let free = |region: &Region| end <= region.start || region.start + region.pages.count() * PAGE <= start;
+        if start % PAGE != 0 || start < PROGRAMS.start || end > PROGRAMS.end || !self.regions.iter().all(free) {
+            return None;
+        }
+        if access == Access::ProgramCode {
+            pages.publish_code();
+        }
+        let root = self.tables[0].address() as *mut Table;
+        for page in 0..pages.count() {
+            let tables = &mut self.tables;
+            let entry = entry_in(root, start + page * PAGE, 3, || {
+                let table = Pages::new(1)?;
+                let address = table.address();
+                tables.push(table);
+                Some(address as *mut Table)
+            })?;
+            let physical = pages.address() + page * PAGE;
+            unsafe { entry.write_volatile(physical as u64 | access.bits() | TABLE_OR_PAGE | VALID) };
+        }
+        barrier();
+        self.regions.push(Region { start, pages, access });
+        Some(())
+    }
+
+    /// Passa por esta memória do programa, um pedaço seguido de cada vez. `None` se
+    /// alguma parte não for dele ou, para `write`, se ele lá não puder escrever.
+    fn walk(&self, address: usize, len: usize, write: bool, mut action: impl FnMut(*mut u8, usize)) -> Option<()> {
+        let end = address.checked_add(len)?;
+        let mut at = address;
+        while at < end {
+            let region = self.regions.iter().find(|region| (region.start..region.start + region.pages.count() * PAGE).contains(&at))?;
+            if write && region.access != Access::ProgramData {
+                return None;
+            }
+            let size = (region.start + region.pages.count() * PAGE).min(end) - at;
+            action((region.pages.address() + at - region.start) as *mut u8, size);
+            at += size;
+        }
+        Some(())
+    }
+
+    /// Lê memória do programa. Se falhar, `action` pode já ter visto uma parte.
+    pub fn read(&self, address: usize, len: usize, mut action: impl FnMut(&[u8])) -> Option<()> {
+        self.walk(address, len, false, |start, size| action(unsafe { core::slice::from_raw_parts(start, size) }))
+    }
+
+    pub fn write(&mut self, address: usize, data: &[u8]) -> Option<()> {
+        let mut rest = data;
+        self.walk(address, data.len(), true, |start, size| {
+            let (now, later) = rest.split_at(size);
+            unsafe { core::ptr::copy_nonoverlapping(now.as_ptr(), start, size) };
+            rest = later;
+        })
+    }
+
+    /// Bytes que este espaço ocupa.
+    pub fn size(&self) -> usize {
+        self.regions.iter().map(|region| region.pages.count() * PAGE).sum()
+    }
+}
+
+impl Drop for Space {
+    fn drop(&mut self) {
+        unsafe { forget_space(self.asid) };
+        ASIDS[self.asid as usize].store(false, Ordering::Relaxed);
+    }
 }

@@ -1,0 +1,91 @@
+//! O que os programas podem pedir ao kernel. Este ficheiro é usado dos dois lados.
+//!
+//! O número do pedido vai em x8 e os argumentos em x0 a x5, e faz-se `svc #0`. A
+//! resposta vem em x0; um número negativo é um dos erros abaixo.
+
+/// exit(código). Não volta.
+pub const EXIT: u64 = 0;
+/// write(texto, tamanho): mostra texto UTF-8 no terminal.
+pub const WRITE: u64 = 1;
+/// read_line(destino, espaço): uma linha escrita no terminal, sem o Enter.
+pub const READ_LINE: u64 = 2;
+/// sleep(milissegundos)
+pub const SLEEP: u64 = 3;
+/// time(): milissegundos desde que se ligou.
+pub const TIME: u64 = 4;
+/// memory(bytes): mais memória, a zeros, sempre a seguir à anterior. Devolve onde.
+pub const MEMORY: u64 = 5;
+/// arguments(destino, espaço): o que se escreveu a seguir ao nome do programa.
+pub const ARGUMENTS: u64 = 6;
+/// file_read(nome, tamanho, destino, espaço): devolve o tamanho do ficheiro todo.
+pub const FILE_READ: u64 = 7;
+/// file_write(nome, tamanho, dados, tamanho)
+pub const FILE_WRITE: u64 = 8;
+/// window_open(título, tamanho, largura, altura): só uma por programa.
+pub const WINDOW_OPEN: u64 = 9;
+/// window_event(espera em milissegundos): um acontecimento, ou zero se não houver.
+pub const WINDOW_EVENT: u64 = 10;
+/// window_show(): mostra o que se desenhou.
+pub const WINDOW_SHOW: u64 = 11;
+/// draw(forma, x | y << 32, largura | altura << 32, cor, texto ou pontos, tamanho)
+pub const DRAW: u64 = 12;
+/// random(): 63 bits ao acaso.
+pub const RANDOM: u64 = 13;
+/// date(): segundos desde 1970.
+pub const DATE: u64 = 14;
+
+/// Formas para `DRAW`.
+pub const FILL: u64 = 0;
+/// A mesma coisa, com cantos redondos.
+pub const ROUNDED: u64 = 1;
+/// Centro em (x, y); a largura é o raio.
+pub const CIRCLE: u64 = 2;
+/// De (x, y) a (largura, altura).
+pub const LINE: u64 = 3;
+/// A altura é o tamanho das letras.
+pub const TEXT: u64 = 4;
+/// Uma imagem: um número 0xRRGGBB por ponto, linha a linha.
+pub const PIXELS: u64 = 5;
+
+/// Erros.
+pub const BAD_ARGUMENT: i64 = -1;
+pub const NOT_FOUND: i64 = -2;
+pub const NO_ROOM: i64 = -3;
+pub const REFUSED: i64 = -4;
+pub const INTERRUPTED: i64 = -5;
+
+/// Um acontecimento é `tipo << 56 | a << 28 | b`, com 28 bits cada.
+pub const EVENT_KEY: u64 = 1; // a: letra ou tecla especial; b: 1 com shift
+pub const EVENT_PRESS: u64 = 2; // a: x; b: y
+pub const EVENT_DRAG: u64 = 3;
+pub const EVENT_RELEASE: u64 = 4;
+pub const EVENT_WHEEL: u64 = 5;
+pub const EVENT_RESIZED: u64 = 6; // a: largura; b: altura
+pub const EVENT_CLOSE: u64 = 7;
+
+pub const fn event(kind: u64, a: i32, b: i32) -> u64 {
+    const MASK: u64 = (1 << 28) - 1;
+    kind << 56 | (a as u64 & MASK) << 28 | b as u64 & MASK
+}
+
+/// Tipo, a e b. Só os programas precisam disto.
+#[allow(dead_code)]
+pub const fn split_event(event: u64) -> (u64, i32, i32) {
+    (event >> 56, (event >> 28 << 4) as i32 >> 4, (event << 4) as i32 >> 4)
+}
+
+/// Teclas especiais: ficam depois do último carácter Unicode.
+pub const KEY_CTRL: u32 = 0x20_0000; // mais a letra
+pub const KEY_ENTER: u32 = 0x11_0001;
+pub const KEY_TAB: u32 = 0x11_0002;
+pub const KEY_BACKSPACE: u32 = 0x11_0003;
+pub const KEY_DELETE: u32 = 0x11_0004;
+pub const KEY_ESCAPE: u32 = 0x11_0005;
+pub const KEY_UP: u32 = 0x11_0006;
+pub const KEY_DOWN: u32 = 0x11_0007;
+pub const KEY_LEFT: u32 = 0x11_0008;
+pub const KEY_RIGHT: u32 = 0x11_0009;
+pub const KEY_HOME: u32 = 0x11_000a;
+pub const KEY_END: u32 = 0x11_000b;
+pub const KEY_PAGE_UP: u32 = 0x11_000c;
+pub const KEY_PAGE_DOWN: u32 = 0x11_000d;

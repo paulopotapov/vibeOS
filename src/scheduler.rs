@@ -2,9 +2,13 @@
 //! se outra tiver gasto menos CPU, é essa que continua. Uma tarefa presa num
 //! ciclo infinito já não prende as outras. Só o CPU 0 executa tarefas.
 
+use alloc::boxed::Box;
+use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::{wait_for_interrupt, IrqGuard};
+use crate::paging::Active;
+use crate::program::Program;
 use crate::text::Text;
 use crate::{clock, paging, terminal};
 
@@ -59,6 +63,8 @@ struct Task {
     turn: u64,
     /// Topo da pilha; zero se este lugar nunca teve uma.
     stack: usize,
+    /// O programa que corre nesta tarefa, se não for uma do kernel. É dela.
+    program: *mut Program,
 }
 
 struct Scheduler {
@@ -83,6 +89,7 @@ const NO_TASK: Task = Task {
     runtime: 0,
     turn: 0,
     stack: 0,
+    program: ptr::null_mut(),
 };
 
 /// Lugares fixos: o arranque (que se torna o terminal) e a tarefa que só dorme.
@@ -150,6 +157,14 @@ impl Scheduler {
     fn finish(&mut self, slot: usize) {
         let id = self.tasks[slot].id;
         self.tasks[slot].state = State::Free;
+        let program = core::mem::replace(&mut self.tasks[slot].program, ptr::null_mut());
+        if !program.is_null() {
+            // As tabelas do programa vão desaparecer: não podem estar em uso.
+            if slot == self.current {
+                Active::kernel().enter();
+            }
+            drop(unsafe { Box::from_raw(program) });
+        }
         for other in 0..MAX_TASKS {
             if self.tasks[other].state == State::Joining(id) {
                 self.wake(other);
@@ -196,6 +211,24 @@ pub fn spawn(name: &str, entry: extern "C" fn(usize), argument: usize) -> Option
     start(slot, name, entry, argument)
 }
 
+/// Cria uma tarefa que é dona de um programa. A memória dele volta quando ela acabar,
+/// seja como for.
+pub fn spawn_program(name: &str, entry: extern "C" fn(usize), program: Box<Program>) -> Option<Id> {
+    let _guard = IrqGuard::new();
+    let id = spawn(name, entry, 0)?;
+    with(|scheduler| {
+        if let Some(slot) = scheduler.find(id) {
+            scheduler.tasks[slot].program = Box::into_raw(program);
+        }
+    });
+    Some(id)
+}
+
+/// O programa da tarefa atual. Só a própria tarefa lhe pode mexer.
+pub fn program() -> Option<&'static mut Program> {
+    unsafe { with(|scheduler| scheduler.tasks[scheduler.current].program).as_mut() }
+}
+
 fn start(slot: usize, name: &str, entry: extern "C" fn(usize), argument: usize) -> Option<Id> {
     let _guard = IrqGuard::new();
     if with(|scheduler| scheduler.tasks[slot].stack) == 0 {
@@ -228,6 +261,13 @@ fn switch(skip_current: bool) {
         }
         if next != IDLE {
             scheduler.floor = scheduler.floor.max(scheduler.tasks[next].turn);
+        }
+        let space = |slot: usize| {
+            let program = unsafe { scheduler.tasks[slot].program.as_ref() };
+            program.map_or(Active::kernel(), |program| program.space.active())
+        };
+        if space(next) != space(current) {
+            space(next).enter();
         }
         scheduler.current = next;
         scheduler.switches += 1;
@@ -282,6 +322,23 @@ pub fn deadline(milliseconds: u64) -> u64 {
 
 pub fn sleep_ms(milliseconds: u64) {
     wait(State::Sleeping(deadline(milliseconds)));
+}
+
+/// Dorme até este valor do contador, ou até alguém a querer acabar. Devolve falso se
+/// ele já passou.
+pub fn wait_until(deadline: u64) -> bool {
+    let _guard = IrqGuard::new();
+    if clock::counter() >= deadline {
+        return false;
+    }
+    wait(State::Sleeping(deadline));
+    true
+}
+
+/// Alguém pediu para acabar com a tarefa atual, que tem algo em mãos. Quem estiver à
+/// espera em nome de um programa deve desistir.
+pub fn is_doomed() -> bool {
+    with(|scheduler| scheduler.tasks[scheduler.current].doomed)
 }
 
 pub fn current_id() -> Id {
@@ -346,7 +403,8 @@ pub fn join(id: Id) {
 
 /// Acaba com uma tarefa onde quer que ela vá. Devolve falso se não existir ou
 /// se for uma das duas de que o kernel precisa. Pode ser chamado numa IRQ. A
-/// memória que a tarefa tinha pedido não volta: ninguém sabe qual era.
+/// memória de um programa volta toda; a que uma tarefa do kernel tinha pedido não,
+/// porque ninguém sabe qual era.
 pub fn kill(id: Id) -> bool {
     let _guard = IrqGuard::new();
     match with(|scheduler| scheduler.find(id)) {
@@ -354,7 +412,15 @@ pub fn kill(id: Id) -> bool {
         // Está a correr agora, e acaba no fim desta IRQ ou na próxima, ou tem algo
         // em mãos, e acaba quando o largar.
         Some(slot) if with(|scheduler| scheduler.current == slot || scheduler.tasks[slot].protected > 0) => {
-            with(|scheduler| scheduler.tasks[slot].doomed = true);
+            with(|scheduler| {
+                let task = &mut scheduler.tasks[slot];
+                task.doomed = true;
+                // Um programa à espera de algo pode desistir. Quem espera volta sempre
+                // a ver se já pode continuar, por isso acordar a mais não faz mal.
+                if !task.program.is_null() && matches!(task.state, State::Sleeping(_) | State::Waiting { .. }) {
+                    scheduler.wake(slot);
+                }
+            });
             true
         }
         Some(slot) => {

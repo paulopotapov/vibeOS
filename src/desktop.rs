@@ -765,6 +765,15 @@ impl Window {
     }
 }
 
+impl Window {
+    /// Deita fora a folha sem falar com o ecrã, que pode estar ocupado. A janela
+    /// desaparece quando se vir que a tarefa dela acabou.
+    pub fn abandon(self) {
+        let window = core::mem::ManuallyDrop::new(self);
+        drop(unsafe { core::ptr::read(&window.canvas) });
+    }
+}
+
 impl Drop for Window {
     fn drop(&mut self) {
         self.with(|desktop, index| desktop.close(index));

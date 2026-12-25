@@ -22,6 +22,18 @@ pub fn start() -> bool {
     frequency != 0
 }
 
+/// Um número difícil de adivinhar, mas não para segredos: mistura o contador com o
+/// número anterior.
+pub fn random() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let mut value = LAST.load(Ordering::Relaxed).wrapping_add(counter()).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ value >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ value >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^= value >> 31;
+    LAST.store(value, Ordering::Relaxed);
+    value
+}
+
 /// Milissegundos desde `start`; zero enquanto o relógio não arrancar.
 pub fn milliseconds() -> u64 {
     to_milliseconds(counter().wrapping_sub(START.load(Ordering::Relaxed)))

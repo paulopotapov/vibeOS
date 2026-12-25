@@ -22,6 +22,7 @@ pub enum Error {
     Files,
     BootFailed,
     CpuException,
+    ProgramFailed,
     StackOverflow,
     KernelPanic,
 }
@@ -37,6 +38,7 @@ impl Error {
             Error::Files => "ficheiros",
             Error::BootFailed => "arranque_falhou",
             Error::CpuException => "excecao_cpu",
+            Error::ProgramFailed => "programa_falhou",
             Error::StackOverflow => "pilha_cheia",
             Error::KernelPanic => "kernel_panic",
         }

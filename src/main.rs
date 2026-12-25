@@ -2,9 +2,11 @@
 
 extern crate alloc;
 
+mod abi;
 mod apps;
 mod arch;
 mod bitmap;
+mod built_in;
 mod calc;
 mod calendar;
 mod canvas;
@@ -17,6 +19,7 @@ mod disk;
 mod dtb;
 mod edit;
 mod editor;
+mod elf;
 mod files;
 mod font;
 mod fs;
@@ -32,11 +35,13 @@ mod machine;
 mod maths;
 mod memory;
 mod paging;
+mod program;
 mod scheduler;
 mod screen;
 mod settings;
 mod shell;
 mod sync;
+mod syscalls;
 mod terminal;
 mod text;
 mod uart;

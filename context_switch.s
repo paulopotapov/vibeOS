@@ -7,7 +7,7 @@
 
 // Contexto de EL1 (192 bytes, alinhamento de 16 bytes):
 //  0..95: x19..x30; 96: SP; 104..167: 64 bits inferiores de v8..v15;
-//  168: FPCR; 176: FPSR.
+//  168: FPCR; 176: FPSR; 184: SP_EL0, a pilha do programa, se a tarefa tiver um.
 // Só muda de tarefa num ponto de chamada normal. x0..x18 e os vetores não
 // preservados pela ABI pertencem ao chamador. Quando é o relógio a obrigar a
 // troca, o chamador é irq_dispatch, e irq.s já guardou o resto na pilha.
@@ -48,6 +48,8 @@ switch_kernel_context:
     str x9, [x0, #168]
     mrs x9, fpsr
     str x9, [x0, #176]
+    mrs x9, sp_el0
+    str x9, [x0, #184]
 
     ldr x9, [x1, #96]
     mov sp, x9
@@ -59,6 +61,8 @@ switch_kernel_context:
     msr fpcr, x9
     ldr x9, [x1, #176]
     msr fpsr, x9
+    ldr x9, [x1, #184]
+    msr sp_el0, x9
     ldp x19, x20, [x1, #0]
     ldp x21, x22, [x1, #16]
     ldp x23, x24, [x1, #32]
