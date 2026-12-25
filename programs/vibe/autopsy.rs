@@ -91,6 +91,11 @@ impl Scene<'_> {
         out
     }
 
+    /// Até onde já se chegou no que está fora das funções.
+    pub fn reached(&self, frame: usize) -> u32 {
+        self.calls(frame).last().map_or(0, |call| call.at)
+    }
+
     /// Mostra tudo no terminal. Devolve o que valiam as variáveis da linha do erro, que
     /// é `line`. `describe` escreve um valor, dado o número do tipo.
     pub fn show(&self, frame: usize, line: u32, describe: &dyn Fn(i64, usize) -> String) -> String {

@@ -170,6 +170,12 @@ pub fn answer(frame: &mut Frame) -> i64 {
             }
             0
         }),
+        VALUES => program.text(a, b).map(|text| {
+            if let Some(watch) = &program.watch {
+                watch.profile.set_values(&text);
+            }
+            0
+        }),
         GIVEN => match terminal::given_part((b as usize).min(MAX_TEXT)) {
             Some(text) => program.give(&text, a, b),
             None => Err(NOT_FOUND),

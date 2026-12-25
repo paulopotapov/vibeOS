@@ -694,6 +694,22 @@ def peek(vm: Desktop) -> None:
     close(vm, "Ficheiros")
 
 
+def values(vm: Desktop) -> None:
+    """O Editor mostra quanto valem as variáveis com o programa a correr."""
+    vm.save("vivo.vibe", 'let n = 1\nlet nomes = ["ana"]\nwindow("Vivo", 200, 100)\nwhile frame(16) {\nif clicked() { nomes.push("rui") }\n}')
+    x, y = opening(vm, "Editor", lambda: vm.run("open vivo.vibe"))
+    # À direita da segunda linha: só o fundo, ou também letras.
+    seen = lambda: len(set(crop(vm.picture(), (x + 200, y + 69, 300, 13)))) > 3
+    check("antes de correr não há valores", not seen())
+    left, top = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    # As linhas em que se vê já quanto vale não o repetem.
+    time.sleep(0.8)
+    check("o que está à vista não se repete", not seen())
+    vm.click(left + 50, top + 60)
+    eventually("quando muda, aparece ao lado", seen)
+    end_program(vm)
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -755,6 +771,7 @@ def main() -> None:
         tables(vm)
         menus(vm)
         tidy(vm)
+        values(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

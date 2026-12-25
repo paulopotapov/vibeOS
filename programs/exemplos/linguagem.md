@@ -6,6 +6,9 @@ separado do resto do sistema: se correr mal, acaba só ele. O editor vai mostran
 vermelho a linha onde há um erro, e Ctrl+E leva até lá. Também sugere nomes: Tab aceita
 uma sugestão, as setas escolhem outra.
 
+Com o programa a correr, o editor mostra ao lado de cada variável de fora das funções quanto
+ela vale.
+
 Ctrl+I arruma os espaços e as linhas do programa, sem mudar o que ele faz.
 
 Ctrl+B vai ter com o sítio onde se escreveu o nome debaixo do cursor, e Ctrl+Shift+B

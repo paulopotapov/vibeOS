@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::checker::Checker;
 use super::field::{Answer, Field};
 use super::{draw_status, draw_toolbar, ink_color, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
-use crate::canvas::{Canvas, Glyphs, Rect, Style};
+use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::Node;
@@ -22,6 +22,8 @@ const LINE: i32 = 19;
 /// De quanto em quanto se vê como vai o programa que se pôs a correr, em milissegundos, e
 /// quanto se espera que ele comece.
 const GLANCE: u64 = 300;
+/// A cor do que valem as variáveis, ao lado da linha onde se fizeram.
+const VALUE: Color = 0x4aa3a8;
 const START: u64 = 4000;
 
 enum Asking {
@@ -153,6 +155,7 @@ impl State {
     fn draw(&mut self, window: &mut Window) {
         window.set_title(&self.title());
         let heat = self.profile().filter(|_| self.timing).and_then(|profile| profile.heat(self.path.as_deref()?, self.known));
+        let values = self.profile().filter(|_| !self.timing).and_then(|profile| Some(profile.values(self.path.as_deref()?, self.known))).unwrap_or_default();
         let bounds = window.canvas.bounds();
         let (columns, rows) = self.view(bounds);
         let gutter = self.gutter();
@@ -197,6 +200,12 @@ impl State {
                     let (letter, replaced) = editor::shown(letter);
                     let ink = if replaced { 0x3d4359 } else { ink_color(inks.get(column).copied().unwrap_or(Ink::Plain)) };
                     canvas.text(&mut glyphs, x(column), y + 1, letter.encode_utf8(&mut [0; 4]), Style::new(16, ink));
+                }
+                if let Some((_, value)) = values.iter().find(|(line, _)| *line == index).filter(|(_, value)| !line.ends_with(value.as_str())) {
+                    let start = x(line.chars().count() + 2).max(gutter);
+                    let room = ((bounds.w - 14 - start) / LETTER).max(0) as usize;
+                    let value: String = "→ ".chars().chain(value.chars()).take(room).map(|letter| editor::shown(letter).0).collect();
+                    canvas.text(&mut glyphs, start, y + 1, &value, Style::new(16, VALUE));
                 }
             }
             let visible = cursor.line >= self.editor.top && cursor.line < self.editor.top + rows && cursor.column >= self.editor.left;

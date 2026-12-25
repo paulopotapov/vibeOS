@@ -32,9 +32,11 @@ pub struct Profile {
     /// Zero enquanto corre.
     ended: AtomicU64,
     failure: RefCell<Option<(u32, String)>>,
+    /// Quanto valiam as variáveis da última vez que o programa disse.
+    values: RefCell<Vec<(u32, String)>>,
 }
 
-// `failure` só se usa com as IRQs bloqueadas.
+// `failure` e `values` só se usam com as IRQs bloqueadas.
 unsafe impl Send for Profile {}
 unsafe impl Sync for Profile {}
 
@@ -84,6 +86,7 @@ impl Watch {
             started: clock::milliseconds(),
             ended: AtomicU64::new(0),
             failure: RefCell::new(None),
+            values: RefCell::new(Vec::new()),
         });
         let mut recent = RECENT.lock();
         // Do mesmo programa só interessa a última vez.
@@ -118,6 +121,11 @@ impl Drop for Watch {
     }
 }
 
+/// Uma linha do ficheiro dela, a contar do zero.
+fn place(line: u32) -> usize {
+    (line as usize & ((1 << LINE_BITS) - 1)).saturating_sub(1)
+}
+
 impl Profile {
     pub fn name(&self) -> &str {
         self.files.first().map_or("", |(name, _)| name)
@@ -142,7 +150,7 @@ impl Profile {
             ended => ended,
         };
         Some(Heat {
-            lines: here.map(|(line, time)| ((line as usize & ((1 << LINE_BITS) - 1)).saturating_sub(1), time)).collect(),
+            lines: here.map(|(line, time)| (place(line), time)).collect(),
             busy: all.map(|(_, time)| time).sum(),
             elapsed: ended - self.started,
         })
@@ -155,13 +163,33 @@ impl Profile {
         *self.failure.borrow_mut() = failure;
     }
 
+    /// Cada linha do texto é o número de uma do programa e um valor.
+    pub fn set_values(&self, text: &str) {
+        let values = text.lines().filter_map(|line| line.split_once(' ')).filter_map(|(line, value)| Some((line.parse().ok()?, String::from(value))));
+        let values = values.collect();
+        let old = {
+            let _guard = IrqGuard::new();
+            self.values.replace(values)
+        };
+        drop(old);
+    }
+
+    /// Quanto valem as variáveis feitas neste ficheiro, com a linha de cada uma, do zero.
+    pub fn values(&self, path: &str, now: Option<Node>) -> Vec<(usize, String)> {
+        let Some(file) = self.file(path, now) else { return Vec::new() };
+        let _guard = IrqGuard::new();
+        let values = self.values.borrow();
+        let here = values.iter().filter(|(line, _)| (line >> LINE_BITS) as usize == file);
+        here.map(|(line, value)| (place(*line), value.clone())).collect()
+    }
+
     /// O erro que parou o programa, se foi neste ficheiro: a linha, do zero, e a razão.
     pub fn failure(&self, path: &str, now: Option<Node>) -> Option<(usize, String)> {
         let file = self.file(path, now)?;
         let _guard = IrqGuard::new();
         let failure = self.failure.borrow();
         let (line, reason) = failure.as_ref().filter(|(line, _)| (line >> LINE_BITS) as usize == file)?;
-        Some(((*line as usize & ((1 << LINE_BITS) - 1)).saturating_sub(1), reason.clone()))
+        Some((place(*line), reason.clone()))
     }
 }
 

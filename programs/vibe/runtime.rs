@@ -5,13 +5,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::cmp::Ordering;
-use core::fmt::Write;
+use core::fmt::{self, Write};
 use core::mem::ManuallyDrop;
 use core::ptr::null_mut;
 
 use super::builtins::{self, all_builtins};
 use super::autopsy::Scene;
-use super::compiler::{Compiled, Notes, Structure, Type};
+use super::compiler::{Compiled, Notes, Place, Structure, Type};
 use super::gui::{Gui, Hands};
 use super::http::{self, Url};
 use super::picture::Picture;
@@ -47,6 +47,10 @@ const COLLECT_AFTER: usize = 2 << 20;
 const STACK_RESERVE: usize = 48 << 10;
 const NO_MEMORY: &str = "acabou-se a memória";
 const MAX_KEYS: usize = 64;
+/// De quanto em quanto tempo o Editor sabe das variáveis, de quantas, e que parte de cada.
+const GLIMPSE_EVERY: u64 = 250;
+const MAX_GLIMPSED: usize = 500;
+const GLIMPSE: usize = 100;
 
 #[derive(Default)]
 struct Mouse {
@@ -79,6 +83,8 @@ struct Runtime {
     window: Option<Window>,
     closed: bool,
     last_frame: u64,
+    /// Quando se disse ao Editor quanto valem as variáveis.
+    glimpsed: u64,
     keys: Vec<String>,
     /// As que estão em baixo agora.
     held: Vec<String>,
@@ -183,6 +189,7 @@ pub fn prepare(arguments: Vec<String>) {
         window: None,
         closed: false,
         last_frame: 0,
+        glimpsed: 0,
         keys: Vec::new(),
         held: Vec::new(),
         sprites: Sprites::default(),
@@ -233,8 +240,47 @@ pub fn run_part(names: Vec<String>, program: Compiled) {
 
 /// Ouve-se até ao fim o que ficou a tocar, a não ser que já tenham fechado a janela.
 fn finish() {
+    if !runtime().live {
+        glimpse(u32::MAX);
+    }
     if !runtime().closed {
         system::finish_sound();
+    }
+}
+
+fn scene(state: &Runtime) -> Scene<'_> {
+    Scene { names: &state.names, notes: &state.notes, code: state.code.clone(), stack: system::stack_limit()..state.stack_base, table: &state.table }
+}
+
+/// A moldura de quem chama isto.
+#[inline(always)]
+fn frame_pointer() -> usize {
+    let frame: usize;
+    unsafe { core::arch::asm!("mov {}, x29", out(reg) frame, options(nomem, nostack)) };
+    frame
+}
+
+/// Diz ao Editor quanto valem as variáveis de fora de todas as funções, menos as que só se
+/// fazem depois da instrução `reached`.
+fn glimpse(reached: u32) {
+    let state = runtime();
+    let mut out = String::new();
+    for known in state.notes.variables.iter().filter(|known| known.range.start <= reached).take(MAX_GLIMPSED) {
+        let Place::Table(slot, _) = known.place else { continue };
+        let value = state.table[slot] as i64;
+        if value != 0 || !known.is_object {
+            let _ = writeln!(out, "{} {}", state.notes.line(known.range.start), shown(value, &state.types[known.kind], GLIMPSE));
+        }
+    }
+    system::call(abi::VALUES, [out.as_ptr() as u64, out.len() as u64, 0, 0, 0, 0]);
+}
+
+/// O mesmo de vez em quando, quando o programa vai esperar por alguma coisa.
+fn maybe_glimpse(now: u64) {
+    let state = runtime();
+    if !state.live && now >= state.glimpsed + GLIMPSE_EVERY {
+        state.glimpsed = now;
+        glimpse(scene(state).reached(frame_pointer()));
     }
 }
 
@@ -252,14 +298,9 @@ fn fail_line(line: u64, reason: &str) -> ! {
     // Sem memória, ou se o erro já é daqui, não há mais nada a dizer.
     let mut values = String::new();
     if reason != NO_MEMORY && !core::mem::replace(&mut state.failing, true) {
-        let frame: usize;
-        unsafe { core::arch::asm!("mov {}, x29", out(reg) frame, options(nomem, nostack)) };
-        let scene = Scene { names: &state.names, notes: &state.notes, code: state.code.clone(), stack: system::stack_limit()..state.stack_base, table: &state.table };
-        values = scene.show(frame, line as u32, &|value, kind| {
-            let mut out = String::new();
-            describe(&mut out, value, &runtime().types[kind], 1);
-            out
-        });
+        let (scene, frame) = (scene(state), frame_pointer());
+        values = scene.show(frame, line as u32, &|value, kind| shown(value, &runtime().types[kind], 1_000));
+        glimpse(scene.reached(frame));
     }
     // O Editor mostra-o na linha em que foi.
     let gap = if values.is_empty() { "" } else { "   " };
@@ -458,57 +499,81 @@ extern "C" fn append(list: &mut Object, top: *const i64, count: usize) {
 
 // ---- Mostrar e comparar qualquer valor ----
 
-fn describe(out: &mut String, value: i64, kind: &Type, depth: usize) {
-    let state = runtime();
+/// Um texto que não passa deste tamanho: quem lhe escreve para a meio.
+struct Short {
+    text: String,
+    most: usize,
+}
+
+impl Write for Short {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        let room = self.most - self.text.len();
+        if part.len() <= room {
+            self.text.push_str(part);
+            return Ok(());
+        }
+        let end = (0..=room).rev().find(|end| part.is_char_boundary(*end)).unwrap_or(0);
+        self.text.push_str(&part[..end]);
+        Err(fmt::Error)
+    }
+}
+
+fn describe(out: &mut Short, value: i64, kind: &Type, depth: usize) -> fmt::Result {
     // Uma coisa que se tem a si própria lá dentro não acabava nunca.
-    if depth > 20 || out.len() > 1 << 20 {
-        out.push_str("...");
-        return;
+    if depth > 20 {
+        return out.write_str("...");
     }
     let object = value as *const Object;
-    let _ = match kind {
+    match kind {
         Type::Nothing => Ok(()),
         Type::Int => write!(out, "{value}"),
         Type::Float => write!(out, "{:?}", f64::from_bits(value as u64)),
         Type::Bool => write!(out, "{}", value != 0),
-        Type::Text if depth == 0 => out.write_str(unsafe { (*object).text() }),
         Type::Text => write!(out, "{:?}", unsafe { (*object).text() }),
         Type::List(inside) => {
-            out.push('[');
+            out.write_str("[")?;
             for (index, item) in unsafe { (*object).values() }.iter().enumerate() {
                 if index > 0 {
-                    out.push_str(", ");
+                    out.write_str(", ")?;
                 }
-                describe(out, *item, inside, depth + 1);
+                describe(out, *item, inside, depth + 1)?;
             }
             out.write_str("]")
         }
         Type::Map(key, inside) => {
             let map = Map::of(value);
             for (index, (name, item)) in map.keys.values().iter().zip(map.values.values()).enumerate() {
-                out.push_str(if index > 0 { ", " } else { "[" });
-                describe(out, *name, key, depth + 1);
-                out.push_str(": ");
-                describe(out, *item, inside, depth + 1);
+                out.write_str(if index > 0 { ", " } else { "[" })?;
+                describe(out, *name, key, depth + 1)?;
+                out.write_str(": ")?;
+                describe(out, *item, inside, depth + 1)?;
             }
             out.write_str(if map.keys.len == 0 { "[:]" } else { "]" })
         }
         Type::Structure(number) => {
-            let Structure { name, fields } = &state.structures[*number];
-            let _ = write!(out, "{name} {{");
+            let Structure { name, fields } = &runtime().structures[*number];
+            write!(out, "{name} {{")?;
             for (index, ((field, kind), item)) in fields.iter().zip(unsafe { (*object).values() }).enumerate() {
-                let _ = write!(out, "{} {field}: ", if index > 0 { "," } else { "" });
-                describe(out, *item, kind, depth + 1);
+                write!(out, "{} {field}: ", if index > 0 { "," } else { "" })?;
+                describe(out, *item, kind, depth + 1)?;
             }
             out.write_str(" }")
         }
-    };
+    }
 }
 
+/// Um valor escrito como no programa, com reticências se passar de `most` bytes.
+fn shown(value: i64, kind: &Type, most: usize) -> String {
+    let mut out = Short { text: String::new(), most };
+    if describe(&mut out, value, kind, 0).is_err() {
+        out.text.push_str("...");
+    }
+    out.text
+}
+
+/// O que já é um texto não passa por aqui.
 extern "C" fn to_text(value: i64, kind: usize) -> *mut Object {
-    let mut out = String::new();
-    describe(&mut out, value, &runtime().types[kind], 0);
-    new_text(out)
+    new_text(shown(value, &runtime().types[kind], 1 << 20))
 }
 
 fn same(left: i64, right: i64, kind: &Type, depth: usize) -> bool {
@@ -1046,8 +1111,7 @@ extern "C" fn put(map: i64, key: i64, value: i64, kind: usize) {
 }
 
 fn missing(key: i64, kind: &Type) -> ! {
-    let mut name = String::new();
-    describe(&mut name, key, kind, 1);
+    let name = shown(key, kind, 1_000);
     fail(&alloc::format!("não há {name} neste dicionário; get(dicionário, chave, valor) dá outro valor quando falta"))
 }
 
@@ -1122,6 +1186,7 @@ extern "C" fn input_plain() -> *mut Object {
 }
 
 fn read_answer(question: &str) -> *mut Object {
+    maybe_glimpse(system::time());
     match system::read_line(question) {
         Ok(line) => new_text(line),
         // Leu-se tudo o que o comando anterior tinha mostrado.
@@ -1144,6 +1209,7 @@ extern "C" fn exit() {
 }
 
 extern "C" fn sleep(milliseconds: i64) {
+    maybe_glimpse(system::time());
     system::sleep(milliseconds.max(0) as u64);
 }
 
@@ -1381,6 +1447,7 @@ extern "C" fn frame(milliseconds: i64) -> bool {
     let now = system::time();
     let end = (state.last_frame + milliseconds.clamp(0, 60_000) as u64).max(now);
     state.last_frame = end;
+    maybe_glimpse(now);
     loop {
         let left = end.saturating_sub(system::time());
         let Some((kind, a, b)) = the_window().wait(left) else {

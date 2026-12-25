@@ -85,6 +85,10 @@ pub const LINE_BITS: u32 = 20;
 /// report(texto, tamanho): deixa um recado a quem pôs o programa a correr.
 pub const REPORT: u64 = 30;
 
+/// values(texto, tamanho): quanto valem agora as variáveis do programa, uma por linha: o
+/// número da linha onde se fizeram, um espaço e o valor. O Editor mostra-as.
+pub const VALUES: u64 = 33;
+
 /// given(destino, espaço): mais um bocado do que o comando anterior mostrou, se este
 /// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
 pub const GIVEN: u64 = 31;
