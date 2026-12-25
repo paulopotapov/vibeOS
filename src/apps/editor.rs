@@ -11,7 +11,7 @@ use crate::fs::{Error, Node};
 use crate::keys::Key;
 use crate::{clipboard, files};
 
-const BUTTONS: [&str; 6] = ["Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
+const BUTTONS: [&str; 7] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
 const LETTER: i32 = 8;
 const LINE: i32 = 19;
 
@@ -111,7 +111,7 @@ impl State {
             canvas.fill(bounds, theme::PAPER);
             let cursor = self.editor.cursor();
             let selection = self.editor.selection();
-            let colorful = self.path.as_deref().is_some_and(editor::is_program);
+            let program = self.path.as_deref().filter(|path| editor::is_program(path));
             for (index, line) in self.editor.lines().iter().enumerate().skip(self.editor.top).take(rows) {
                 let y = TOOLBAR + 4 + (index - self.editor.top) as i32 * LINE;
                 if index == cursor.line {
@@ -127,7 +127,7 @@ impl State {
                     let start = if index == from.line { x(from.column) } else { gutter };
                     canvas.fill(Rect::new(start.max(gutter), y, end - start.max(gutter), LINE), 0x3f3a78);
                 }
-                let inks = if colorful { editor::inks(line) } else { alloc::vec::Vec::new() };
+                let inks = program.map_or_else(alloc::vec::Vec::new, |path| editor::inks(path, line));
                 for (column, letter) in line.chars().enumerate().skip(self.editor.left).take(columns) {
                     let (letter, replaced) = editor::shown(letter);
                     let ink = if replaced { 0x3d4359 } else { color(inks.get(column).copied().unwrap_or(Ink::Plain)) };
@@ -200,6 +200,19 @@ impl State {
         }
     }
 
+    /// Guarda e corre, para se ver sempre o que está escrito.
+    fn run(&mut self) {
+        if !self.path.as_deref().is_some_and(|path| path.ends_with(".vibe")) {
+            return self.complain("Só corro programas guardados com um nome acabado em .vibe.");
+        }
+        if self.editor.is_changed() {
+            self.save();
+        }
+        if let Some(path) = self.path.as_deref().filter(|_| !self.editor.is_changed()) {
+            super::run_program(path);
+        }
+    }
+
     fn find(&mut self) {
         if !self.editor.find(&self.wanted) {
             self.complain("Não encontrei.");
@@ -239,6 +252,7 @@ impl State {
             Key::Ctrl('s') => self.save(),
             Key::Ctrl('f') => self.ask(Asking::Find),
             Key::Ctrl('g') => self.find(),
+            Key::Ctrl('r') => self.run(),
             Key::Ctrl('n') => super::launch(super::EDITOR),
             key => {
                 self.warned = false;
@@ -250,6 +264,7 @@ impl State {
     fn button(&mut self, label: &str, rows: usize) {
         self.asking = None;
         match label {
+            "Correr" => self.key(Key::Ctrl('r'), false, rows),
             "Novo" => self.key(Key::Ctrl('n'), false, rows),
             "Guardar" => self.key(Key::Ctrl('s'), false, rows),
             "Guardar como" => self.key(Key::Ctrl('s'), true, rows),

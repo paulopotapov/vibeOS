@@ -127,7 +127,7 @@ impl View<'_> {
             match editor.lines().get(row) {
                 None => out.push_str("\x1b[90m~"),
                 Some(line) => {
-                    let inks = if colorful { editor::inks(line) } else { alloc::vec::Vec::new() };
+                    let inks = if colorful { editor::inks(self.path, line) } else { alloc::vec::Vec::new() };
                     for (column, letter) in line.chars().enumerate().skip(editor.left).take(columns) {
                         let place = editor::Place { line: row, column };
                         let new = (

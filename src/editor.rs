@@ -424,6 +424,8 @@ const WORDS: &[&str] = &[
     "as", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in",
     "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
     "trait", "true", "type", "unsafe", "use", "where", "while",
+    // A linguagem do vibeOS
+    "bool", "float", "int", "not", "or", "text",
     // Assembly
     "add", "adr", "adrp", "and", "asr", "b", "bl", "blr", "br", "cbnz", "cbz", "cmp", "csel", "dmb", "dsb", "eor", "eret",
     "isb", "ldp", "ldr", "ldrb", "lsl", "lsr", "mov", "movk", "mrs", "msr", "mul", "neg", "nop", "orr", "ret", "stp", "str",
@@ -437,14 +439,16 @@ pub fn is_program(name: &str) -> bool {
 
 /// A cor de cada letra de uma linha. Olha só para a linha, por isso não sabe de
 /// comentários que ocupam várias.
-pub fn inks(line: &str) -> Vec<Ink> {
+pub fn inks(name: &str, line: &str) -> Vec<Ink> {
     let letters: Vec<char> = line.chars().collect();
+    let is_vibe = name.ends_with(".vibe");
     let mut inks = Vec::with_capacity(letters.len());
     while inks.len() < letters.len() {
         let at = inks.len();
         let rest = &letters[at..];
         let (len, ink) = match rest[0] {
             '/' if rest.get(1) == Some(&'/') => (rest.len(), Ink::Comment),
+            '#' if is_vibe => (rest.len(), Ink::Comment),
             '#' if letters[..at].iter().all(|letter| *letter == ' ') && rest.get(1) == Some(&' ') => (rest.len(), Ink::Comment),
             '"' => {
                 let mut end = 1;

@@ -31,7 +31,8 @@ def names(listing: str) -> list[str]:
 def everyday(qemu: str, image: str, path: Path) -> None:
     with VM(qemu, image, extra=disk(path)) as vm:
         check("disco vazio preparado sozinho", "\nDISCO OK\n" in vm.boot())
-        check("disco vazio", vm.run("ls") == "(vazia)\n")
+        check("um disco novo só traz os exemplos", names(vm.run("ls")) == ["exemplos/"] and "ola.vibe" in names(vm.run("ls exemplos")))
+        vm.run("rm -r exemplos")
         vm.run("write ola.txt olá mundo")
         vm.run("append ola.txt segunda linha")
         check("escrever e ler", vm.run("cat ola.txt") == "olá mundo\nsegunda linha\n")

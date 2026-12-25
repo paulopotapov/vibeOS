@@ -44,6 +44,7 @@ pub const APPS: [App; 7] = [
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
 ];
 const EDITOR: usize = 1;
+const TERMINAL: usize = 2;
 const PAINT: usize = 4;
 
 impl App {
@@ -74,6 +75,11 @@ pub fn launch_named(name: &str) -> bool {
 pub fn open_file(path: &str) {
     let is_picture = path.to_lowercase().ends_with(".bmp");
     start(if is_picture { PAINT } else { EDITOR }, Some(path));
+}
+
+/// Corre um programa .vibe num terminal novo.
+fn run_program(path: &str) {
+    start(TERMINAL, Some(path));
 }
 
 fn start(index: usize, path: Option<&str>) {

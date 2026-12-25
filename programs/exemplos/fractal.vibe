@@ -1,0 +1,49 @@
+# O conjunto de Mandelbrot. Clica para ver mais de perto; espaço volta ao princípio.
+
+let LADO = 400
+let centro_x = -0.6
+let centro_y = 0.0
+let tamanho = 2.8
+let pontos = fill(LADO * LADO, 0)
+
+fn cor(x: float, y: float) -> int {
+    let a = 0.0
+    let b = 0.0
+    for volta in 0..60 {
+        let quadrado = a * a - b * b + x
+        b = 2 * a * b + y
+        a = quadrado
+        if a * a + b * b > 4 { return rgb(volta * 4, volta * 9, 80 + volta * 6) }
+    }
+    return black
+}
+
+fn desenha(linha: int) {
+    let y = centro_y + (linha - LADO / 2) * tamanho / LADO
+    for coluna in 0..LADO {
+        let x = centro_x + (coluna - LADO / 2) * tamanho / LADO
+        pontos[linha * LADO + coluna] = cor(x, y)
+    }
+}
+
+window("Fractal", LADO, LADO)
+let linha = 0
+while frame(10) {
+    if clicked() {
+        centro_x += (mouse_x() - LADO / 2) * tamanho / LADO
+        centro_y += (mouse_y() - LADO / 2) * tamanho / LADO
+        tamanho /= 3
+        linha = 0
+    }
+    if key() == " " {
+        centro_x = -0.6
+        centro_y = 0
+        tamanho = 2.8
+        linha = 0
+    }
+    # Umas linhas de cada vez, para a janela responder enquanto desenha.
+    for i in 0..20 {
+        if linha < LADO { desenha(linha); linha += 1 }
+    }
+    image(0, 0, LADO, pontos)
+}

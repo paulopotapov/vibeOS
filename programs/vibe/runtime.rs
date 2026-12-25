@@ -1,0 +1,968 @@
+//! O que o código compilado chama enquanto corre: textos, listas, ficheiros, a
+//! janela, e deitar fora o que já ninguém usa.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt::Write;
+use core::mem::ManuallyDrop;
+use core::ptr::null_mut;
+
+use super::builtins::{self, all_builtins};
+use super::compiler::{Compiled, Structure, Type};
+use super::maths;
+use super::system::{self, abi, Window};
+
+/// Um texto, uma lista ou uma estrutura. O código compilado conta com os dois
+/// primeiros campos: onde estão os dados e quantos são.
+#[repr(C)]
+pub struct Object {
+    data: *mut u8,
+    len: usize,
+    capacity: usize,
+    kind: Kind,
+    /// Os números lá dentro podem ser endereços de outros objetos.
+    links: bool,
+    marked: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Free,
+    Text,
+    Values,
+}
+
+/// Quantos objetos se arranjam de cada vez.
+const SLAB: usize = 1000;
+/// Só se limpa depois de gastar pelo menos isto.
+const COLLECT_AFTER: usize = 2 << 20;
+/// O que se guarda da pilha para o Rust, quando o programa já a encheu.
+const STACK_RESERVE: usize = 48 << 10;
+const MAX_KEYS: usize = 64;
+
+#[derive(Default)]
+struct Mouse {
+    x: i32,
+    y: i32,
+    down: bool,
+    clicked: bool,
+    wheel: i64,
+}
+
+struct Runtime {
+    name: String,
+    types: Vec<Type>,
+    structures: Vec<Structure>,
+    table: Vec<u64>,
+    stack_base: usize,
+    /// Por ordem de endereço.
+    slabs: Vec<*mut Object>,
+    free: *mut Object,
+    /// Bytes gastos desde a última limpeza, e quanto falta para a próxima.
+    spent: usize,
+    limit: usize,
+    window: Option<Window>,
+    closed: bool,
+    last_frame: u64,
+    keys: Vec<String>,
+    mouse: Mouse,
+    arguments: Vec<String>,
+}
+
+static mut RUNTIME: Option<Runtime> = None;
+
+/// Só há um fio de execução, e nada guarda isto de uma função para outra.
+#[allow(static_mut_refs)]
+fn runtime() -> &'static mut Runtime {
+    unsafe { RUNTIME.as_mut() }.expect("o programa ainda não começou")
+}
+
+/// Põe o programa a correr. `name` é para dizer onde estão os erros.
+pub fn run(name: &str, program: Compiled, arguments: Vec<String>) {
+    let bytes: Vec<u8> = program.code.iter().flat_map(|code| code.to_le_bytes()).collect();
+    let code = system::call(abi::CODE, [bytes.as_ptr() as u64, bytes.len() as u64, 0, 0, 0, 0]);
+    if code < 0 {
+        println!("O programa não cabe na memória.");
+        system::exit(1);
+    }
+    let here = 0u8;
+    let stack_base = &raw const here as usize;
+    let mut table = alloc::vec![0; program.slots];
+    table[builtins::STACK_LIMIT] = (system::stack_limit() + STACK_RESERVE) as u64;
+    for (index, function) in FUNCTIONS.iter().enumerate() {
+        table[builtins::FUNCTIONS + index] = function.0 as u64;
+    }
+    let state = Runtime {
+        name: name.to_string(),
+        types: program.types,
+        structures: program.structures,
+        table,
+        stack_base,
+        slabs: Vec::new(),
+        free: null_mut(),
+        spent: 0,
+        limit: COLLECT_AFTER,
+        window: None,
+        closed: false,
+        last_frame: 0,
+        keys: Vec::new(),
+        mouse: Mouse::default(),
+        arguments,
+    };
+    unsafe { RUNTIME = Some(state) };
+    for (slot, text) in program.texts {
+        let object = new_text(text);
+        runtime().table[slot] = object as u64;
+    }
+    let start: extern "C" fn(*mut u64) = unsafe { core::mem::transmute(code as usize) };
+    start(runtime().table.as_mut_ptr());
+}
+
+/// Diz o que correu mal e em que linha, e acaba.
+fn fail(reason: &str) -> ! {
+    fail_line(runtime().table[builtins::LINE], reason)
+}
+
+fn fail_line(line: u64, reason: &str) -> ! {
+    println!("{}, linha {line}: {reason}", runtime().name);
+    system::exit(1)
+}
+
+extern "C" fn fail_at(reason: u32, line: u64, index: i64, len: i64) {
+    match reason {
+        builtins::FAIL_DIVISION => fail_line(line, "não se pode dividir por zero"),
+        builtins::FAIL_INDEX if len == 0 => fail_line(line, "a lista está vazia"),
+        builtins::FAIL_INDEX => {
+            fail_line(line, &alloc::format!("não há lugar {index}; a lista tem {len}, do 0 ao {}", len - 1))
+        }
+        builtins::FAIL_STACK => fail_line(line, "a função chamou-se a si própria vezes a mais"),
+        _ => fail_line(line, "esta variável ainda não tem valor"),
+    }
+}
+
+// ---- Objetos ----
+
+fn new_object(kind: Kind, links: bool, data: *mut u8, len: usize, capacity: usize) -> *mut Object {
+    let state = runtime();
+    if state.free.is_null() {
+        let mut slab: Vec<Object> = Vec::new();
+        if slab.try_reserve_exact(SLAB).is_err() {
+            fail("acabou-se a memória");
+        }
+        for _ in 0..SLAB {
+            slab.push(Object { data: null_mut(), len: 0, capacity: 0, kind: Kind::Free, links: false, marked: false });
+        }
+        let start = ManuallyDrop::new(slab).as_mut_ptr();
+        // Os livres formam uma fila, ligada pelo campo dos dados.
+        for index in 0..SLAB {
+            let object = unsafe { &mut *start.add(index) };
+            object.data = state.free.cast();
+            state.free = object;
+        }
+        let at = state.slabs.partition_point(|other| *other < start);
+        state.slabs.insert(at, start);
+    }
+    let object = state.free;
+    unsafe {
+        state.free = (*object).data.cast();
+        *object = Object { data, len, capacity, kind, links, marked: false };
+    }
+    spend(size_of::<Object>() + capacity * if kind == Kind::Text { 1 } else { 8 });
+    object
+}
+
+fn spend(bytes: usize) {
+    let state = runtime();
+    state.spent += bytes;
+    if state.spent > state.limit {
+        state.table[builtins::COLLECT_SOON] = 1;
+    }
+}
+
+fn new_text(text: String) -> *mut Object {
+    let mut text = ManuallyDrop::new(text);
+    new_object(Kind::Text, false, text.as_mut_ptr(), text.len(), text.capacity())
+}
+
+fn new_values(values: Vec<i64>, links: bool) -> *mut Object {
+    let mut values = ManuallyDrop::new(values);
+    new_object(Kind::Values, links, values.as_mut_ptr().cast(), values.len(), values.capacity())
+}
+
+fn new_texts(texts: impl Iterator<Item = String>) -> *mut Object {
+    let mut values = Vec::new();
+    for text in texts {
+        room(&mut values, 1);
+        values.push(new_text(text) as i64);
+    }
+    new_values(values, true)
+}
+
+/// Garante que cabem mais `count`, ou acaba com uma mensagem que se perceba.
+fn room<T>(values: &mut Vec<T>, count: usize) {
+    if values.try_reserve(count).is_err() {
+        fail("acabou-se a memória");
+    }
+}
+
+fn text_room(size: usize) -> String {
+    let mut text = String::new();
+    if text.try_reserve_exact(size).is_err() {
+        fail("acabou-se a memória");
+    }
+    text
+}
+
+impl Object {
+    fn text(&self) -> &str {
+        unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.data, self.len)) }
+    }
+
+    fn values(&self) -> &[i64] {
+        unsafe { core::slice::from_raw_parts(self.data.cast(), self.len) }
+    }
+
+    /// Mexe na lista como num `Vec`.
+    fn change<T>(&mut self, action: impl FnOnce(&mut Vec<i64>) -> T) -> T {
+        let mut values = ManuallyDrop::new(unsafe { Vec::from_raw_parts(self.data.cast::<i64>(), self.len, self.capacity) });
+        let before = self.capacity;
+        let result = action(&mut values);
+        (self.data, self.len, self.capacity) = (values.as_mut_ptr().cast(), values.len(), values.capacity());
+        spend(self.capacity.saturating_sub(before) * 8);
+        result
+    }
+
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.capacity * if self.kind == Kind::Text { 1 } else { 8 }
+    }
+}
+
+/// O objeto neste endereço, se lá houver algum.
+fn object_at(slabs: &[*mut Object], address: usize) -> Option<*mut Object> {
+    let index = slabs.partition_point(|slab| *slab as usize <= address).checked_sub(1)?;
+    let offset = address - slabs[index] as usize;
+    let object = address as *mut Object;
+    let good = offset < SLAB * size_of::<Object>() && offset % size_of::<Object>() == 0;
+    (good && unsafe { (*object).kind } != Kind::Free).then_some(object)
+}
+
+/// Deita fora tudo o que já não se alcança a partir da pilha nem da mesa. Um número
+/// que por acaso pareça o endereço de um objeto só faz com que esse fique mais tempo.
+extern "C" fn collect(stack: usize) {
+    let state = runtime();
+    let mut waiting: Vec<*mut Object> = Vec::new();
+    let slabs = &state.slabs;
+    let visit = |waiting: &mut Vec<*mut Object>, word: u64| {
+        let Some(object) = object_at(slabs, word as usize) else { return };
+        let object = unsafe { &mut *object };
+        if !object.marked {
+            object.marked = true;
+            if object.links {
+                waiting.push(object);
+            }
+        }
+    };
+    let words = (state.stack_base - stack) / 8;
+    let stack = unsafe { core::slice::from_raw_parts(stack as *const u64, words) };
+    stack.iter().chain(&state.table).for_each(|word| visit(&mut waiting, *word));
+    while let Some(object) = waiting.pop() {
+        unsafe { (*object).values() }.iter().for_each(|word| visit(&mut waiting, *word as u64));
+    }
+    let mut live = 0;
+    for slab in &state.slabs {
+        for index in 0..SLAB {
+            let object = unsafe { &mut *slab.add(index) };
+            if core::mem::take(&mut object.marked) {
+                live += object.bytes();
+                continue;
+            }
+            unsafe {
+                match object.kind {
+                    Kind::Free => continue,
+                    Kind::Text => drop(Vec::from_raw_parts(object.data, object.len, object.capacity)),
+                    Kind::Values => drop(Vec::from_raw_parts(object.data.cast::<i64>(), object.len, object.capacity)),
+                }
+            }
+            object.kind = Kind::Free;
+            object.data = state.free.cast();
+            state.free = object;
+        }
+    }
+    state.spent = 0;
+    state.limit = COLLECT_AFTER.max(live / 2);
+    state.table[builtins::COLLECT_SOON] = 0;
+}
+
+extern "C" fn make_list(links: bool) -> *mut Object {
+    new_values(Vec::new(), links)
+}
+
+extern "C" fn make_record(count: usize, links: bool) -> *mut Object {
+    let mut values = Vec::new();
+    room(&mut values, count);
+    values.resize(count, 0);
+    new_values(values, links)
+}
+
+/// Os valores empilhados, do primeiro para o último. Ocupam 16 bytes cada.
+fn stacked(top: *const i64, count: usize) -> impl Iterator<Item = i64> {
+    (0..count).rev().map(move |index| unsafe { *top.add(2 * index) })
+}
+
+extern "C" fn append(list: &mut Object, top: *const i64, count: usize) {
+    list.change(|values| {
+        room(values, count);
+        values.extend(stacked(top, count));
+    });
+}
+
+// ---- Mostrar e comparar qualquer valor ----
+
+fn describe(out: &mut String, value: i64, kind: &Type, depth: usize) {
+    let state = runtime();
+    // Uma coisa que se tem a si própria lá dentro não acabava nunca.
+    if depth > 20 || out.len() > 1 << 20 {
+        out.push_str("...");
+        return;
+    }
+    let object = value as *const Object;
+    let _ = match kind {
+        Type::Nothing => Ok(()),
+        Type::Int => write!(out, "{value}"),
+        Type::Float => write!(out, "{:?}", f64::from_bits(value as u64)),
+        Type::Bool => write!(out, "{}", value != 0),
+        Type::Text if depth == 0 => out.write_str(unsafe { (*object).text() }),
+        Type::Text => write!(out, "{:?}", unsafe { (*object).text() }),
+        Type::List(inside) => {
+            out.push('[');
+            for (index, item) in unsafe { (*object).values() }.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                describe(out, *item, inside, depth + 1);
+            }
+            out.write_str("]")
+        }
+        Type::Structure(number) => {
+            let Structure { name, fields } = &state.structures[*number];
+            let _ = write!(out, "{name} {{");
+            for (index, ((field, kind), item)) in fields.iter().zip(unsafe { (*object).values() }).enumerate() {
+                let _ = write!(out, "{} {field}: ", if index > 0 { "," } else { "" });
+                describe(out, *item, kind, depth + 1);
+            }
+            out.write_str(" }")
+        }
+    };
+}
+
+extern "C" fn to_text(value: i64, kind: usize) -> *mut Object {
+    let mut out = String::new();
+    describe(&mut out, value, &runtime().types[kind], 0);
+    new_text(out)
+}
+
+fn same(left: i64, right: i64, kind: &Type, depth: usize) -> bool {
+    if kind.is_object() && left == right {
+        return true;
+    }
+    if depth > 100 {
+        fail("estas coisas têm coisas dentro de coisas a mais para comparar");
+    }
+    let (a, b) = (left as *const Object, right as *const Object);
+    match kind {
+        Type::Float => f64::from_bits(left as u64) == f64::from_bits(right as u64),
+        Type::Text => unsafe { (*a).text() == (*b).text() },
+        Type::List(inside) => {
+            let (a, b) = unsafe { ((*a).values(), (*b).values()) };
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(*a, *b, inside, depth + 1))
+        }
+        Type::Structure(number) => {
+            let fields = &runtime().structures[*number].fields;
+            let (a, b) = unsafe { ((*a).values(), (*b).values()) };
+            fields.iter().zip(a.iter().zip(b)).all(|((_, kind), (a, b))| same(*a, *b, kind, depth + 1))
+        }
+        _ => left == right,
+    }
+}
+
+extern "C" fn equal(left: i64, right: i64, kind: usize) -> bool {
+    same(left, right, &runtime().types[kind], 0)
+}
+
+// ---- Textos ----
+
+extern "C" fn join_pieces(top: *const i64, count: usize, between: &Object) -> *mut Object {
+    let pieces = || stacked(top, count).map(|piece| unsafe { (*(piece as *const Object)).text() });
+    let mut out = text_room(pieces().map(str::len).sum::<usize>() + between.len * count);
+    for (index, piece) in pieces().enumerate() {
+        if index > 0 {
+            out.push_str(between.text());
+        }
+        out.push_str(piece);
+    }
+    new_text(out)
+}
+
+extern "C" fn concat(left: &Object, right: &Object) -> *mut Object {
+    let mut out = text_room(left.len + right.len);
+    out.push_str(left.text());
+    out.push_str(right.text());
+    new_text(out)
+}
+
+extern "C" fn compare(left: &Object, right: &Object) -> i64 {
+    left.text().cmp(right.text()) as i64
+}
+
+/// Onde começa a letra número `index`, em bytes. Uma a seguir ao fim também serve.
+fn place(text: &str, index: usize) -> Option<usize> {
+    if text.is_ascii() {
+        return (index <= text.len()).then_some(index);
+    }
+    text.char_indices().map(|(at, _)| at).chain([text.len()]).nth(index)
+}
+
+extern "C" fn letter(text: &Object, index: usize) -> *mut Object {
+    let text = text.text();
+    match place(text, index).and_then(|at| text[at..].chars().next()) {
+        Some(letter) => new_text(letter.to_string()),
+        None => fail(&alloc::format!("não há letra {}; o texto tem {}", index as i64, text.chars().count())),
+    }
+}
+
+extern "C" fn letters(text: &Object) -> *mut Object {
+    new_texts(text.text().chars().map(|letter| letter.to_string()))
+}
+
+extern "C" fn len_text(text: &Object) -> i64 {
+    text.text().chars().count() as i64
+}
+
+extern "C" fn upper(text: &Object) -> *mut Object {
+    new_text(text.text().to_uppercase())
+}
+
+extern "C" fn lower(text: &Object) -> *mut Object {
+    new_text(text.text().to_lowercase())
+}
+
+extern "C" fn trim(text: &Object) -> *mut Object {
+    new_text(text.text().trim().to_string())
+}
+
+extern "C" fn split(text: &Object, by: &Object) -> *mut Object {
+    if by.len == 0 {
+        return letters(text);
+    }
+    new_texts(text.text().split(by.text()).map(String::from))
+}
+
+extern "C" fn join(texts: &Object, between: &Object) -> *mut Object {
+    let pieces = || texts.values().iter().map(|piece| unsafe { (*(*piece as *const Object)).text() });
+    let mut out = text_room(pieces().map(|piece| piece.len() + between.len).sum());
+    for (index, piece) in pieces().enumerate() {
+        if index > 0 {
+            out.push_str(between.text());
+        }
+        out.push_str(piece);
+    }
+    new_text(out)
+}
+
+extern "C" fn replace(text: &Object, old: &Object, new: &Object) -> *mut Object {
+    if old.len == 0 {
+        fail("falta dizer o que se troca");
+    }
+    new_text(text.text().replace(old.text(), new.text()))
+}
+
+extern "C" fn starts_with(text: &Object, start: &Object) -> bool {
+    text.text().starts_with(start.text())
+}
+
+extern "C" fn ends_with(text: &Object, end: &Object) -> bool {
+    text.text().ends_with(end.text())
+}
+
+extern "C" fn repeat(text: &Object, count: i64) -> *mut Object {
+    let count = count.max(0) as usize;
+    let mut out = text_room(text.len.checked_mul(count).unwrap_or(usize::MAX));
+    // Um texto vazio repetido muitas vezes não precisa de volta nenhuma.
+    (0..if text.len == 0 { 0 } else { count }).for_each(|_| out.push_str(text.text()));
+    new_text(out)
+}
+
+extern "C" fn contains_text(text: &Object, wanted: &Object) -> bool {
+    text.text().contains(wanted.text())
+}
+
+extern "C" fn find_text(text: &Object, wanted: &Object) -> i64 {
+    let text = text.text();
+    text.find(wanted.text()).map_or(-1, |at| text[..at].chars().count() as i64)
+}
+
+/// Um bocado que saia dos limites fica pelo que houver.
+fn range(from: i64, to: i64, len: usize) -> (usize, usize) {
+    let to = to.clamp(0, len as i64);
+    (from.clamp(0, to) as usize, to as usize)
+}
+
+extern "C" fn slice_text(text: &Object, from: i64, to: i64) -> *mut Object {
+    let text = text.text();
+    let (from, to) = range(from, to, text.chars().count());
+    let part = place(text, from).zip(place(text, to)).map_or("", |(from, to)| &text[from..to]);
+    new_text(part.to_string())
+}
+
+extern "C" fn text_same(text: *mut Object) -> *mut Object {
+    text
+}
+
+fn parse<T: core::str::FromStr>(text: &Object, what: &str) -> T {
+    let text = text.text().trim();
+    text.parse().unwrap_or_else(|_| fail(&alloc::format!("\"{text}\" não é um número{what}")))
+}
+
+extern "C" fn int_from_text(text: &Object) -> i64 {
+    parse(text, " inteiro")
+}
+
+extern "C" fn float_from_text(text: &Object) -> u64 {
+    parse::<f64>(text, "").to_bits()
+}
+
+extern "C" fn is_number(text: &Object) -> bool {
+    text.text().trim().parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+extern "C" fn char_from_code(code: i64) -> *mut Object {
+    match u32::try_from(code).ok().and_then(char::from_u32) {
+        Some(letter) => new_text(letter.to_string()),
+        None => fail(&alloc::format!("nenhuma letra tem o código {code}")),
+    }
+}
+
+extern "C" fn code_of_char(text: &Object) -> i64 {
+    text.text().chars().next().map_or_else(|| fail("o texto está vazio"), |letter| u32::from(letter).into())
+}
+
+extern "C" fn fixed(value: u64, places: i64) -> *mut Object {
+    new_text(alloc::format!("{:.*}", places.clamp(0, 30) as usize, f64::from_bits(value)))
+}
+
+// ---- Números ----
+
+extern "C" fn int_same(value: i64) -> i64 {
+    value
+}
+
+extern "C" fn float_same(value: u64) -> u64 {
+    value
+}
+
+fn whole(value: f64) -> i64 {
+    if value.is_nan() {
+        fail("isto não é um número que se possa passar a int");
+    }
+    value as i64
+}
+
+extern "C" fn int_from_float(value: u64) -> i64 {
+    whole(f64::from_bits(value))
+}
+
+extern "C" fn floor(value: u64) -> i64 {
+    whole(maths::floor(f64::from_bits(value)))
+}
+
+extern "C" fn round(value: u64) -> i64 {
+    whole(maths::round(f64::from_bits(value)))
+}
+
+extern "C" fn abs_int(value: i64) -> i64 {
+    value.wrapping_abs()
+}
+
+extern "C" fn min_int(a: i64, b: i64) -> i64 {
+    a.min(b)
+}
+
+extern "C" fn max_int(a: i64, b: i64) -> i64 {
+    a.max(b)
+}
+
+/// Funções de números com vírgula, que passam nos registos normais.
+macro_rules! float_functions {
+    ($($name:ident($($value:ident),+) = $result:expr;)*) => {
+        $(extern "C" fn $name($($value: u64),+) -> u64 {
+            $(let $value = f64::from_bits($value);)+
+            let result: f64 = $result;
+            result.to_bits()
+        })*
+    };
+}
+
+float_functions! {
+    abs_float(a) = f64::from_bits(a.to_bits() & !(1 << 63));
+    min_float(a, b) = a.min(b);
+    max_float(a, b) = a.max(b);
+    remainder(a, b) = a % b;
+    sqrt(a) = maths::sqrt(a);
+    sin(a) = maths::sin(a);
+    cos(a) = maths::cos(a);
+    tan(a) = maths::tan(a);
+    atan(a) = maths::atan(a);
+    exp(a) = maths::exp(a);
+    ln(a) = maths::ln(a);
+    pow(a, b) = maths::pow(a, b);
+}
+
+extern "C" fn random(limit: i64) -> i64 {
+    if limit <= 0 {
+        fail("random precisa de um número maior que zero");
+    }
+    system::random(limit as u64) as i64
+}
+
+// ---- Listas ----
+
+extern "C" fn len_list(list: &Object) -> i64 {
+    list.len as i64
+}
+
+fn position(list: &Object, item: i64, kind: usize) -> Option<usize> {
+    let kind = &runtime().types[kind];
+    list.values().iter().position(|other| same(*other, item, kind, 0))
+}
+
+extern "C" fn contains_item(list: &Object, item: i64, kind: usize) -> bool {
+    position(list, item, kind).is_some()
+}
+
+extern "C" fn find_item(list: &Object, item: i64, kind: usize) -> i64 {
+    position(list, item, kind).map_or(-1, |index| index as i64)
+}
+
+extern "C" fn slice_list(list: &Object, from: i64, to: i64) -> *mut Object {
+    let (from, to) = range(from, to, list.len);
+    let mut values = Vec::new();
+    room(&mut values, to - from);
+    values.extend_from_slice(&list.values()[from..to]);
+    new_values(values, list.links)
+}
+
+extern "C" fn copy(list: &Object) -> *mut Object {
+    slice_list(list, 0, i64::MAX)
+}
+
+extern "C" fn push(list: &mut Object, item: i64) {
+    list.change(|values| {
+        room(values, 1);
+        values.push(item);
+    });
+}
+
+extern "C" fn pop(list: &mut Object) -> i64 {
+    list.change(Vec::pop).unwrap_or_else(|| fail("a lista está vazia"))
+}
+
+fn check_place(index: i64, count: usize) -> usize {
+    if index < 0 || index as usize >= count {
+        fail(&alloc::format!("não há lugar {index} nesta lista"));
+    }
+    index as usize
+}
+
+extern "C" fn insert(list: &mut Object, index: i64, item: i64) {
+    let index = check_place(index, list.len + 1);
+    list.change(|values| {
+        room(values, 1);
+        values.insert(index, item);
+    });
+}
+
+extern "C" fn remove(list: &mut Object, index: i64) -> i64 {
+    let index = check_place(index, list.len);
+    list.change(|values| values.remove(index))
+}
+
+extern "C" fn clear_list(list: &mut Object) {
+    list.len = 0;
+}
+
+extern "C" fn reverse(list: &mut Object) {
+    list.change(|values| values.reverse());
+}
+
+extern "C" fn sort(list: &mut Object, kind: usize) {
+    let kind = &runtime().types[kind];
+    list.change(|values| match kind {
+        Type::Float => values.sort_by(|a, b| f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64))),
+        Type::Text => values.sort_by(|a, b| unsafe { (*(*a as *const Object)).text().cmp((*(*b as *const Object)).text()) }),
+        Type::Int | Type::Bool => values.sort_unstable(),
+        _ => fail("só se ordenam listas de números e de textos"),
+    });
+}
+
+/// Uma cópia que não partilha nada com o original.
+fn duplicate(value: i64, kind: &Type, depth: usize) -> i64 {
+    if depth > 100 {
+        fail("isto tem coisas dentro de coisas a mais para copiar");
+    }
+    let object = value as *const Object;
+    let copied: Vec<i64> = match kind {
+        Type::List(inside) => unsafe { (*object).values() }.iter().map(|item| duplicate(*item, inside, depth + 1)).collect(),
+        Type::Structure(number) => {
+            let fields = &runtime().structures[*number].fields;
+            fields.iter().zip(unsafe { (*object).values() }).map(|((_, kind), item)| duplicate(*item, kind, depth + 1)).collect()
+        }
+        _ => return value,
+    };
+    new_values(copied, unsafe { (*object).links }) as i64
+}
+
+extern "C" fn fill(count: i64, item: i64, kind: usize) -> *mut Object {
+    let count = count.max(0) as usize;
+    let mut values = Vec::new();
+    room(&mut values, count);
+    let kind = &runtime().types[kind];
+    if matches!(kind, Type::List(_) | Type::Structure(_)) {
+        values.extend((0..count).map(|_| duplicate(item, kind, 0)));
+    } else {
+        values.resize(count, item);
+    }
+    new_values(values, kind.is_object())
+}
+
+// ---- O resto do mundo ----
+
+extern "C" fn print(text: &Object) {
+    system::write(text.text());
+}
+
+extern "C" fn input(question: &Object) -> *mut Object {
+    system::write(question.text());
+    input_plain()
+}
+
+extern "C" fn input_plain() -> *mut Object {
+    match system::read_line() {
+        Some(line) => new_text(line),
+        None => system::exit(130),
+    }
+}
+
+extern "C" fn arguments() -> *mut Object {
+    new_texts(runtime().arguments.iter().cloned())
+}
+
+extern "C" fn exit() {
+    system::exit(0)
+}
+
+extern "C" fn sleep(milliseconds: i64) {
+    system::sleep(milliseconds.max(0) as u64);
+}
+
+extern "C" fn time() -> i64 {
+    system::time() as i64
+}
+
+extern "C" fn date() -> i64 {
+    system::date() as i64
+}
+
+extern "C" fn read(name: &Object) -> *mut Object {
+    let name = name.text();
+    let explain = |reason: &str| -> ! { fail(&alloc::format!("não consegui ler {name}: {reason}")) };
+    match system::read_file(name).map(String::from_utf8) {
+        Ok(Ok(text)) => new_text(text),
+        Ok(Err(_)) => explain("não é texto"),
+        Err(abi::NOT_FOUND) => explain("não existe"),
+        Err(abi::NO_ROOM) => explain("é grande demais"),
+        Err(_) => explain("não é um ficheiro"),
+    }
+}
+
+extern "C" fn save(name: &Object, text: &Object) {
+    if let Err(error) = system::write_file(name.text(), text.text().as_bytes()) {
+        let reason = if error == abi::NO_ROOM { "não cabe no disco" } else { "o nome não serve" };
+        fail(&alloc::format!("não consegui guardar {}: {reason}", name.text()));
+    }
+}
+
+extern "C" fn exists(name: &Object) -> bool {
+    system::read_file(name.text()).is_ok()
+}
+
+// ---- A janela ----
+
+fn the_window() -> &'static mut Window {
+    runtime().window.as_mut().unwrap_or_else(|| fail("ainda não há janela; abre uma com window(\"nome\", 400, 300)"))
+}
+
+extern "C" fn window(title: &Object, width: i64, height: i64) {
+    if runtime().window.is_some() {
+        fail("um programa só pode ter uma janela");
+    }
+    if !(40..=2000).contains(&width) || !(40..=2000).contains(&height) {
+        fail("a janela tem de ter entre 40 e 2000 de lado");
+    }
+    match Window::open(title.text(), width as i32, height as i32) {
+        Ok(window) => runtime().window = Some(window),
+        Err(_) => fail("só há janelas no ambiente de trabalho"),
+    }
+    runtime().last_frame = system::time();
+}
+
+/// O nome de uma tecla: a própria letra, ou uma palavra.
+fn key_name(code: u32) -> Option<String> {
+    let name = match code {
+        abi::KEY_ENTER => "enter",
+        abi::KEY_TAB => "tab",
+        abi::KEY_BACKSPACE => "backspace",
+        abi::KEY_DELETE => "delete",
+        abi::KEY_ESCAPE => "escape",
+        abi::KEY_UP => "up",
+        abi::KEY_DOWN => "down",
+        abi::KEY_LEFT => "left",
+        abi::KEY_RIGHT => "right",
+        abi::KEY_HOME => "home",
+        abi::KEY_END => "end",
+        abi::KEY_PAGE_UP => "pageup",
+        abi::KEY_PAGE_DOWN => "pagedown",
+        _ if code > abi::KEY_CTRL => return Some(alloc::format!("ctrl+{}", char::from_u32(code - abi::KEY_CTRL)?)),
+        _ => return char::from_u32(code).map(String::from),
+    };
+    Some(name.to_string())
+}
+
+/// Mostra o que se desenhou e espera até passarem estes milissegundos desde a última
+/// vez. Falso quando a pessoa fechou a janela.
+extern "C" fn frame(milliseconds: i64) -> bool {
+    the_window().show();
+    let state = runtime();
+    state.mouse.clicked = false;
+    state.mouse.wheel = 0;
+    let now = system::time();
+    let end = (state.last_frame + milliseconds.clamp(0, 60_000) as u64).max(now);
+    state.last_frame = end;
+    loop {
+        let left = end.saturating_sub(system::time());
+        let Some((kind, a, b)) = the_window().wait(left) else {
+            if left == 0 {
+                break;
+            }
+            continue;
+        };
+        let mouse = &mut state.mouse;
+        match kind {
+            abi::EVENT_KEY => {
+                if state.keys.len() < MAX_KEYS {
+                    state.keys.extend(key_name(a as u32));
+                }
+            }
+            abi::EVENT_PRESS => (mouse.x, mouse.y, mouse.down, mouse.clicked) = (a, b, true, true),
+            abi::EVENT_DRAG => (mouse.x, mouse.y) = (a, b),
+            abi::EVENT_RELEASE => (mouse.x, mouse.y, mouse.down) = (a, b, false),
+            abi::EVENT_WHEEL => mouse.wheel += i64::from(a),
+            abi::EVENT_CLOSE => {
+                state.closed = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    !state.closed
+}
+
+extern "C" fn width() -> i64 {
+    the_window().width.into()
+}
+
+extern "C" fn height() -> i64 {
+    the_window().height.into()
+}
+
+extern "C" fn key() -> *mut Object {
+    let keys = &mut runtime().keys;
+    new_text(if keys.is_empty() { String::new() } else { keys.remove(0) })
+}
+
+extern "C" fn clicked() -> bool {
+    runtime().mouse.clicked
+}
+
+extern "C" fn mouse_down() -> bool {
+    runtime().mouse.down
+}
+
+extern "C" fn mouse_x() -> i64 {
+    runtime().mouse.x.into()
+}
+
+extern "C" fn mouse_y() -> i64 {
+    runtime().mouse.y.into()
+}
+
+extern "C" fn wheel() -> i64 {
+    runtime().mouse.wheel
+}
+
+/// Uma medida para o ecrã. O que ficar muito longe também não se via.
+fn dots(value: u64) -> i32 {
+    maths::round(f64::from_bits(value)).clamp(-30_000.0, 30_000.0) as i32
+}
+
+extern "C" fn clear_window(color: i64) {
+    let window = the_window();
+    window.fill(0, 0, window.width, window.height, color as u32);
+}
+
+extern "C" fn rect(x: u64, y: u64, width: u64, height: u64, color: i64) {
+    the_window().fill(dots(x), dots(y), dots(width), dots(height), color as u32);
+}
+
+extern "C" fn rounded(x: u64, y: u64, width: u64, height: u64, color: i64) {
+    the_window().rounded(dots(x), dots(y), dots(width), dots(height), color as u32);
+}
+
+extern "C" fn circle(x: u64, y: u64, radius: u64, color: i64) {
+    the_window().circle(dots(x), dots(y), dots(radius), color as u32);
+}
+
+extern "C" fn line(x: u64, y: u64, to_x: u64, to_y: u64, color: i64) {
+    the_window().line((dots(x), dots(y)), (dots(to_x), dots(to_y)), color as u32);
+}
+
+extern "C" fn label(x: u64, y: u64, text: &Object, size: i64, color: i64) {
+    the_window().text(dots(x), dots(y), size.clamp(6, 200) as i32, color as u32, text.text());
+}
+
+extern "C" fn image(x: u64, y: u64, width: i64, dots_list: &Object, kind: usize) {
+    if runtime().types[kind] != Type::Int {
+        fail("uma imagem é uma lista de cores, [int]");
+    }
+    if width <= 0 || width > 4096 || dots_list.len % width as usize != 0 {
+        fail("a lista tem de ter as linhas todas com esta largura");
+    }
+    let mut pixels = Vec::new();
+    room(&mut pixels, dots_list.len);
+    pixels.extend(dots_list.values().iter().map(|color| *color as u32));
+    the_window().pixels(dots(x), dots(y), width as i32, &pixels);
+}
+
+extern "C" fn rgb(red: i64, green: i64, blue: i64) -> i64 {
+    [red, green, blue].iter().fold(0, |color, part| color << 8 | (*part).clamp(0, 255))
+}
+
+/// O endereço de uma função, para pôr na mesa.
+struct Address(*const ());
+unsafe impl Sync for Address {}
+
+macro_rules! addresses {
+    ($($name:literal = $function:ident($($parameter:ident),*) -> $result:ident;)*) => {
+        static FUNCTIONS: [Address; builtins::BUILTINS.len()] = [$(Address($function as *const ())),*];
+    };
+}
+all_builtins!(addresses);

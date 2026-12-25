@@ -39,6 +39,8 @@ Sistema
   calc [conta]           calculadora
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
+  <ficheiro.vibe>        corre um programa escrito por ti
+  examples               volta a por os exemplos em /exemplos
   programs               programas que vem com o sistema; corre-se pelo nome
   tasks, kill <id>       tarefas; acaba com uma
   open <app ou ficheiro> abre uma janela, se houver ecra
@@ -77,9 +79,16 @@ fn no_room() -> Failure {
     failure(Error::NoRoom, "nao cabem mais tarefas")
 }
 
-/// Lê e executa comandos para sempre.
-pub fn run() -> ! {
+/// Lê e executa comandos para sempre. Começa por correr `program`, se o houver, na
+/// pasta onde ele está.
+pub fn run(program: Option<String>) -> ! {
     let mut shell = Shell { directory: String::from("/") };
+    if let Some((directory, name)) = program.as_deref().and_then(|path| path.rsplit_once('/')) {
+        shell.directory = fs::clean(directory);
+        let command = alloc::format!("vibe \"{name}\"");
+        show!("{name}\n");
+        record(&command, || run_in_task(&mut shell, &command));
+    }
     let mut history = History::default();
     let mut keyboard = Keyboard::default();
     loop {
@@ -221,6 +230,7 @@ impl Shell {
                 settings::set("teclado", argument)?;
                 desktop::set_layout(layout);
             }
+            "examples" => files::with(files::add_examples)?,
             "echo" => show!("{argument}\n"),
             "calc" => calculate(argument)?,
             "sleep" => match argument.parse() {
@@ -339,11 +349,14 @@ impl Shell {
     /// Há um programa com este nome, no disco ou vindo com o sistema?
     fn is_program(&self, name: &str) -> bool {
         let is_file = || files::with(|fs| fs.stat(&self.path(name))).is_ok_and(|node| node.kind == Kind::File);
-        built_in::find(name).is_some() || name.contains('/') && is_file()
+        built_in::find(name).is_some() || (name.contains('/') || name.ends_with(".vibe")) && is_file()
     }
 
     /// Corre um programa e espera que acabe.
     fn run_program(&self, name: &str, arguments: &str) -> Result<(), Failure> {
+        if name.ends_with(".vibe") {
+            return self.run_program("vibe", &alloc::format!("\"{name}\" {arguments}"));
+        }
         let (id, outcome) = {
             let read;
             let image = match built_in::find(name) {

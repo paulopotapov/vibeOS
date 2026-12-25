@@ -94,7 +94,7 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     }
     terminal::write_str("Escreve help para ver os comandos.\n");
 
-    shell::run()
+    shell::run(None)
 }
 
 /// Pergunta à máquina quanta RAM tem, liga a memória virtual e entrega ao kernel

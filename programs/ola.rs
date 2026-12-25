@@ -3,14 +3,14 @@
 #![no_main]
 
 #[macro_use]
-mod vibe;
+mod system;
 
 #[no_mangle]
 fn main() {
-    let mut name = vibe::arguments();
+    let mut name = system::arguments();
     if name.is_empty() {
-        vibe::write("Como te chamas? ");
-        name = vibe::read_line().unwrap_or_default();
+        system::write("Como te chamas? ");
+        name = system::read_line().unwrap_or_default();
     }
     println!("Olá, {}!", if name.is_empty() { "mundo" } else { &name });
 }

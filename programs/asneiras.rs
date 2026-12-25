@@ -4,10 +4,10 @@
 #![no_main]
 
 #[macro_use]
-mod vibe;
+mod system;
 
 use core::arch::asm;
-use vibe::{abi::*, call};
+use system::{abi::*, call};
 
 #[allow(unconditional_recursion)]
 fn overflow(depth: u64) -> u64 {
@@ -23,7 +23,7 @@ fn poke(address: usize) {
 fn main() {
     static CONSTANT: u64 = 7;
     const KERNEL: u64 = 0x4010_0000;
-    match vibe::arguments().as_str() {
+    match system::arguments().as_str() {
         "nulo" => poke(0),
         "kernel" => poke(KERNEL as usize),
         "ler kernel" => unsafe { asm!("ldr {x}, [{address}]", address = in(reg) KERNEL, x = out(reg) _) },

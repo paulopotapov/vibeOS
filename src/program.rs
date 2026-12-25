@@ -17,10 +17,13 @@ use crate::scheduler::{self, Id};
 use crate::text::Text;
 use crate::{memory, syscalls};
 
-const STACK_PAGES: usize = 64; // 256 KiB
+const STACK_PAGES: usize = 128; // 512 KiB
 const STACK_TOP: usize = PROGRAMS.end - PAGE;
+pub const STACK_BOTTOM: usize = STACK_TOP - STACK_PAGES * PAGE;
 /// Onde começa a memória que um programa pede enquanto corre.
 const HEAP: usize = PROGRAMS.start + (64 << 30);
+/// Onde fica o código que ele próprio escreve.
+const CODE: usize = PROGRAMS.start + (32 << 30);
 
 /// O estado de um programa interrompido, tal como `irq.s` o guarda.
 #[repr(C)]
@@ -72,6 +75,7 @@ pub struct Program {
     pub window: Option<ManuallyDrop<Window>>,
     entry: usize,
     heap_end: usize,
+    code_end: usize,
     outcome: Arc<Outcome>,
 }
 
@@ -108,7 +112,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Resu
         space.map(start, pages, access).ok_or(Refusal::NotProgram)?;
     }
     let stack = Pages::new(STACK_PAGES).ok_or(Refusal::NoRoom)?;
-    space.map(STACK_TOP - STACK_PAGES * PAGE, stack, Access::ProgramData).ok_or(Refusal::NotProgram)?;
+    space.map(STACK_BOTTOM, stack, Access::ProgramData).ok_or(Refusal::NotProgram)?;
     let outcome = Arc::new(Outcome(Cell::new(Ending::Killed)));
     let program = Box::new(Program {
         space,
@@ -117,6 +121,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Resu
         window: None,
         entry: program.entry,
         heap_end: HEAP,
+        code_end: CODE,
         outcome: outcome.clone(),
     });
     let id = scheduler::spawn_program(name, run, program).ok_or(Refusal::NoRoom)?;
@@ -136,12 +141,26 @@ extern "C" fn run(_: usize) {
 }
 
 impl Program {
+    /// Quantas páginas são estes bytes, se ainda as puder ter.
+    fn allowed(&self, bytes: usize) -> Option<usize> {
+        let count = bytes.div_ceil(PAGE);
+        (count > 0 && count.checked_add(self.space.size() / PAGE)? <= limit()).then_some(count)
+    }
+
+    /// Código que o programa escreveu. Fica numa cópia, que se executa mas já não se
+    /// muda: nada é as duas coisas ao mesmo tempo.
+    pub fn add_code(&mut self, code: &[u8]) -> Option<usize> {
+        let mut pages = Pages::new(self.allowed(code.len())?)?;
+        pages.bytes()[..code.len()].copy_from_slice(code);
+        let (start, size) = (self.code_end, pages.count() * PAGE);
+        self.space.map(start, pages, Access::ProgramCode)?;
+        self.code_end += size;
+        Some(start)
+    }
+
     /// Mais memória para o programa. Devolve onde começa.
     pub fn grow(&mut self, bytes: usize) -> Option<usize> {
-        let count = bytes.div_ceil(PAGE);
-        if count == 0 || count.checked_add(self.space.size() / PAGE)? > limit() {
-            return None;
-        }
+        let count = self.allowed(bytes)?;
         let start = self.heap_end;
         self.space.map(start, Pages::new(count)?, Access::ProgramData)?;
         self.heap_end += count * PAGE;
@@ -187,7 +206,7 @@ extern "C" fn program_exception(esr: u64, far: u64, frame: &mut Frame) {
     }
     let mut reason: Text<120> = Text::EMPTY;
     let _ = match esr >> 26 & 0x3f {
-        0x24 if (STACK_TOP - (1 << 30)..STACK_TOP - STACK_PAGES * PAGE).contains(&(far as usize)) => write!(reason, "a pilha encheu"),
+        0x24 if (STACK_BOTTOM - (1 << 30)..STACK_BOTTOM).contains(&(far as usize)) => write!(reason, "a pilha encheu"),
         0x24 => write!(reason, "mexeu em memoria que nao e sua: {far:#x}"),
         0x20 => write!(reason, "saltou para um sitio que nao e codigo: {far:#x}"),
         0x00 | 0x18 => write!(reason, "instrucao que nao existe ou que so o kernel pode usar"),

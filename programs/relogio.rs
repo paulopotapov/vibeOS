@@ -3,9 +3,9 @@
 #![no_main]
 
 #[macro_use]
-mod vibe;
+mod system;
 
-use vibe::{abi, Window};
+use system::{abi, Window};
 
 /// Seno de um ângulo em sessenta avos de volta, vezes 1000.
 fn sine(step: i32) -> i32 {
@@ -36,7 +36,7 @@ fn main() {
         return;
     };
     loop {
-        let now = (vibe::date() % 86_400) as i32;
+        let now = (system::date() % 86_400) as i32;
         let (hour, minute, second) = (now / 3_600, now / 60 % 60, now % 60);
         let center = (window.width / 2, (window.height - 30) / 2);
         let radius = center.0.min(center.1) - 10;

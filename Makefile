@@ -3,11 +3,11 @@ RUSTC := rustc
 RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
-RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs)
+RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs programs/exemplos/*)
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run desktop check test smoke smoke-disk smoke-desktop smoke-programs smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test smoke smoke-disk smoke-desktop smoke-programs smoke-vibe smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -32,9 +32,9 @@ build/context_switch.o: context_switch.s | build
 	$(CC) -target aarch64-unknown-none-elf -c $< -o $@
 
 # Os programas que correm em cima do kernel. Vão dentro da imagem dele.
-PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/vibe.rs,$(wildcard programs/*.rs)))
+PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/system.rs,$(wildcard programs/*.rs)))
 
-build/programs/%: programs/%.rs programs/vibe.rs programs/program.ld src/abi.rs src/heap.rs | build
+build/programs/%: programs/%.rs programs/system.rs programs/program.ld $(wildcard programs/vibe/*.rs) src/abi.rs src/heap.rs src/maths.rs | build
 	mkdir -p build/programs
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
@@ -74,7 +74,7 @@ disk.img:
 
 
 # Tudo: primeiro sem VM, depois cada parte numa VM.
-check: test smoke smoke-disk smoke-desktop smoke-programs smoke-log smoke-asm
+check: test smoke smoke-disk smoke-desktop smoke-programs smoke-vibe smoke-log smoke-asm
 
 # A parte do kernel que não precisa de VM, testada no computador.
 test: | build
@@ -92,6 +92,9 @@ smoke-desktop: build/vibeos.elf build/vibeos-crash.elf
 
 smoke-programs: build/vibeos.elf
 	python3 tests/smoke_programs.py $(QEMU) $<
+
+smoke-vibe: build/vibeos.elf
+	python3 tests/smoke_vibe.py $(QEMU) $<
 
 smoke-log: build/vibeos.elf build/vibeos-crash.elf
 	python3 tests/smoke_log.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf

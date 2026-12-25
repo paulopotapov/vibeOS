@@ -1,0 +1,71 @@
+"""A linguagem do vibeOS, a correr lá dentro. Cada ficheiro de tests/vibe traz ao
+lado de cada linha, depois de #=, o que ela mostra."""
+
+import re
+import sys
+from pathlib import Path
+
+from vm import VM, check
+
+# Programas errados, em que linha e porquê.
+MISTAKES = [
+    ("let a = 1\nprint(b)", 2, "não conheço b"),
+    ("a = 1", 1, "a ainda não existe; escreve let a = ..."),
+    ("let a = 1\nlet a = 2", 2, "a já existe; para mudar o valor, tira o let"),
+    ("let a = 1\na = 1.5", 2, "aqui é preciso int e isto é float; usa int(...) ou round(...)"),
+    ("let a = \"x\" + 1", 1, "para juntar outra coisa a um texto usa chavetas: \"tens {pontos} pontos\""),
+    ("if 1 { }", 1, "aqui é preciso verdadeiro ou falso e isto é int"),
+    ("let a = []", 1, "não sei o que esta lista vai ter; escreve por exemplo let nomes: [text] = []"),
+    ("let a = [1]\na.push(\"x\")", 2, "push recebe ([T], T) e aqui tem ([int], text)"),
+    ("sqrt(1, 2)", 1, "sqrt recebe 1 e aqui tem 2"),
+    ("fn f(a: int) -> int { if a > 0 { return 1 } }", 1, "a função f pode chegar ao fim sem devolver nada"),
+    ("fn f() { }\nlet a = f()", 2, "isto não dá nenhum valor para guardar"),
+    ("struct P { x: int }\nlet p = P { }", 2, "falta dizer x"),
+    ("struct P { x: int }\nlet p = P { x: 1 }\nprint(p.y)", 3, "P não tem y; tem x"),
+    ("break", 1, "isto só se usa dentro de um ciclo"),
+    ("let a = 1\na == 2", 2, "== compara; para mudar uma variável usa só um ="),
+    ("while true {\nprint(1)", 1, "falta fechar esta chaveta"),
+    ("print(\"olá)", 1, "falta fechar as aspas"),
+    ("let 5 = 3", 1, "esperava um nome e apareceu 5"),
+    ("print(1 < 2 < 3)", 1, "não se podem comparar três coisas de uma vez; usa and"),
+    # Estes só se veem a correr.
+    ("let a = 0\nprint(1)\nprint(1 / a)", 3, "não se pode dividir por zero"),
+    ("let a = [1, 2]\nlet i = 2\na[i] = 5", 3, "não há lugar 2; a lista tem 2, do 0 ao 1"),
+    ("let a = [1, 2]\nprint(a[-1])", 2, "não há lugar -1; a lista tem 2, do 0 ao 1"),
+    ("let a: [int] = []\npop(a)", 2, "a lista está vazia"),
+    ("fn f(n: int) -> int {\nreturn f(n + 1) + 1\n}\nprint(f(0))", 1, "a função chamou-se a si própria vezes a mais"),
+    ("fn f() { print(a) }\nf()\nlet a = \"x\"", 1, "esta variável ainda não tem valor"),
+    ("print(int(\"x\"))", 1, "\"x\" não é um número inteiro"),
+    ("print(read(\"nada\"))", 1, "não consegui ler nada: não existe"),
+    ("let t = \"abc\"\nfor i in 0..40 { t += t }", 2, "acabou-se a memória"),
+    ("let l = [1]\nwhile true { l.push(1) }", 2, "acabou-se a memória"),
+]
+
+
+def language(qemu: str, image: str) -> None:
+    with VM(qemu, image) as vm:
+        vm.boot()
+        for path in sorted(Path(__file__).with_name("vibe").glob("*.vibe")):
+            source = path.read_text()
+            vm.save(path.name, source)
+            wanted = [line + "\n" for line in re.findall("#= (.*)", source)]
+            shown = vm.run(path.name, timeout=60).splitlines(keepends=True)
+            wrong = [pair for pair in zip(wanted + [""], shown + [""]) if pair[0] != pair[1]]
+            check(path.name, wanted == shown, wrong)
+
+        for source, line, reason in MISTAKES:
+            vm.save("mau.vibe", source)
+            shown = vm.run("mau.vibe")
+            check(reason, f"mau.vibe, linha {line}: {reason}\n" in shown and "codigo 1\n" in shown, shown)
+
+        vm.save("ficheiros.vibe", 'save("/a b.txt", "um\\ndois")\nprint(read("/a b.txt"), exists("/a b.txt"), exists("/c"))\nprint(args())')
+        check("ficheiros e argumentos", vm.run("ficheiros.vibe x y") == 'um\ndois true false\n["x", "y"]\n')
+        vm.send("exemplos/ola.vibe\r")
+        vm.until("Como te chamas? ")
+        vm.send("Zé\r")
+        check("um exemplo", vm.until("vibeOS> ").endswith("Olá, Zé! O teu nome tem 2 letras.\nZ\nÉ\nvibeOS> "))
+        check("sem ecrã não há janelas", "só há janelas no ambiente de trabalho" in vm.run("exemplos/bolas.vibe"))
+
+
+if __name__ == "__main__":
+    language(sys.argv[1], sys.argv[2])

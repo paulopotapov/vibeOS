@@ -1,0 +1,9 @@
+# O primeiro programa. Corre-se com Ctrl+R no editor, ou no terminal:
+#   exemplos/ola.vibe
+
+let nome = input("Como te chamas? ")
+print("Olá, {nome}! O teu nome tem {len(nome)} letras.")
+
+for letra in nome {
+    print(upper(letra))
+}

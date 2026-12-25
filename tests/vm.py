@@ -63,6 +63,17 @@ class VM:
         return self.until(PROMPT, timeout).removesuffix(PROMPT)
 
 
+    def save(self, name: str, text: str) -> None:
+        """Escreve um ficheiro lá dentro, linha a linha."""
+        command = "write"
+        for line in text.splitlines():
+            line = line.split(" #=")[0].strip()
+            if line:
+                answer = self.run(f"{command} {name} {line}")
+                assert not answer, answer
+                command = "append"
+
+
 class Desktop(VM):
     """Uma VM com ecrã, teclado e rato, comandados pelo QMP da QEMU."""
 

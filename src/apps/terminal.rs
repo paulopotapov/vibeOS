@@ -1,6 +1,8 @@
 //! Um terminal numa janela, com a sua própria linha de comandos.
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::canvas::{Color, Rect, Style};
@@ -26,16 +28,23 @@ fn size(window: &Window) -> (usize, usize) {
     (((bounds.w - 2 * MARGIN) / WIDTH).max(1) as usize, ((bounds.h - 2 * MARGIN) / HEIGHT).max(1) as usize)
 }
 
-extern "C" fn command_line(number: usize) {
+extern "C" fn command_line(request: usize) {
+    let (number, program) = *unsafe { Box::from_raw(request as *mut (Number, Option<String>)) };
     scheduler::set_terminal(number);
-    shell::run();
+    shell::run(program);
 }
 
-pub extern "C" fn run(_: usize) {
-    let Some(mut window) = Window::open("Terminal", 90 * WIDTH + 2 * MARGIN, 27 * HEIGHT + 2 * MARGIN) else { return };
+/// Se lhe derem um programa, começa por o correr.
+pub extern "C" fn run(argument: usize) {
+    let program = super::take_path(argument);
+    // Um programa costuma abrir a janela dele: esta não precisa de ocupar tanto.
+    let (columns, rows) = if program.is_some() { (60, 12) } else { (90, 27) };
+    let Some(mut window) = Window::open("Terminal", columns * WIDTH + 2 * MARGIN, rows * HEIGHT + 2 * MARGIN) else { return };
     let (columns, rows) = size(&window);
     let Some(number) = terminal::open(columns, rows, window.id()) else { return };
-    let Some(shell) = scheduler::spawn("linha de comandos", command_line, number) else {
+    let request = Box::into_raw(Box::new((number, program))) as usize;
+    let Some(shell) = scheduler::spawn("linha de comandos", command_line, request) else {
+        drop(unsafe { Box::from_raw(request as *mut (Number, Option<String>)) });
         terminal::close(number);
         return;
     };

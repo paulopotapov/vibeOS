@@ -1,0 +1,48 @@
+# Bolas a saltar. Cada clique põe mais uma.
+
+struct Bola {
+    x: float
+    y: float
+    vx: float
+    vy: float
+    raio: float
+    cor: int
+}
+
+let cores = [red, green, blue, yellow, orange, purple, pink]
+let bolas: [Bola] = []
+
+fn nova(x: float, y: float) {
+    bolas.push(Bola {
+        x: x, y: y,
+        vx: float(random(100) - 50) / 10,
+        vy: float(random(50)) / -10,
+        raio: random(16) + 10,
+        cor: cores[random(len(cores))],
+    })
+}
+
+fn anda(bola: Bola) {
+    bola.vy += 0.3
+    bola.x += bola.vx
+    bola.y += bola.vy
+    if bola.x < bola.raio { bola.x = bola.raio; bola.vx = abs(bola.vx) }
+    if bola.x > width() - bola.raio { bola.x = width() - bola.raio; bola.vx = -abs(bola.vx) }
+    if bola.y > height() - bola.raio {
+        bola.y = height() - bola.raio
+        bola.vy = -abs(bola.vy) * 0.9
+    }
+}
+
+window("Bolas", 560, 400)
+for i in 0..6 { nova(280, 100) }
+
+while frame(16) {
+    if clicked() { nova(mouse_x(), mouse_y()) }
+    clear(black)
+    for bola in bolas {
+        anda(bola)
+        circle(bola.x, bola.y, bola.raio, bola.cor)
+    }
+    label(12, 10, "{len(bolas)} bolas. Clica para pôr mais.", 16, gray)
+}

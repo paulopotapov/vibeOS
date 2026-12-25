@@ -1,0 +1,23 @@
+# Adivinha o número em que o computador está a pensar.
+
+let segredo = random(100) + 1
+let tentativas = 0
+
+print("Pensei num número de 1 a 100.")
+loop {
+    let resposta = input("Qual é? ")
+    if not is_number(resposta) {
+        print("Isso não é um número.")
+        continue
+    }
+    tentativas += 1
+    let palpite = int(float(resposta))
+    if palpite < segredo {
+        print("É maior.")
+    } else if palpite > segredo {
+        print("É menor.")
+    } else {
+        print("Acertaste em {tentativas} tentativas!")
+        break
+    }
+}

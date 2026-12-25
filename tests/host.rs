@@ -12,6 +12,23 @@ mod editor;
 mod elf;
 #[path = "../src/heap.rs"]
 mod heap;
+/// O compilador da linguagem, sem a parte que só corre dentro do vibeOS.
+mod vibe {
+    #[path = "../../programs/vibe/arm.rs"]
+    mod arm;
+    #[path = "../../programs/vibe/builtins.rs"]
+    mod builtins;
+    #[path = "../../programs/vibe/compiler.rs"]
+    pub mod compiler;
+    #[path = "../../programs/vibe/lexer.rs"]
+    pub mod lexer;
+    #[path = "../../programs/vibe/parser.rs"]
+    pub mod parser;
+
+    pub fn compile(source: &str) -> Result<compiler::Compiled, lexer::Mistake> {
+        compiler::compile(&parser::parse(&lexer::split(source)?)?)
+    }
+}
 
 /// Números que parecem ao acaso mas são sempre os mesmos.
 struct Random(u64);
@@ -811,11 +828,12 @@ mod editor_tests {
     #[test]
     fn colors() {
         let line = r#"let x = "a // b"; // fim 12"#;
-        let inks = inks(line);
+        let inks = inks("a.rs", line);
         assert_eq!(inks.len(), line.chars().count());
         assert_eq!((inks[0], inks[4], inks[10], inks[16], inks[18]), (Ink::Word, Ink::Plain, Ink::Text, Ink::Plain, Ink::Comment));
-        assert_eq!(super::editor::inks("mov x0, #42")[9], Ink::Number);
-        super::editor::inks("\"aberta \\");
+        assert_eq!(super::editor::inks("a.s", "mov x0, #42")[9], Ink::Number);
+        super::editor::inks("a.vibe", "\"aberta \\");
+        assert_eq!(super::editor::inks("a.vibe", "a #b")[2], Ink::Comment);
     }
 }
 
@@ -882,5 +900,57 @@ fn elf_is_never_trusted() {
                 assert!(segment.data.len() <= segment.size && segment.address.checked_add(segment.size).is_some());
             }
         }
+    }
+}
+
+#[test]
+fn vibe_compiles_or_explains() {
+    let sources = [
+        include_str!("vibe/contas.vibe"),
+        include_str!("vibe/funcoes.vibe"),
+        include_str!("vibe/listas.vibe"),
+        include_str!("vibe/lixo.vibe"),
+        include_str!("../programs/exemplos/ola.vibe"),
+        include_str!("../programs/exemplos/adivinha.vibe"),
+        include_str!("../programs/exemplos/bolas.vibe"),
+        include_str!("../programs/exemplos/tijolos.vibe"),
+        include_str!("../programs/exemplos/fractal.vibe"),
+    ];
+    let mut random = Random(11);
+    let odd = ["(", ")", "{", "}", "[", "]", "\"", "\n", "=", "==", "-", "..", ".", ",", ":", " fn ", " let ", " if ", " in ", " 1.5 ", "é", "#", " return "];
+    for source in sources {
+        if let Err(mistake) = vibe::compile(source) {
+            panic!("linha {}: {}", mistake.line, mistake.text);
+        }
+        // Estragados ao calhas, têm de dar um erro ou compilar, nunca rebentar.
+        let lines: Vec<&str> = source.lines().collect();
+        for _ in 0..1500 {
+            let mut broken: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+            for _ in 0..1 + random.below(3) {
+                let at = random.below(broken.len());
+                let mut letters: Vec<char> = broken[at].chars().collect();
+                let place = random.below(letters.len() + 1);
+                match random.below(5) {
+                    0 => letters.truncate(place),
+                    1 => drop(letters.drain(..place)),
+                    2 => broken[at] = lines[random.below(lines.len())].to_string(),
+                    3 => {
+                        letters.splice(place..place, odd[random.below(odd.len())].chars());
+                    }
+                    _ => drop(broken.remove(at)),
+                }
+                if at < broken.len() && letters.len() != broken[at].chars().count() {
+                    broken[at] = letters.into_iter().collect();
+                }
+            }
+            if let Err(mistake) = vibe::compile(&broken.join("\n")) {
+                assert!(mistake.line >= 1 && mistake.line as usize <= broken.len() + 1 && !mistake.text.is_empty());
+            }
+        }
+    }
+    // Muito fundo ou muito comprido também não.
+    for (start, middle, end) in [("(", "1", ")"), ("[", "1", "]"), ("-", "1", ""), ("not ", "true", ""), ("\"{", "1", "}\""), ("if true {", "", "}"), ("", "1", "+1"), ("", "a", ".b"), ("", "a", "[0]")] {
+        let source = format!("{}{middle}{}", start.repeat(20_000), end.repeat(20_000));
+        assert!(vibe::compile(&source).is_err());
     }
 }

@@ -20,11 +20,15 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 
 - **Ambiente de trabalho**: janelas que se arrastam, mudam de tamanho e ocupam o ecrã, doca, `Alt+Tab`, `Alt+F4`. Teclado português ou americano (`keyboard pt`, `keyboard us`).
 - **Apps**: Ficheiros, Editor, Terminal, Calculadora, Desenho, Cobra e Tarefas.
+- **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
+- **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
 - **Ficheiros com versões**: o disco guarda versões inteiras e volta a qualquer uma, com `save`, `versions` e `restore` ou no botão Versões. Apagar uma pasta guarda uma versão antes. Desligar a meio de uma escrita não estraga nada.
 - **Terminal**: histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
 - **Crashes à vista**: se o kernel parar, o motivo e os últimos acontecimentos aparecem no ecrã e na porta série.
 
-Ainda não tem: apps isoladas do kernel (uma app que faça um acesso inválido para tudo), rede, som, uso dos outros três CPUs, contas e permissões.
+As apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, quase sempre acaba só ela, mas não há nada que a impeça de estragar memória dos outros.
+
+Ainda não tem: rede, som, uso dos outros três CPUs, contas e permissões.
 
 ## Como está feito
 
@@ -33,7 +37,7 @@ Assembly, só onde o processador obriga ([porquê](ASSEMBLY_SCOPE.md)):
 - `boot.s` deixa só o CPU 0 continuar, entra em EL1, limpa `.bss`, prepara a pilha e chama `kernel_main`.
 - `mmu.s` liga a memória virtual.
 - `exceptions.s` trata `svc` e manda os erros do processador para uma pilha própria, onde o kernel ainda consegue explicar o que aconteceu.
-- `irq.s` guarda o estado completo da tarefa interrompida; `context_switch.s` troca de tarefa.
+- `irq.s` guarda o estado completo da tarefa interrompida e faz a entrada e a saída dos programas em EL0; `context_switch.s` troca de tarefa.
 - `demo_kernel.s` é a demonstração antiga, só em Assembly.
 
 Rust, em `src/`:
@@ -41,6 +45,7 @@ Rust, em `src/`:
 - **Base**: `machine` e `dtb` perguntam à VM que memória e dispositivos tem. `paging` constrói as tabelas: código que não se altera, dados que não se executam e uma página de guarda por baixo de cada pilha. `heap` reserva e liberta memória.
 - **Tarefas**: `scheduler` corre a tarefa que menos CPU gastou e o relógio obriga-as a trocar 100 vezes por segundo. `sync` guarda o que várias usam.
 - **Ficheiros**: `fs` nunca escreve por cima do que está em uso (copy-on-write) e confirma uma soma de cada bloco que lê. `disk` e `virtio` falam com o disco.
+- **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos e `vibe/` é o compilador da linguagem.
 - **Ecrã**: `gpu` e `input` são os drivers; `canvas` desenha; `font` são letras próprias, feitas de traços; `desktop` junta as janelas. Cada app em `src/apps/` corre na sua tarefa e pinta a sua janela: se encravar, o resto continua e o segundo clique em fechar acaba com ela.
 - **Texto**: `editor` é o núcleo comum ao editor da janela e ao do terminal. `screen` é o ecrã de um terminal. `keyboard` e `keys` transformam teclas em letras.
 
@@ -52,6 +57,8 @@ make test           # as peças que não precisam de VM
 make smoke          # arranque, terminal, relógio, preempção e tarefas
 make smoke-disk     # ficheiros, versões, editor e cortes de energia
 make smoke-desktop  # usa as apps com o rato e o teclado e vê o ecrã
+make smoke-programs # programas isolados, e tudo o que não conseguem estragar
+make smoke-vibe     # a linguagem e os seus erros
 make smoke-log      # erros com nome e o que aparece em cada tipo de crash
 make smoke-asm      # a demonstração antiga
 ```

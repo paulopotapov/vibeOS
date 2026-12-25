@@ -46,7 +46,16 @@ pub fn round(x: f64) -> f64 {
     if x < 0.0 { -whole } else { whole }
 }
 
+/// Raiz quadrada. O processador tem uma instrução para isso, que acerta sempre.
+#[cfg(target_arch = "aarch64")]
+pub fn sqrt(x: f64) -> f64 {
+    let result: f64;
+    unsafe { core::arch::asm!("fsqrt {result:d}, {x:d}", result = lateout(vreg) result, x = in(vreg) x, options(pure, nomem, nostack)) };
+    result
+}
+
 /// Raiz quadrada pelo método de Newton, a partir de uma aproximação do expoente.
+#[cfg(not(target_arch = "aarch64"))]
 pub fn sqrt(x: f64) -> f64 {
     if x < 0.0 || x.is_nan() {
         return f64::NAN;

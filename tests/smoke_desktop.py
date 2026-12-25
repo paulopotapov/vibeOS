@@ -113,6 +113,22 @@ def editor(vm: Desktop) -> None:
     check("e não guardou", vm.run("cat janela.txt") == "da janela\nsegundaç\n")
 
 
+def programs(vm: Desktop) -> None:
+    """Escrever um programa no editor e corrê-lo dali."""
+    vm.save("cor.vibe", 'window("Cores", 300, 200)\nlet x = 0\nwhile frame(16) {\nif clicked() { x = mouse_x() }\nclear(0x123456)\nrect(x, 0, 20, 200, 0xfedcba)\n}\nprint("adeus", x)\nsave("fim.txt", x)')
+    opening(vm, "Editor", lambda: vm.run("open cor.vibe"))
+    opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    eventually("o programa pinta a janela", lambda: vm.picture().count(0xFEDCBA, (0, 0, 1280, 700)) == 20 * 200)
+    x, y = vm.window()
+    vm.click(x + 100, y + 50)
+    eventually("e recebe os cliques", lambda: vm.picture().at(x + 110, y + 100) == 0xFEDCBA)
+    vm.click(x + 18, y - 16)
+    eventually("fecha e segue até ao fim", lambda: "100" in vm.run("cat fim.txt"))
+    eventually("o terminal passa para a frente", lambda: corner(vm) not in (None, (x, y)))
+    close(vm, "Terminal")
+    close(vm, "Editor")
+
+
 def browser(vm: Desktop) -> None:
     vm.run("mkdir aaa")
     vm.run("write aaa/dentro.txt x")
@@ -212,6 +228,7 @@ def main() -> None:
         calculator(vm)
         terminal(vm)
         editor(vm)
+        programs(vm)
         browser(vm)
         paint(vm)
         snake(vm)

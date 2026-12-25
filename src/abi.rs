@@ -34,6 +34,12 @@ pub const RANDOM: u64 = 13;
 /// date(): segundos desde 1970.
 pub const DATE: u64 = 14;
 
+/// code(instruções, tamanho): copia-as para um sítio onde se podem executar, e onde
+/// já não se podem mudar. Devolve onde.
+pub const CODE: u64 = 15;
+/// stack_limit(): o endereço mais baixo da pilha.
+pub const STACK_LIMIT: u64 = 16;
+
 /// Formas para `DRAW`.
 pub const FILL: u64 = 0;
 /// A mesma coisa, com cantos redondos.

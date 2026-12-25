@@ -1,0 +1,94 @@
+# Parte os tijolos todos. A raquete anda com as setas ou com o rato.
+
+let LARGURA = 520
+let ALTURA = 420
+let COLUNAS = 10
+let LINHAS = 5
+let cores = [red, orange, yellow, green, blue]
+
+let tijolos = fill(COLUNAS * LINHAS, true)
+let raquete = 220.0
+let x = 260.0
+let y = 300.0
+let vx = 2.5
+let vy = -4.0
+let pontos = 0
+let vidas = 3
+let parada = true
+
+fn recomeca() {
+    x = raquete + 40
+    y = ALTURA - 40
+    vx = float(random(5) - 2) + 0.5
+    vy = -4
+    parada = true
+}
+
+fn bate_nos_tijolos() {
+    let coluna = floor(x / 52)
+    let linha = floor((y - 50) / 22)
+    if linha < 0 or linha >= LINHAS or coluna < 0 or coluna >= COLUNAS { return }
+    let qual = linha * COLUNAS + coluna
+    if tijolos[qual] {
+        tijolos[qual] = false
+        pontos += 10
+        vy = -vy
+    }
+}
+
+fn joga() {
+    x += vx
+    y += vy
+    if x < 6 { vx = abs(vx) }
+    if x > LARGURA - 6 { vx = -abs(vx) }
+    if y < 36 { vy = abs(vy) }
+    # Bater na ponta da raquete manda a bola mais para o lado.
+    if vy > 0 and y > ALTURA - 32 and y < ALTURA - 16 and x > raquete - 6 and x < raquete + 86 {
+        vy = -abs(vy) - 0.1
+        vx = (x - raquete - 40) / 9
+    }
+    bate_nos_tijolos()
+    if y > ALTURA {
+        vidas -= 1
+        recomeca()
+    }
+}
+
+window("Tijolos", LARGURA, ALTURA)
+recomeca()
+while frame(16) {
+    let tecla = key()
+    while tecla != "" {
+        if tecla == "left" { raquete -= 30 }
+        if tecla == "right" { raquete += 30 }
+        if tecla == " " { parada = false }
+        tecla = key()
+    }
+    if mouse_down() { raquete = mouse_x() - 40 }
+    if clicked() { parada = false }
+    raquete = max(0, min(LARGURA - 80, raquete))
+
+    let acabou = vidas == 0 or not tijolos.contains(true)
+    if parada { x = raquete + 40 } else if not acabou { joga() }
+
+    clear(black)
+    for i in 0..len(tijolos) {
+        if tijolos[i] {
+            box(i % COLUNAS * 52 + 2, i / COLUNAS * 22 + 52, 48, 18, cores[i / COLUNAS])
+        }
+    }
+    box(raquete, ALTURA - 24, 80, 12, white)
+    circle(x, y, 6, yellow)
+    label(12, 10, "{pontos} pontos", 16, white)
+    label(LARGURA - 90, 10, "{vidas} vidas", 16, white)
+    if acabou {
+        label(150, 200, mensagem(), 32, white)
+    } else if parada {
+        label(140, 220, "Espaço ou clique para começar", 16, gray)
+    }
+}
+
+fn mensagem() -> text {
+    if vidas == 0 { return "Fim do jogo" }
+    return "Ganhaste!"
+}

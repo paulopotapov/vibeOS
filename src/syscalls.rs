@@ -11,7 +11,7 @@ use crate::desktop::{self, Event, Window};
 use crate::fs;
 use crate::keys::Key;
 use crate::line::History;
-use crate::program::{Frame, Program};
+use crate::program::{self, Frame, Program};
 use crate::terminal::{self, Keyboard};
 use crate::{clock, files, scheduler};
 
@@ -75,6 +75,10 @@ pub fn answer(frame: &mut Frame) -> i64 {
         }),
         DRAW => draw(program, a, (b as i32, (b >> 32) as i32), (c as i32, (c >> 32) as i32), d as u32 & 0xff_ffff, e, f),
         RANDOM => Ok((clock::random() >> 1) as i64),
+        CODE => program.copy(a, b, MAX_FILE).and_then(|code| {
+            program.add_code(&code).map(|address| address as i64).ok_or(NO_ROOM)
+        }),
+        STACK_LIMIT => Ok(program::STACK_BOTTOM as i64),
         DATE => Ok(clock::date() as i64),
         _ => Err(BAD_ARGUMENT),
     };

@@ -1,242 +1,66 @@
-//! O lado dos programas: pede coisas ao kernel e dá-lhes uma forma cómoda.
-//! Um programa começa por `mod vibe;` e uma função `#[no_mangle] fn main()`.
-#![allow(dead_code)]
+//! A linguagem do vibeOS: compila um ficheiro .vibe para código de máquina, na
+//! memória, e corre-o logo.
+#![no_std]
+#![no_main]
 
 extern crate alloc;
 
+#[macro_use]
+mod system;
+#[path = "vibe/arm.rs"]
+mod arm;
+#[path = "vibe/builtins.rs"]
+mod builtins;
+#[path = "vibe/compiler.rs"]
+mod compiler;
+#[path = "vibe/lexer.rs"]
+mod lexer;
+#[path = "../src/maths.rs"]
+#[allow(dead_code)]
+mod maths;
+#[path = "vibe/parser.rs"]
+mod parser;
+#[path = "vibe/runtime.rs"]
+mod runtime;
+
 use alloc::string::String;
-use alloc::vec::Vec;
-use core::alloc::{GlobalAlloc, Layout};
-use core::arch::{asm, global_asm};
-use core::fmt;
-use core::ptr::{null_mut, NonNull};
+use lexer::Mistake;
+use system::abi;
 
-#[path = "../src/abi.rs"]
-pub mod abi;
-#[path = "../src/heap.rs"]
-mod heap;
-
-use abi::*;
-
-global_asm!(
-    ".section .text.start, \"ax\"",
-    ".global _start",
-    "_start:",
-    "bl {start}",
-    start = sym start,
-);
-
-extern "C" fn start() -> ! {
-    unsafe extern "Rust" {
-        fn main();
-    }
-    unsafe { main() };
-    exit(0)
+fn compile(source: &str) -> Result<compiler::Compiled, Mistake> {
+    let program = parser::parse(&lexer::split(source)?)?;
+    compiler::compile(&program)
 }
 
-pub fn call(number: u64, arguments: [u64; 6]) -> i64 {
-    let result;
-    let [a, b, c, d, e, f] = arguments;
-    unsafe {
-        asm!("svc #0", in("x8") number, inlateout("x0") a => result, in("x1") b, in("x2") c, in("x3") d, in("x4") e, in("x5") f, options(nostack))
+#[no_mangle]
+fn main() {
+    let arguments = system::arguments();
+    // Entre aspas, o nome pode ter espaços.
+    let (name, rest) = match arguments.strip_prefix('"').and_then(|text| text.split_once('"')) {
+        Some(found) => found,
+        None => arguments.split_once(' ').unwrap_or((&arguments, "")),
     };
-    result
-}
-
-fn check(result: i64) -> Result<u64, i64> {
-    if result < 0 { Err(result) } else { Ok(result as u64) }
-}
-
-pub fn exit(code: i64) -> ! {
-    call(EXIT, [code as u64, 0, 0, 0, 0, 0]);
-    unreachable!()
-}
-
-pub fn write(text: &str) {
-    // Aos bocados que o kernel aceita, sempre entre dois caracteres.
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut end = rest.len().min(60_000);
-        while !rest.is_char_boundary(end) {
-            end -= 1;
-        }
-        call(WRITE, [rest.as_ptr() as u64, end as u64, 0, 0, 0, 0]);
-        rest = &rest[end..];
+    if name.is_empty() {
+        println!("Diz que ficheiro queres correr, por exemplo: vibe jogo.vibe");
+        println!("Em /exemplos há alguns, e linguagem.md explica como se escrevem.");
+        return;
     }
-}
-
-struct Output;
-
-impl fmt::Write for Output {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        write(text);
-        Ok(())
-    }
-}
-
-pub fn print(content: fmt::Arguments<'_>) {
-    // Juntar primeiro, para a linha sair de uma vez.
-    write(&alloc::fmt::format(content));
-}
-
-#[macro_export]
-macro_rules! println {
-    () => { $crate::vibe::write("\n") };
-    ($($content:tt)*) => { $crate::vibe::print(format_args!("{}\n", format_args!($($content)*))) };
-}
-
-pub fn arguments() -> String {
-    let mut data = alloc::vec![0; 4096];
-    let len = call(ARGUMENTS, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0]).max(0) as usize;
-    data.truncate(len);
-    String::from_utf8_lossy(&data).into_owned()
-}
-
-/// Espera por uma linha escrita no terminal.
-pub fn read_line() -> Option<String> {
-    let mut data = alloc::vec![0; 4096];
-    let len = check(call(READ_LINE, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0])).ok()?;
-    data.truncate(len as usize);
-    String::from_utf8(data).ok()
-}
-
-pub fn sleep(milliseconds: u64) {
-    call(SLEEP, [milliseconds, 0, 0, 0, 0, 0]);
-}
-
-/// Milissegundos desde que se ligou.
-pub fn time() -> u64 {
-    call(TIME, [0; 6]) as u64
-}
-
-/// Segundos desde 1970.
-pub fn date() -> u64 {
-    call(DATE, [0; 6]) as u64
-}
-
-pub fn random(limit: u64) -> u64 {
-    call(RANDOM, [0; 6]) as u64 % limit.max(1)
-}
-
-pub fn read_file(name: &str) -> Result<Vec<u8>, i64> {
-    let read = |data: &mut Vec<u8>| {
-        check(call(FILE_READ, [name.as_ptr() as u64, name.len() as u64, data.as_mut_ptr() as u64, data.len() as u64, 0, 0]))
+    let source = match system::read_file(name).map(String::from_utf8) {
+        Ok(Ok(source)) => source,
+        Ok(Err(_)) => stop("este ficheiro não é texto"),
+        Err(abi::NOT_FOUND) => stop("não encontro esse ficheiro"),
+        Err(_) => stop("não consigo ler esse ficheiro"),
     };
-    let mut data = Vec::new();
-    // Primeiro só o tamanho. Pode crescer entretanto, por isso confirma-se.
-    loop {
-        let size = read(&mut data)? as usize;
-        if size <= data.len() {
-            data.truncate(size);
-            return Ok(data);
+    match compile(&source) {
+        Ok(program) => {
+            drop(source);
+            runtime::run(name, program, rest.split_whitespace().map(String::from).collect());
         }
-        data.resize(size, 0);
+        Err(Mistake { line, text }) => stop(&alloc::format!("{name}, linha {line}: {text}")),
     }
 }
 
-pub fn write_file(name: &str, data: &[u8]) -> Result<(), i64> {
-    let arguments = [name.as_ptr() as u64, name.len() as u64, data.as_ptr() as u64, data.len() as u64, 0, 0];
-    check(call(FILE_WRITE, arguments)).map(drop)
-}
-
-/// A janela do programa. Só pode haver uma.
-pub struct Window {
-    pub width: i32,
-    pub height: i32,
-}
-
-/// (tipo, a, b), como em `abi::split_event`.
-pub type Event = (u64, i32, i32);
-
-fn pair(a: i32, b: i32) -> u64 {
-    a as u32 as u64 | (b as u32 as u64) << 32
-}
-
-impl Window {
-    pub fn open(title: &str, width: i32, height: i32) -> Result<Self, i64> {
-        check(call(WINDOW_OPEN, [title.as_ptr() as u64, title.len() as u64, width as u64, height as u64, 0, 0]))?;
-        Ok(Self { width, height })
-    }
-
-    /// Espera pelo próximo acontecimento, no máximo este tempo.
-    pub fn wait(&mut self, milliseconds: u64) -> Option<Event> {
-        let event = split_event(call(WINDOW_EVENT, [milliseconds, 0, 0, 0, 0, 0]).max(0) as u64);
-        if event.0 == EVENT_RESIZED {
-            (self.width, self.height) = (event.1, event.2);
-        }
-        (event.0 != 0).then_some(event)
-    }
-
-    pub fn show(&self) {
-        call(WINDOW_SHOW, [0; 6]);
-    }
-
-    fn draw(&self, shape: u64, from: (i32, i32), to: (i32, i32), color: u32) {
-        call(DRAW, [shape, pair(from.0, from.1), pair(to.0, to.1), color.into(), 0, 0]);
-    }
-
-    pub fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        self.draw(FILL, (x, y), (width, height), color);
-    }
-
-    pub fn rounded(&self, x: i32, y: i32, width: i32, height: i32, color: u32) {
-        self.draw(ROUNDED, (x, y), (width, height), color);
-    }
-
-    pub fn circle(&self, x: i32, y: i32, radius: i32, color: u32) {
-        self.draw(CIRCLE, (x, y), (radius, 0), color);
-    }
-
-    pub fn line(&self, from: (i32, i32), to: (i32, i32), color: u32) {
-        self.draw(LINE, from, to, color);
-    }
-
-    /// Cada letra tem metade da altura de largura.
-    pub fn text(&self, x: i32, y: i32, height: i32, color: u32, text: &str) {
-        call(DRAW, [TEXT, pair(x, y), pair(0, height), color.into(), text.as_ptr() as u64, text.len() as u64]);
-    }
-
-    /// Uma imagem inteira de uma vez, um número 0xRRGGBB por ponto.
-    pub fn pixels(&self, x: i32, y: i32, width: i32, pixels: &[u32]) {
-        let height = pixels.len() as i32 / width.max(1);
-        let len = (width * height) as u64;
-        call(DRAW, [PIXELS, pair(x, y), pair(width, height), 0, pixels.as_ptr() as u64, len]);
-    }
-}
-
-/// A memória do programa: pede ao kernel aos bocados e reparte-a aqui. Só há um fio
-/// de execução, por isso não é preciso fechar nada.
-struct Allocator;
-
-static mut HEAP: heap::Heap = heap::Heap::new();
-const CHUNK: usize = 256 << 10;
-
-#[global_allocator]
-static ALLOCATOR: Allocator = Allocator;
-
-unsafe impl GlobalAlloc for Allocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let heap = unsafe { &mut *(&raw mut HEAP) };
-        if let Some(found) = heap.allocate(layout.size(), layout.align()) {
-            return found.as_ptr();
-        }
-        let size = (layout.size() + layout.align() + 4096).max(CHUNK).next_multiple_of(4096);
-        let start = call(MEMORY, [size as u64, 0, 0, 0, 0, 0]);
-        if start < 0 {
-            return null_mut();
-        }
-        unsafe { heap.add(start as usize, start as usize + size) };
-        heap.allocate(layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr)
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, _: Layout) {
-        unsafe { (*(&raw mut HEAP)).free(NonNull::new_unchecked(pointer)) };
-    }
-}
-
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    // Sem pedir memória: pode ser por falta dela que se está aqui.
-    let _ = fmt::Write::write_fmt(&mut Output, format_args!("O programa parou: {info}\n"));
-    exit(101)
+fn stop(reason: &str) -> ! {
+    println!("{reason}");
+    system::exit(1)
 }

@@ -46,9 +46,36 @@ fn is_blank(disk: &mut Disk) -> bool {
 
 fn format(disk: Disk) -> Files {
     match Fs::format(disk, clock::date) {
-        Ok(fs) => Files::Open(fs),
+        Ok(mut fs) => {
+            // Um disco novo já traz por onde começar. Se não couber, fica sem isso.
+            let _ = add_examples(&mut fs);
+            Files::Open(fs)
+        }
         Err(error) => Files::Closed(None, error),
     }
+}
+
+macro_rules! example {
+    ($name:literal) => {
+        ($name, include_str!(concat!("../programs/exemplos/", $name)))
+    };
+}
+
+const EXAMPLES: [(&str, &str); 6] = [
+    example!("linguagem.md"),
+    example!("ola.vibe"),
+    example!("adivinha.vibe"),
+    example!("bolas.vibe"),
+    example!("tijolos.vibe"),
+    example!("fractal.vibe"),
+];
+
+/// Põe os exemplos em /exemplos. Os que já lá estiverem ficam como novos.
+pub fn add_examples(fs: &mut Fs<Disk>) -> Result<(), Error> {
+    if fs.stat("/exemplos").is_err() {
+        fs.make_directory("/exemplos")?;
+    }
+    EXAMPLES.iter().try_for_each(|(name, text)| fs.write(&alloc::format!("/exemplos/{name}"), text.as_bytes()))
 }
 
 /// Usa os ficheiros. Mais nenhuma tarefa lhes mexe até `action` acabar.
