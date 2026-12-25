@@ -41,6 +41,11 @@ MISTAKES = [
     ("[1].map(n => print(n))", 1, "isto não dá nenhum valor; para só fazer algo com cada coisa usa for"),
     ("print([1].map())", 1, "map recebe uma lista e o que fazer a cada coisa, como em map(notas, nota => nota > 9)"),
     ("struct P { x: int }\nlet a = [P { x: 1 }]\na.sort(p => p)", 3, "só se ordena por números ou por textos e isto é P"),
+    ("match 3 { }", 1, "este match não tem nenhum caso, como 1 => print(\"um\")"),
+    ("match 3 {\n1 => print(1)\n\"a\" => print(2)\n}", 3, "não se pode fazer esta conta entre int e text"),
+    ("match 3 {\nelse => print(1)\n1 => print(2)\n}", 3, "esperava o fim do match, porque else é o último caso, e apareceu 1"),
+    ("fn f(n: int) -> int { match n { 1 => return 2 } }", 1, "a função f pode chegar ao fim sem devolver nada"),
+    ("match 1 {\n1 => print(1)", 1, "falta fechar a chaveta deste match"),
     # Estes só se veem a correr.
     ("let a = [\"x\": 1]\nprint(a[\"y\"])", 2, "não há \"y\" neste dicionário; get(dicionário, chave, valor) dá outro valor quando falta"),
     ("let a = 0\nprint(1)\nprint(1 / a)", 3, "não se pode dividir por zero"),

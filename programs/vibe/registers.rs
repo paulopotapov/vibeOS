@@ -180,6 +180,7 @@ impl Walk<'_> {
                 self.close();
             }
             StatementKind::Return(Some(value)) | StatementKind::Do(value) => self.expression(value),
+            StatementKind::Block(block) => self.inner_block(block),
             StatementKind::Kept(statement) => self.statement(statement),
             StatementKind::Use(_) | StatementKind::Break | StatementKind::Continue | StatementKind::Return(None) => {}
         }
@@ -250,7 +251,7 @@ pub fn changed(program: &Program) -> BTreeSet<&str> {
                     cases.iter().for_each(|(_, block)| look(block, names));
                     look(otherwise, names);
                 }
-                StatementKind::While(_, block) | StatementKind::Loop(block) | StatementKind::Count(_, _, _, _, block) | StatementKind::Each(_, _, _, block) => look(block, names),
+                StatementKind::Block(block) | StatementKind::While(_, block) | StatementKind::Loop(block) | StatementKind::Count(_, _, _, _, block) | StatementKind::Each(_, _, _, block) => look(block, names),
                 _ => {}
             }
         }

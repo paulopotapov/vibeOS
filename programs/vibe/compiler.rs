@@ -1084,6 +1084,7 @@ impl Compiler {
                 LEAVE.into_iter().for_each(|instruction| self.emit(instruction));
                 return Ok(true);
             }
+            StatementKind::Block(block) => return self.inner_block(block),
             StatementKind::Kept(statement) => {
                 // Só para saber de que tipo é: passa-se por cima.
                 let skip = self.hole(b(0));

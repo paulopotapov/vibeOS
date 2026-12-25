@@ -57,6 +57,12 @@ As variáveis de fora de tudo são vistas em todas as funções.
     for nota in notas { print(nota) }
     for i, nota in notas { print(i, nota) }        # com o lugar, do 0 em diante
     for nome, idade in idades { print(nome, idade) }
+    match tecla {                     # um caso só, o primeiro que servir
+        "left", "a" => x -= 1
+        "right" => { x += 1 }
+        else => print("?")
+    }
+    match nota { 0..10 => print("mau"); 10..=20 => print("bom") }
     loop { break }                    # break sai, continue passa à volta seguinte
 
 ## Funções e estruturas

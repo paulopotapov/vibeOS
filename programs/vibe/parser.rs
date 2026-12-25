@@ -110,6 +110,8 @@ pub enum StatementKind {
     Continue,
     Return(Option<Expr>),
     Do(Expr),
+    /// Instruções com variáveis só delas.
+    Block(Block),
     /// Um `let` que já se fez: a variável existe e fica como está. Ver `reload.rs`.
     Kept(Box<Statement>),
 }
@@ -138,15 +140,15 @@ pub struct Program {
     pub main: Block,
 }
 
-const KEYWORDS: [&str; 18] = [
-    "let", "fn", "struct", "if", "else", "while", "loop", "for", "in", "break", "continue", "return", "true", "false", "and", "or", "not", "use",
+const KEYWORDS: [&str; 19] = [
+    "match", "let", "fn", "struct", "if", "else", "while", "loop", "for", "in", "break", "continue", "return", "true", "false", "and", "or", "not", "use",
 ];
 
 /// Até onde podem ir coisas dentro de coisas, para não encher a pilha.
 const MAX_DEPTH: usize = 80;
 
 pub fn parse(tokens: &[Placed]) -> Result<Program> {
-    let mut parser = Parser { tokens, at: 0, depth: 0, no_structures: false };
+    let mut parser = Parser { tokens, at: 0, depth: 0, no_structures: false, no_arrows: false };
     let mut program = Program::default();
     loop {
         parser.skip_newlines();
@@ -166,6 +168,8 @@ struct Parser<'a> {
     depth: usize,
     /// Na condição de um `if`, a chaveta abre o bloco e não uma estrutura.
     no_structures: bool,
+    /// Num caso de um `match`, a seta vem depois do valor.
+    no_arrows: bool,
 }
 
 type Result<T> = core::result::Result<T, Mistake>;
@@ -331,7 +335,7 @@ impl Parser<'_> {
             Token::Name(name) => name.clone(),
             _ => String::new(),
         };
-        let known = ["let", "if", "while", "loop", "for", "break", "continue", "return", "fn", "struct", "use"].contains(&word.as_str());
+        let known = ["match", "let", "if", "while", "loop", "for", "break", "continue", "return", "fn", "struct", "use"].contains(&word.as_str());
         self.at += usize::from(known);
         let kind = match word.as_str() {
             "let" => {
@@ -379,6 +383,7 @@ impl Parser<'_> {
                 };
                 return Ok(Statement { line, kind });
             }
+            "match" => return self.choice(line),
             "break" => StatementKind::Break,
             "continue" => StatementKind::Continue,
             "return" => {
@@ -412,6 +417,90 @@ impl Parser<'_> {
             Token::Newline | Token::Symbol(";" | "}") | Token::End => Ok(Statement { line, kind }),
             _ => self.unexpected("o fim da linha"),
         }
+    }
+
+    /// `match valor { 1, 2 => ..., 3..=9 => ..., else => ... }` é uma fila de `if`, com o
+    /// valor feito uma vez só.
+    fn choice(&mut self, line: u32) -> Result<Statement> {
+        let value = self.condition()?;
+        self.skip_newlines();
+        self.expect("{")?;
+        let subject = || Box::new(Expr { line, kind: ExprKind::Name(String::new()) });
+        let mut cases = Vec::new();
+        let mut otherwise = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.accept("}") {
+                break;
+            }
+            if matches!(self.token(), Token::End) {
+                return mistake(line, "falta fechar a chaveta deste match");
+            }
+            if self.accept_word("else") {
+                self.expect("=>")?;
+                otherwise = self.case()?;
+                self.skip_newlines();
+                if !self.accept("}") {
+                    return self.unexpected("o fim do match, porque else é o último caso,");
+                }
+                break;
+            }
+            let mut condition: Option<Expr> = None;
+            let mut count = 0;
+            loop {
+                count += 1;
+                if count > 100 {
+                    return mistake(line, "este caso tem valores a mais");
+                }
+                let line = self.line();
+                let compare = |operator, value| Expr { line, kind: ExprKind::Binary(operator, subject(), Box::new(value)) };
+                let first = self.pattern()?;
+                let inclusive = self.accept("..=");
+                let one = if inclusive || self.accept("..") {
+                    let last = compare(if inclusive { Operator::LessOrEqual } else { Operator::Less }, self.pattern()?);
+                    Expr { line, kind: ExprKind::Binary(Operator::And, Box::new(compare(Operator::GreaterOrEqual, first)), Box::new(last)) }
+                } else {
+                    compare(Operator::Equal, first)
+                };
+                condition = Some(match condition {
+                    Some(before) => Expr { line, kind: ExprKind::Binary(Operator::Or, Box::new(before), Box::new(one)) },
+                    None => one,
+                });
+                if !self.accept(",") {
+                    break;
+                }
+                self.skip_newlines();
+            }
+            self.expect("=>")?;
+            cases.extend(condition.map(|condition| Ok((condition, self.case()?))).transpose()?);
+            if cases.len() > 400 {
+                return mistake(line, "este match tem casos a mais");
+            }
+        }
+        if cases.is_empty() {
+            return mistake(line, "este match não tem nenhum caso, como 1 => print(\"um\")");
+        }
+        let block = Vec::from([
+            Statement { line, kind: StatementKind::Let(String::new(), None, value) },
+            Statement { line, kind: StatementKind::If(cases, otherwise) },
+        ]);
+        Ok(Statement { line, kind: StatementKind::Block(block) })
+    }
+
+    fn pattern(&mut self) -> Result<Expr> {
+        let outside = core::mem::replace(&mut self.no_arrows, true);
+        let value = self.expression();
+        self.no_arrows = outside;
+        value
+    }
+
+    /// O que se faz num caso: um bloco, ou uma instrução só.
+    fn case(&mut self) -> Result<Block> {
+        self.skip_newlines();
+        if matches!(self.token(), Token::Symbol("{")) {
+            return self.block();
+        }
+        self.deeper(|parser| Ok(Vec::from([parser.statement()?])))
     }
 
     fn expression(&mut self) -> Result<Expr> {
@@ -581,7 +670,7 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Result<Expr> {
         let line = self.line();
-        if let Some(names) = self.arrow_names() {
+        if let Some(names) = if self.no_arrows { None } else { self.arrow_names() } {
             self.skip_newlines();
             let body = self.deeper(Self::expression)?;
             return Ok(Expr { line, kind: ExprKind::Arrow(names, Box::new(body)) });
@@ -641,7 +730,7 @@ impl Parser<'_> {
             match piece {
                 Piece::Plain(text) => parts.push(Expr { line, kind: ExprKind::Text(text) }),
                 Piece::Code(tokens) => {
-                    let mut inside = Parser { tokens: &tokens, at: 0, depth: self.depth + 1, no_structures: false };
+                    let mut inside = Parser { tokens: &tokens, at: 0, depth: self.depth + 1, no_structures: false, no_arrows: false };
                     parts.push(inside.deeper(|parser| parser.expression())?);
                     inside.skip_newlines();
                     if !matches!(inside.token(), Token::End) {

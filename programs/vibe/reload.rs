@@ -22,6 +22,7 @@ fn is_frames(statement: &Statement) -> bool {
         block.iter().any(|statement| match &statement.kind {
             StatementKind::Let(_, _, value) | StatementKind::Do(value) | StatementKind::Assign(_, _, value) => shows(value),
             StatementKind::If(cases, otherwise) => cases.iter().any(|(condition, block)| shows(condition) || any(block)) || any(otherwise),
+            StatementKind::Block(block) => any(block),
             _ => is_frames(statement),
         })
     }

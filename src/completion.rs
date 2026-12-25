@@ -112,8 +112,8 @@ pub const FUNCTIONS: &[(&str, &str)] = &[
     ("write", "(valores)"),
 ];
 
-const WORDS: [&str; 31] = [
-    "and", "bool", "break", "continue", "else", "false", "for", "if", "in", "let", "loop", "not", "or", "return", "struct",
+const WORDS: [&str; 32] = [
+    "and", "bool", "break", "continue", "else", "false", "for", "if", "in", "let", "loop", "match", "not", "or", "return", "struct",
     "true", "use", "while", "pi", "black", "white", "gray", "red", "green", "blue", "yellow", "orange", "purple", "pink",
     "brown", "fn",
 ];

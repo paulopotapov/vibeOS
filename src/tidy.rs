@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 const INDENT: usize = 4;
 /// Palavras a que se segue um valor: um `(`, um `[` ou um `-` a seguir não é de uma conta.
-const WORDS: [&str; 11] = ["if", "else", "while", "for", "in", "return", "and", "or", "not", "let", "use"];
+const WORDS: [&str; 12] = ["match", "if", "else", "while", "for", "in", "return", "and", "or", "not", "let", "use"];
 /// Do mais comprido para o mais curto.
 const LONG_SYMBOLS: [&str; 14] = ["..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", ".."];
 

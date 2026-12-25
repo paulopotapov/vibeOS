@@ -127,7 +127,7 @@ class Programs:
             self.scopes[-1].append((name, "int"))
             return
         kind = dice.choice(["int", "int", "float", "bool"])
-        shape = dice.choice(["let", "let", "change", "change", "change", "list", "list", "field", "if", "for", "each", "while"] if depth else ["let", "change", "list", "field"])
+        shape = dice.choice(["let", "let", "change", "change", "change", "list", "list", "field", "if", "match", "for", "each", "while"] if depth else ["let", "change", "list", "field"])
         value, other = self.value(kind, 3)
         if kind == "float" and shape in ("let", "change", "list", "field"):
             # Sem isto, o que se multiplica vezes sem conta acabava em infinito.
@@ -161,6 +161,22 @@ class Programs:
             self.block(depth - 1, indent + 1)
             self.write(indent, "} else {", "else:")
             self.block(depth - 1, indent + 1)
+            self.write(indent, "}", None)
+        elif shape == "match":
+            subject, tested = self.value("int", 3)
+            subject, tested = f"{subject} % 6", f"R({tested}, 6)"
+            self.write(indent, f"match {subject} {{", f"m{indent} = {tested}")
+            word = "if"
+            for cases, test in dice.sample([("0", "== 0"), ("1, -1", "in (1, -1)"), ("2..5", "in range(2, 5)"), ("-9..=-3, 5", "in (-5, -4, -3, 5)"), ("FIXO / 18", "== 2")], 3):
+                self.write(indent + 1, f"{cases} => {{", None)
+                self.write(indent, None, f"{word} m{indent} {test}:")
+                self.block(depth - 1, indent + 2)
+                self.write(indent + 1, "}", None)
+                word = "elif"
+            self.write(indent + 1, "else => {", None)
+            self.write(indent, None, "else:")
+            self.block(depth - 1, indent + 2)
+            self.write(indent + 1, "}", None)
             self.write(indent, "}", None)
         elif shape == "while":
             name = "i" + self.new_name()
