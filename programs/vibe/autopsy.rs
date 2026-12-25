@@ -91,9 +91,10 @@ impl Scene<'_> {
         out
     }
 
-    /// Até onde já se chegou no que está fora das funções.
-    pub fn reached(&self, frame: usize) -> u32 {
-        self.calls(frame).last().map_or(0, |call| call.at)
+    /// Quantas funções estão a meio, a contar com o que está fora delas, e até onde se
+    /// chegou nisso.
+    pub fn reached(&self, frame: usize) -> (usize, u32) {
+        self.calls(frame).fold((0, 0), |(count, _), call| (count + 1, call.at))
     }
 
     /// Mostra tudo no terminal. Devolve o que valiam as variáveis da linha do erro, que

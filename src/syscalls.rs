@@ -170,11 +170,12 @@ pub fn answer(frame: &mut Frame) -> i64 {
             }
             0
         }),
-        VALUES => program.text(a, b).map(|text| {
-            if let Some(watch) = &program.watch {
+        VALUES => program.text(a, b).map(|text| match &program.watch {
+            Some(watch) => {
                 watch.profile.set_values(&text);
+                watch.profile.has_changed().into()
             }
-            0
+            None => 0,
         }),
         GIVEN => match terminal::given_part((b as usize).min(MAX_TEXT)) {
             Some(text) => program.give(&text, a, b),
@@ -273,7 +274,7 @@ fn read_line(program: &mut Program, address: u64, room: u64, prompt: (u64, u64))
 }
 
 fn watch(program: &mut Program, names: (u64, u64), places: (u64, u64), code: u64, line: u64) -> Answer {
-    if program.watch.is_some() || places.1 > MAX_FILE as u64 {
+    if places.1 > MAX_FILE as u64 {
         return Err(REFUSED);
     }
     let names = program.text(names.0, names.1)?;
@@ -289,8 +290,11 @@ fn watch(program: &mut Program, names: (u64, u64), places: (u64, u64), code: u64
     program.space.read(line as usize, 8, |part| address = part.as_ptr().cast::<u64>()).ok_or(BAD_ARGUMENT)?;
     // A memória de um programa nunca muda de sítio e só se devolve quando ele acaba.
     let watch = unsafe { Watch::new(names.collect(), code, places.collect(), address) };
-    let _guard = IrqGuard::new();
-    program.watch = Some(watch);
+    let old = {
+        let _guard = IrqGuard::new();
+        program.watch.replace(watch)
+    };
+    drop(old);
     Ok(0)
 }
 

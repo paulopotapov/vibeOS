@@ -37,6 +37,8 @@ mod music;
 mod parser;
 #[path = "vibe/registers.rs"]
 mod registers;
+#[path = "vibe/reload.rs"]
+mod reload;
 #[path = "vibe/runtime.rs"]
 mod runtime;
 #[path = "vibe/sources.rs"]
@@ -57,8 +59,10 @@ fn read(name: &str) -> Result<String, String> {
     }
 }
 
-fn compile(sources: &mut Sources, name: &str, source: &str) -> Result<compiler::Compiled, Mistake> {
-    compiler::compile(&sources.gather(name, source, &mut read)?)
+fn compile(sources: &mut Sources, name: &str, source: &str) -> Result<(parser::Program, compiler::Compiled), Mistake> {
+    let program = sources.gather(name, source, &mut read)?;
+    let compiled = compiler::compile(&program)?;
+    Ok((program, compiled))
 }
 
 /// Só confere o programa, sem o correr. O texto dele vem logo a seguir ao nome, porque
@@ -89,9 +93,9 @@ fn main() {
     let source = read(name).unwrap_or_else(|reason| stop(&alloc::format!("não consegui ler {name}: {reason}")));
     let mut sources = Sources::default();
     match compile(&mut sources, name, &source) {
-        Ok(program) => {
+        Ok((program, compiled)) => {
             drop(source);
-            runtime::run(sources.names, program, rest.split_whitespace().map(String::from).collect());
+            runtime::run(sources.names, program, compiled, rest.split_whitespace().map(String::from).collect());
         }
         Err(Mistake { line, text }) => {
             stop(&alloc::format!("{}{text}", sources::whereabouts(&sources.names, line)))

@@ -309,7 +309,9 @@ impl State {
             Ok(Some(node)) => {
                 self.known = Some(node);
                 self.editor.mark_saved();
-                self.message = Some(("Guardado.".to_string(), false));
+                // Quem tem uma janela aberta apanha a mudança a meio.
+                let live = self.is_vibe() && self.checker.mistake().is_none() && profile::of(&path).is_some_and(|profile| profile.is_running());
+                self.say(if live { "Guardado. O programa a correr muda já." } else { "Guardado." });
             }
             Ok(None) => {
                 self.warned = true;

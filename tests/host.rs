@@ -77,6 +77,8 @@ mod vibe {
     pub mod parser;
     #[path = "../../programs/vibe/registers.rs"]
     mod registers;
+    #[path = "../../programs/vibe/reload.rs"]
+    pub mod reload;
     #[path = "../../programs/vibe/sources.rs"]
     pub mod sources;
     use crate::abi;
@@ -1046,6 +1048,12 @@ fn vibe_compiles_or_explains() {
         if let Err(mistake) = vibe::compile(source) {
             panic!("linha {}: {}", mistake.line, mistake.text);
         }
+        // Os que têm janela podem trocar-se por si próprios a meio.
+        for (index, _) in source.lines().enumerate().filter(|(_, line)| line.starts_with("while frame(")) {
+            let parse = || vibe::sources::Sources::default().gather("a.vibe", source, &mut |_| Err(String::new())).ok().unwrap();
+            let (program, _) = vibe::reload::resume(&parse(), index as u32 + 1, parse()).unwrap();
+            assert!(vibe::compiler::compile(&program).is_ok());
+        }
         // Arrumado, o programa é o mesmo, e já não há mais nada para arrumar.
         let tidied = tidy::tidy(source).unwrap();
         let tokens = |source: &str| vibe::lexer::split_from(source, 1).unwrap().into_iter().map(|placed| placed.token).collect::<Vec<_>>();
@@ -1715,6 +1723,41 @@ fn notes_have_programs_that_work() {
         }
     }
     assert_eq!(count, 9);
+}
+
+#[test]
+fn programs_go_on_after_a_change() {
+    use vibe::parser::{Program, StatementKind};
+    let parse = |source: &str| vibe::sources::Sources::default().gather("a.vibe", source, &mut |_| Err(String::new())).ok().unwrap();
+    // O que se faz antes do ciclo: `+` é outra vez, `=` fica como estava.
+    let shape = |program: &Program| {
+        let one = |statement: &vibe::parser::Statement| match &statement.kind {
+            StatementKind::Let(name, ..) => format!("+{name} "),
+            StatementKind::Kept(inside) => match &inside.kind {
+                StatementKind::Let(name, ..) => format!("={name} "),
+                _ => "?".into(),
+            },
+            StatementKind::While(..) | StatementKind::Loop(_) => "ciclo ".into(),
+            _ => "faz ".into(),
+        };
+        program.main.iter().map(one).collect::<String>()
+    };
+    let old = "let LADO = 20\nlet meio = LADO / 2\nlet vidas = 3\nlet bolas: [int] = []\nlet passo = 1\nlet agora = time()\nwindow(\"a\", 90, 90)\nfor i in 0..3 { bolas.push(i) }\nwhile frame(16) {\nvidas -= passo\n}\nprint(vidas)";
+    let go = |new: &str| {
+        let (program, kept) = vibe::reload::resume(&parse(old), 9, parse(new))?;
+        if let Err(mistake) = vibe::compiler::compile(&program) {
+            panic!("linha {}: {}", mistake.line, mistake.text);
+        }
+        Some((shape(&program), kept.join(" ")))
+    };
+    assert_eq!(go(old).unwrap(), ("+LADO +meio =vidas =bolas +passo =agora ciclo faz ".into(), "vidas bolas agora".into()));
+    // Uma constante muda as que dependem dela; o que já ia a meio não volta ao princípio.
+    let new = old.replace("LADO = 20", "LADO = 30").replace("let vidas = 3", "\n\nlet nova = 1.5\nlet vidas  =  3");
+    assert_eq!(go(&new).unwrap().0, "+LADO +meio +nova =vidas =bolas +passo =agora ciclo faz ");
+    assert_eq!(go(&old.replace("vidas = 3", "vidas = 9")).unwrap().0, "+LADO +meio +vidas =bolas +passo =agora ciclo faz ");
+    // Sem o ciclo não há por onde continuar, e a meio de outra coisa também não.
+    assert!(go(&old.replace("frame(16)", "true")).is_none());
+    assert!(vibe::reload::resume(&parse(old), 8, parse(old)).is_none());
 }
 
 #[test]

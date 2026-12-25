@@ -110,6 +110,8 @@ pub enum StatementKind {
     Continue,
     Return(Option<Expr>),
     Do(Expr),
+    /// Um `let` que já se fez: a variável existe e fica como está. Ver `reload.rs`.
+    Kept(Box<Statement>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,7 +130,7 @@ pub struct Structure {
     pub fields: Vec<(String, TypeName)>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Program {
     pub structures: Vec<Structure>,
     pub functions: Vec<Function>,

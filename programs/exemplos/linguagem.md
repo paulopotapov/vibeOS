@@ -6,6 +6,10 @@ separado do resto do sistema: se correr mal, acaba só ele. O editor vai mostran
 vermelho a linha onde há um erro, e Ctrl+E leva até lá. Também sugere nomes: Tab aceita
 uma sugestão, as setas escolhem outra.
 
+Com uma janela aberta, guardar o ficheiro (Ctrl+S) troca o código do programa sem o
+recomeçar: as variáveis ficam como estavam, e só voltam ao princípio as que passaram a
+começar com outro valor. Assim afina-se um jogo a jogá-lo.
+
 Com o programa a correr, o editor mostra ao lado de cada variável de fora das funções quanto
 ela vale.
 

@@ -1084,6 +1084,12 @@ impl Compiler {
                 LEAVE.into_iter().for_each(|instruction| self.emit(instruction));
                 return Ok(true);
             }
+            StatementKind::Kept(statement) => {
+                // Só para saber de que tipo é: passa-se por cima.
+                let skip = self.hole(b(0));
+                self.statement(statement)?;
+                self.land(&[skip], line)?;
+            }
             // `sources.rs` já os trocou pelo que estava nos ficheiros.
             StatementKind::Use(name) => return mistake(line, alloc::format!("não sei ir buscar {name}")),
             StatementKind::Do(value) if self.live && self.in_main && self.scopes.len() == 1 => {

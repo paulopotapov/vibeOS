@@ -180,6 +180,7 @@ impl Walk<'_> {
                 self.close();
             }
             StatementKind::Return(Some(value)) | StatementKind::Do(value) => self.expression(value),
+            StatementKind::Kept(statement) => self.statement(statement),
             StatementKind::Use(_) | StatementKind::Break | StatementKind::Continue | StatementKind::Return(None) => {}
         }
     }
@@ -228,7 +229,7 @@ impl Walk<'_> {
 }
 
 /// As contas de que uma conta é feita.
-fn parts(value: &Expr) -> Vec<&Expr> {
+pub fn parts(value: &Expr) -> Vec<&Expr> {
     match &value.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Text(_) | ExprKind::Name(_) => Vec::new(),
         ExprKind::Join(parts) | ExprKind::List(parts) | ExprKind::Call(_, parts) => parts.iter().collect(),

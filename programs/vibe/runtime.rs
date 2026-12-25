@@ -11,10 +11,13 @@ use core::ptr::null_mut;
 
 use super::builtins::{self, all_builtins};
 use super::autopsy::Scene;
-use super::compiler::{Compiled, Notes, Place, Structure, Type};
+use super::compiler::{self, Compiled, Notes, Place, Structure, Type};
 use super::gui::{Gui, Hands};
 use super::http::{self, Url};
 use super::picture::Picture;
+use super::parser::Program;
+use super::reload;
+use super::sources::Sources;
 use super::sprites::Sprites;
 use super::{maths, music, sources};
 use super::system::{self, abi, Connection, Window};
@@ -62,6 +65,14 @@ struct Mouse {
     wheel: i64,
 }
 
+/// Um programa que continua o que está a correr.
+struct Next {
+    names: Vec<String>,
+    program: Program,
+    compiled: Compiled,
+    table: Vec<u64>,
+}
+
 struct Runtime {
     /// Os ficheiros do programa, para dizer onde estão os erros.
     names: Vec<String>,
@@ -85,6 +96,9 @@ struct Runtime {
     last_frame: u64,
     /// Quando se disse ao Editor quanto valem as variáveis.
     glimpsed: u64,
+    /// O que se está a correr, e o que vem a seguir se mudou entretanto.
+    program: Program,
+    next: Option<Next>,
     keys: Vec<String>,
     /// As que estão em baixo agora.
     held: Vec<String>,
@@ -162,13 +176,60 @@ static mut BACK: [u64; 21] = [0; 21];
 const LIVE_SLOTS: usize = 1 << 16;
 
 /// Põe o programa a correr. `names` são os ficheiros de que é feito.
-pub fn run(names: Vec<String>, program: Compiled, arguments: Vec<String>) {
+pub fn run(names: Vec<String>, program: Program, compiled: Compiled, arguments: Vec<String>) {
     prepare(arguments);
     let state = runtime();
     state.live = false;
-    state.table = alloc::vec::Vec::with_capacity(program.slots);
-    run_part(names, program);
+    state.table = Vec::with_capacity(compiled.slots);
+    state.program = program;
+    run_part(names, compiled);
+    while let Some(Next { names, program, compiled, table }) = runtime().next.take() {
+        let state = runtime();
+        // O kernel ainda olha para a mesa antiga, até saber desta.
+        let old = core::mem::replace(&mut state.table, table);
+        state.program = program;
+        // Uma imagem também pode ter mudado.
+        state.sprites = Sprites::default();
+        run_part(names, compiled);
+        drop(old);
+    }
     finish();
+}
+
+/// O programa mudou no disco: se der, passa-se já para o novo. Se tiver um erro continua o
+/// que está, que o Editor já mostra qual é.
+fn reload(reached: u32) {
+    let state = runtime();
+    let name = state.names[0].clone();
+    let mut sources = Sources::default();
+    let Ok(source) = crate::read(&name) else { return };
+    let Ok(program) = sources.gather(&name, &source, &mut crate::read) else { return };
+    // Confere-se todo, mesmo a parte por onde já não se passa.
+    if compiler::compile(&program).is_err() {
+        return;
+    }
+    let again = |reason: &str| println!("{reason} Para esta mudança contar, fecha o programa e corre-o outra vez.");
+    let Some((resumed, kept)) = reload::resume(&state.program, state.notes.line(reached), program.clone()) else {
+        return again("Não encontrei onde continuar.");
+    };
+    let Ok(compiled) = compiler::compile(&resumed) else { return };
+    let mut table = Vec::new();
+    room(&mut table, compiled.slots);
+    table.resize(compiled.slots, 0);
+    let slot = |notes: &Notes, name: &str| {
+        notes.variables.iter().find_map(|known| match known.place {
+            Place::Table(slot, _) if known.name == name => Some((slot, known.kind)),
+            _ => None,
+        })
+    };
+    for name in &kept {
+        let (Some((from, old)), Some((to, new))) = (slot(&state.notes, name), slot(&compiled.notes, name)) else { return };
+        if !reload::same_type((&state.types[old], &state.structures), (&compiled.types[new], &compiled.structures)) {
+            return again(&alloc::format!("{name} passou a ser de outro tipo."));
+        }
+        table[to] = state.table[from];
+    }
+    state.next = Some(Next { names: sources.names, program, compiled, table });
 }
 
 /// O que é preciso antes de correr seja o que for.
@@ -190,6 +251,8 @@ pub fn prepare(arguments: Vec<String>) {
         closed: false,
         last_frame: 0,
         glimpsed: 0,
+        program: Program::default(),
+        next: None,
         keys: Vec::new(),
         held: Vec::new(),
         sprites: Sprites::default(),
@@ -216,6 +279,7 @@ pub fn run_part(names: Vec<String>, program: Compiled) {
         system::exit(1);
     }
     let table = &mut state.table;
+    // Quem continua outro já traz os valores que ficam.
     table.resize(program.slots, 0);
     table[builtins::STACK_LIMIT] = (system::stack_limit() + STACK_RESERVE) as u64;
     for (index, function) in FUNCTIONS.iter().enumerate() {
@@ -261,8 +325,8 @@ fn frame_pointer() -> usize {
 }
 
 /// Diz ao Editor quanto valem as variáveis de fora de todas as funções, menos as que só se
-/// fazem depois da instrução `reached`.
-fn glimpse(reached: u32) {
+/// fazem depois da instrução `reached`. Verdadeiro se o programa mudou no disco.
+fn glimpse(reached: u32) -> bool {
     let state = runtime();
     let mut out = String::new();
     for known in state.notes.variables.iter().filter(|known| known.range.start <= reached).take(MAX_GLIMPSED) {
@@ -272,15 +336,20 @@ fn glimpse(reached: u32) {
             let _ = writeln!(out, "{} {}", state.notes.line(known.range.start), shown(value, &state.types[known.kind], GLIMPSE));
         }
     }
-    system::call(abi::VALUES, [out.as_ptr() as u64, out.len() as u64, 0, 0, 0, 0]);
+    system::call(abi::VALUES, [out.as_ptr() as u64, out.len() as u64, 0, 0, 0, 0]) == 1
 }
 
 /// O mesmo de vez em quando, quando o programa vai esperar por alguma coisa.
 fn maybe_glimpse(now: u64) {
     let state = runtime();
-    if !state.live && now >= state.glimpsed + GLIMPSE_EVERY {
-        state.glimpsed = now;
-        glimpse(scene(state).reached(frame_pointer()));
+    if state.live || now < state.glimpsed + GLIMPSE_EVERY {
+        return;
+    }
+    state.glimpsed = now;
+    let (calls, reached) = scene(state).reached(frame_pointer());
+    // Só se pode trocar um programa que não esteja a meio de nenhuma função.
+    if glimpse(reached) && calls == 1 && state.window.is_some() {
+        reload(reached);
     }
 }
 
@@ -300,7 +369,7 @@ fn fail_line(line: u64, reason: &str) -> ! {
     if reason != NO_MEMORY && !core::mem::replace(&mut state.failing, true) {
         let (scene, frame) = (scene(state), frame_pointer());
         values = scene.show(frame, line as u32, &|value, kind| shown(value, &runtime().types[kind], 1_000));
-        glimpse(scene.reached(frame));
+        glimpse(scene.reached(frame).1);
     }
     // O Editor mostra-o na linha em que foi.
     let gap = if values.is_empty() { "" } else { "   " };
@@ -1438,6 +1507,11 @@ fn key_name(code: u32) -> Option<String> {
 /// Mostra o que se desenhou e espera até passarem estes milissegundos desde a última
 /// vez. Falso quando a pessoa fechou a janela.
 extern "C" fn frame(milliseconds: i64) -> bool {
+    maybe_glimpse(system::time());
+    if runtime().next.is_some() {
+        // O programa novo começa por voltar aqui.
+        unsafe { leave_code(&raw const BACK as *const u64) };
+    }
     the_window().show();
     let state = runtime();
     state.gui.new_frame(state.mouse.down, &mut state.keys);
@@ -1447,7 +1521,6 @@ extern "C" fn frame(milliseconds: i64) -> bool {
     let now = system::time();
     let end = (state.last_frame + milliseconds.clamp(0, 60_000) as u64).max(now);
     state.last_frame = end;
-    maybe_glimpse(now);
     loop {
         let left = end.saturating_sub(system::time());
         let Some((kind, a, b)) = the_window().wait(left) else {

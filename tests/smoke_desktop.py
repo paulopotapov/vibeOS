@@ -710,6 +710,27 @@ def values(vm: Desktop) -> None:
     end_program(vm)
 
 
+def swapped(vm: Desktop) -> None:
+    """Guardar um programa que está a correr troca-lhe o código sem o recomeçar."""
+    source = 'let n = 0\nlet cor = 0x2060c0\nwindow("Troca", 200, 100)\nn += 1\nfn pinta() {\nrect(0, 0, n * 20, 100, cor)\n}\nwhile frame(16) {\nif clicked() { n += 1 }\nclear(black)\npinta()\n}'
+    vm.save("troca.vibe", source)
+    opening(vm, "Editor", lambda: vm.run("open troca.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    for _ in range(3):
+        vm.click(x + 150, y + 50)
+        time.sleep(0.1)
+    wide = lambda color: vm.picture().count(color, (x, y + 20, 200, 1))
+    eventually("o programa conta os cliques", lambda: wide(0x2060C0) == 80)
+    vm.save("outra.vibe", source.replace("0x2060c0", "0xe05020").replace("n * 20", "n * 30"))
+    vm.run("cp outra.vibe troca.vibe")
+    eventually("muda a cor e a função, e continua onde ia", lambda: wide(0xE05020) == 120)
+    vm.run("append troca.vibe let let")
+    time.sleep(0.6)
+    vm.click(x + 180, y + 50)
+    eventually("com um erro fica o que estava", lambda: wide(0xE05020) == 150)
+    end_program(vm)
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -772,6 +793,7 @@ def main() -> None:
         menus(vm)
         tidy(vm)
         values(vm)
+        swapped(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

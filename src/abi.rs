@@ -78,7 +78,8 @@ pub const SOUND_STOP: u64 = 29;
 /// watch(nomes, tamanho, sítios, quantos, código, linha): conta o tempo gasto em cada
 /// linha. Os nomes são os ficheiros do programa, um por linha; os sítios são pares de 32
 /// bits, a instrução em que começa cada linha e o número dela, com o do ficheiro acima de
-/// `LINE_BITS`; `linha` é onde está sempre escrita a linha em que se vai.
+/// `LINE_BITS`; `linha` é onde está sempre escrita a linha em que se vai. Pedir outra vez
+/// deita fora o que havia: o programa trocou o código.
 pub const WATCH: u64 = 32;
 pub const LINE_BITS: u32 = 20;
 
@@ -86,7 +87,8 @@ pub const LINE_BITS: u32 = 20;
 pub const REPORT: u64 = 30;
 
 /// values(texto, tamanho): quanto valem agora as variáveis do programa, uma por linha: o
-/// número da linha onde se fizeram, um espaço e o valor. O Editor mostra-as.
+/// número da linha onde se fizeram, um espaço e o valor. O Editor mostra-as. Devolve 1 se os
+/// ficheiros do programa mudaram desde a última vez.
 pub const VALUES: u64 = 33;
 
 /// given(destino, espaço): mais um bocado do que o comando anterior mostrou, se este
