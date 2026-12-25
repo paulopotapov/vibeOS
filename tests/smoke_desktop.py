@@ -676,6 +676,19 @@ def menus(vm: Desktop) -> None:
     close(vm, "Editor")
 
 
+def tidy(vm: Desktop) -> None:
+    """Ctrl+I arruma o programa que se está a escrever."""
+    vm.run("write torto.vibe if 1<2{")
+    vm.run("append torto.vibe print(3*4 , 5)")
+    vm.run("append torto.vibe }")
+    opening(vm, "Editor", lambda: vm.run("open torto.vibe"))
+    vm.keys("ctrl-i", "ctrl-s")
+    eventually("arruma os espaços", lambda: vm.run("cat torto.vibe") == "if 1 < 2 {\n    print(3 * 4, 5)\n}\n")
+    vm.keys("ctrl-z", "ctrl-s")
+    eventually("e volta atrás", lambda: vm.run("cat torto.vibe").startswith("if 1<2{"))
+    close(vm, "Editor")
+
+
 def tables(vm: Desktop) -> None:
     """Três mesas, cada uma com as suas janelas."""
     open_app(vm, CALCULATOR, "Calculadora")
@@ -723,6 +736,7 @@ def main() -> None:
         memory(vm)
         tables(vm)
         menus(vm)
+        tidy(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
     with tempfile.TemporaryDirectory() as folder:

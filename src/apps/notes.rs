@@ -1081,7 +1081,7 @@ pub extern "C" fn run(argument: usize) {
                 }
             }
             Some(Event::Key(key, shift)) => state.key(key, shift, bounds),
-            Some(Event::Menu(x, y)) => window.text_menu(x, y),
+            Some(Event::Menu(x, y)) => window.menu(x, y, &desktop::TEXT_MENU),
             Some(Event::Press(x, y)) => {
                 state.press(x, y, bounds);
                 dragging = x >= PANEL && y >= TOOLBAR && !state.reading;

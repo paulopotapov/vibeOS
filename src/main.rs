@@ -68,6 +68,7 @@ mod sync;
 mod syscalls;
 mod terminal;
 mod text;
+mod tidy;
 mod tls;
 mod uart;
 mod virtio;

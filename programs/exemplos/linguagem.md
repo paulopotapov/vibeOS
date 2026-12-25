@@ -6,6 +6,8 @@ separado do resto do sistema: se correr mal, acaba só ele. O editor vai mostran
 vermelho a linha onde há um erro, e Ctrl+E leva até lá. Também sugere nomes: Tab aceita
 uma sugestão, as setas escolhem outra.
 
+Ctrl+I arruma os espaços e as linhas do programa, sem mudar o que ele faz.
+
 Ctrl+B vai ter com o sítio onde se escreveu o nome debaixo do cursor, e Ctrl+Shift+B
 volta. Ctrl+T mostra quanto tempo gasta cada linha, mesmo com o programa a correr; no
 terminal, profile diz o mesmo do último que correu.

@@ -1283,6 +1283,14 @@ fn draw_pointer(front: &mut Canvas, (x, y): (i32, i32)) {
     }
 }
 
+/// O menu de quem tem texto: faz o mesmo que as teclas.
+pub const TEXT_MENU: [(&str, Event); 4] = [
+    ("Cortar", Event::Key(Key::Ctrl('x'), false)),
+    ("Copiar", Event::Key(Key::Ctrl('c'), false)),
+    ("Colar", Event::Key(Key::Ctrl('v'), false)),
+    ("Escolher tudo", Event::Key(Key::Ctrl('a'), false)),
+];
+
 /// Uma janela, do lado da app. Fecha-se sozinha quando deixa de existir.
 pub struct Window {
     id: WindowId,
@@ -1364,11 +1372,6 @@ impl Window {
             }
         });
         signal();
-    }
-
-    /// O menu de quem tem texto: faz o mesmo que as teclas.
-    pub fn text_menu(&self, x: i32, y: i32) {
-        self.menu(x, y, &[("Cortar", 'x'), ("Copiar", 'c'), ("Colar", 'v'), ("Escolher tudo", 'a')].map(|(name, key)| (name, Event::Key(Key::Ctrl(key), false))));
     }
 
     /// Muda o tamanho. Fica tudo por pintar.

@@ -50,6 +50,8 @@ mod crc;
 mod zip;
 #[path = "../src/menu.rs"]
 mod menu;
+#[path = "../src/tidy.rs"]
+mod tidy;
 #[path = "../src/pins.rs"]
 mod pins;
 #[path = "../src/notes.rs"]
@@ -1044,6 +1046,13 @@ fn vibe_compiles_or_explains() {
         if let Err(mistake) = vibe::compile(source) {
             panic!("linha {}: {}", mistake.line, mistake.text);
         }
+        // Arrumado, o programa é o mesmo, e já não há mais nada para arrumar.
+        let tidied = tidy::tidy(source).unwrap();
+        let tokens = |source: &str| vibe::lexer::split_from(source, 1).unwrap().into_iter().map(|placed| placed.token).collect::<Vec<_>>();
+        assert_eq!(tokens(&tidied), tokens(source));
+        assert_eq!(tidy::tidy(&tidied).unwrap(), tidied);
+        let squeezed: String = source.lines().map(|line| line.trim_start().replace(", ", ",") + "\n").collect();
+        assert_eq!(tokens(&tidy::tidy(&squeezed).unwrap()), tokens(&squeezed));
         // Estragados ao calhas, têm de dar um erro ou compilar, nunca rebentar.
         let lines: Vec<&str> = source.lines().collect();
         for _ in 0..1500 {

@@ -210,6 +210,13 @@ impl Editor {
         self.replace(from, to, text);
     }
 
+    /// Troca o texto todo de uma vez: um só desfazer volta atrás.
+    pub fn replace_all(&mut self, text: &str) {
+        self.typing = false;
+        self.replace(Place::default(), self.end(), text);
+        self.typing = false;
+    }
+
     fn undo_once(&mut self) {
         let Some(edit) = self.undo.pop() else { return };
         self.swap(edit.at, Self::after(edit.at, &edit.inserted), &edit.removed);

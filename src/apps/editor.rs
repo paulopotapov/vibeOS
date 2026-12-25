@@ -14,7 +14,7 @@ use crate::fs::Node;
 use crate::keys::Key;
 use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
-use crate::{clipboard, clock, files, scheduler};
+use crate::{clipboard, clock, files, scheduler, tidy};
 
 const BUTTONS: [&str; 8] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar", "Tempo"];
 const LETTER: i32 = 8;
@@ -111,6 +111,10 @@ impl State {
             }
         }
         state
+    }
+
+    fn say(&mut self, text: &str) {
+        self.message = Some((text.to_string(), false));
     }
 
     fn complain(&mut self, text: &str) {
@@ -438,6 +442,7 @@ impl State {
                 }
             }
             Key::Ctrl('b') => self.go_to_definition(),
+            Key::Ctrl('i') => self.tidy(),
             Key::Ctrl('t') => self.timing = !self.timing,
             Key::Ctrl('n') => super::launch(super::EDITOR),
             key => {
@@ -450,6 +455,26 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Arruma os espaços do programa. O cursor fica na mesma linha, mesmo que ela suba.
+    fn tidy(&mut self) {
+        if !self.is_vibe() {
+            return self.complain("Só sei arrumar programas .vibe.");
+        }
+        let old = self.editor.text();
+        let Some(new) = tidy::tidy(&old) else { return self.complain("Há aspas por fechar: arranja isso primeiro.") };
+        if new == old {
+            return self.say("Já está arrumado.");
+        }
+        let cursor = self.editor.cursor();
+        // As linhas vazias podem desaparecer; as outras ficam pela mesma ordem.
+        let full = |line: &&String| !line.trim().is_empty();
+        let before = self.editor.lines()[..cursor.line].iter().filter(full).count();
+        self.editor.replace_all(&new);
+        let line = self.editor.lines().iter().enumerate().filter(|(_, line)| full(line)).nth(before).map_or(0, |(index, _)| index);
+        self.editor.point(line, cursor.column, false);
+        self.say("Arrumado. Ctrl+Z volta atrás.");
     }
 
     fn button(&mut self, label: &str, rows: usize) {
@@ -534,7 +559,12 @@ pub extern "C" fn run(argument: usize) {
                 state.key(key, shift, rows);
                 state.editor.follow(columns, rows);
             }
-            Some(Event::Menu(x, y)) => window.text_menu(x, y),
+            Some(Event::Menu(x, y)) if state.is_vibe() => {
+                let key = |key| Event::Key(Key::Ctrl(key), false);
+                let own = [("Correr", key('r')), ("Arrumar o código", key('i')), ("Ir ter com este nome", key('b')), ("", Event::Chosen(""))];
+                window.menu(x, y, &[&own[..], &desktop::TEXT_MENU].concat());
+            }
+            Some(Event::Menu(x, y)) => window.menu(x, y, &desktop::TEXT_MENU),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
                 if let Some(label) = toolbar_hit(&BUTTONS, x, y) {
                     state.button(label, rows);
