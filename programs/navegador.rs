@@ -31,7 +31,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use html::Document;
-use http::{Cookies, Response, Stream, Url};
+use http::{Response, Session, Stream, Url};
 use keys::Key;
 use line::Line;
 use page::{colors, Field, Item, Kind, Layout, Sizes, Value, Values};
@@ -145,7 +145,7 @@ struct Browser {
     page: Page,
     back: Vec<Page>,
     forward: Vec<Page>,
-    cookies: Cookies,
+    session: Session<Connection>,
     focus: Focus,
     /// O que se está a escrever, na barra ou num campo.
     line: Line<'static>,
@@ -174,6 +174,9 @@ struct Watched<'a, 'b> {
     received: usize,
     shown: u64,
 }
+
+/// Quantas ligações ficam abertas à espera de mais pedidos. Um programa pode ter oito.
+const CONNECTIONS: usize = 4;
 
 /// Desistiram a meio.
 const GAVE_UP: i64 = abi::INTERRUPTED;
@@ -215,6 +218,16 @@ impl Stream for Watched<'_, '_> {
 
     fn write(&mut self, data: &[u8]) -> Result<(), i64> {
         self.connection.write(data)
+    }
+
+    fn is_cut(error: &i64) -> bool {
+        *error == abi::CUT
+    }
+}
+
+impl From<Watched<'_, '_>> for Connection {
+    fn from(watched: Watched<'_, '_>) -> Self {
+        watched.connection
     }
 }
 
@@ -443,7 +456,7 @@ impl Browser {
             },
             back: Vec::new(),
             forward: Vec::new(),
-            cookies: Cookies::default(),
+            session: Session::new(CONNECTIONS),
             focus: Focus::Address,
             line: Line::with_text(""),
             size: 16,
@@ -676,8 +689,13 @@ impl Browser {
 
     fn ask(&mut self, url: Url, form: Option<&str>, is_picture: bool) -> Result<(Url, Response), http::Error<i64>> {
         let window = RefCell::new(&mut self.window);
-        http::send(url, form, &mut self.cookies, |url| {
-            let connection = Connection::open_impatiently(&url.host, url.port, url.secure, if is_picture { 2 } else { 1 })?;
+        let impatience = if is_picture { 2 } else { 1 };
+        self.session.now = system::time();
+        http::send(url, form, &mut self.session, |url, old| {
+            let connection = match old {
+                Some(old) => old.with_impatience(impatience),
+                None => Connection::open_impatiently(&url.host, url.port, url.secure, impatience)?,
+            };
             let mut watched = Watched { is_picture, connection, window: &window, received: 0, shown: system::time() };
             watched.look()?;
             Ok(watched)

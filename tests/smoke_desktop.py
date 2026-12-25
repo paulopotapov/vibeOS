@@ -207,6 +207,19 @@ def mistakes(vm: Desktop) -> None:
     close(vm, "Editor")
 
 
+def guesses(vm: Desktop) -> None:
+    vm.save("adivinha.vibe", "let largura = 5\n")
+    opening(vm, "Editor", lambda: vm.run("open adivinha.vibe"))
+    vm.keys("down")
+    # A segunda sugestão para "re" é rect, e "la" só pode ser a variável.
+    vm.type("re")
+    vm.keys("down", "tab")
+    vm.type(" la")
+    vm.keys("tab", "ret", "ctrl-s")
+    eventually("Tab completa os nomes", lambda: vm.run("cat adivinha.vibe") == "let largura = 5\nrect largura\n")
+    close(vm, "Editor")
+
+
 def paint(vm: Desktop) -> None:
     x, y = open_app(vm, PAINT, "Desenho")
     sheet = (x + 118, y + 54)
@@ -289,7 +302,19 @@ def windows(vm: Desktop) -> None:
     vm.drag((x + 520 - 5, y + 460 - 5), (x + 420, y + 300))
     time.sleep(0.4)
     check("mudar o tamanho pelo canto", vm.picture().count(0x1E212C, (x + 430, y + 100, 60, 100)) == 0)
-    open_app(vm, CALCULATOR, "Calculadora")
+    x, y = open_app(vm, CALCULATOR, "Calculadora")
+    vm.drag((x + 200, y - 16), (0, 300))
+    eventually("encostar à esquerda", lambda: vm.window() == (0, 60))
+    vm.keys("alt-right")
+    eventually("Alt+seta encosta à direita", lambda: vm.window() == (641, 60))
+    vm.keys("alt-up")
+    eventually("e ao ecrã todo", lambda: vm.window() == (0, 60))
+    vm.keys("alt-down")
+    eventually("e volta ao que era", lambda: vm.window() == (x, y))
+    vm.drag((x + 200, y - 16), (700, 0))
+    eventually("largar em cima ocupa o ecrã", lambda: vm.window() == (0, 60))
+    vm.drag((640, 44), (640, 344))
+    eventually("puxar o título descola-a", lambda: vm.window() == (640 - 170, 360))
     vm.keys("alt-tab", "alt-f4")
     eventually("Alt+Tab e Alt+F4", lambda: "Tarefas" not in vm.run("tasks") and "Calculadora" in vm.run("tasks"))
     number = re.search(r"^ *(\d+)  Calculadora", vm.run("tasks"), re.M)
@@ -311,6 +336,7 @@ def main() -> None:
         programs(vm)
         permissions(vm)
         mistakes(vm)
+        guesses(vm)
         browser(vm)
         paint(vm)
         music(vm)

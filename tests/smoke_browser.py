@@ -67,6 +67,26 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
 
+class Patient(Site):
+    """Aceita vários pedidos pela mesma ligação."""
+    protocol_version = "HTTP/1.1"
+    visits = 0
+
+    def setup(self) -> None:
+        Patient.visits += 1
+        super().setup()
+
+    def do_GET(self) -> None:
+        asked.append(self.path)
+        kind, body = PAGES[self.path]
+        body = body if isinstance(body, bytes) else body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 def main(qemu: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as folder:
         run(qemu, image, folder)
@@ -77,11 +97,12 @@ def run(qemu: str, image: str, folder: str) -> None:
     make.make("raiz", RSA, AUTHORITY)
     make.make("casa", P256, SITE + "IP:10.0.2.2", "raiz")
     PAGES["/raiz.pem"] = ("text/plain", pathlib.Path(make.path("raiz.pem")).read_text())
-    site, safe = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) for _ in range(2))
+    site, safe, patient = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), kind) for kind in (Site, Site, Patient))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*make.chain("casa"))
-    safe.socket = context.wrap_socket(safe.socket, server_side=True)
-    for server in (site, safe):
+    for server in (safe, patient):
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    for server in (site, safe, patient):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     home, secure = f"10.0.2.2:{site.server_port}", f"10.0.2.2:{safe.server_port}"
 
@@ -147,6 +168,14 @@ def run(qemu: str, image: str, folder: str) -> None:
 
         went("https", "/", lambda: address(f"https://{secure}/"))
         check("mostra que é seguro", vm.picture().count(GOOD, bar) > 8 and vm.picture().count(WARNING, bar) == 0)
+
+        # Quatro imagens e uma página, sempre pela mesma ligação.
+        PAGES["/muitas"] = ("text/html", "".join(f"<img src={number}.png>" for number in range(4)))
+        PAGES.update({f"/{number}.png": ("image/png", png(10 + number, 10, GOOD)) for number in range(4)})
+        went("mais imagens por https", "/3.png", lambda: address(f"https://10.0.2.2:{patient.server_port}/muitas"))
+        check("tudo por uma só ligação", Patient.visits == 1, Patient.visits)
+        went("e a página seguinte também", "/", lambda: address(f"https://10.0.2.2:{patient.server_port}/"))
+        check("continua a ser a mesma", Patient.visits == 1, Patient.visits)
 
         # A de um lado ao outro, a encolhida pela largura, e uma que nunca chega.
         plum = lambda size: lambda: vm.picture().count(PLUM, (x, y, 960, 500)) == size

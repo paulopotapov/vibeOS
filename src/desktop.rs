@@ -117,9 +117,18 @@ impl WindowState {
 #[derive(Clone, Copy)]
 enum Grab {
     Nothing,
-    Move { window: WindowId, dx: i32, dy: i32 },
+    /// `from` é onde a janela estava antes de se arrastar.
+    Move { window: WindowId, dx: i32, dy: i32, from: Rect },
     Resize { window: WindowId, dx: i32, dy: i32 },
     Content { window: WindowId },
+}
+
+/// Um lado do ecrã a que se encosta uma janela.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+    Everything,
 }
 
 struct Desktop {
@@ -132,6 +141,8 @@ struct Desktop {
     /// O rato está em cima da doca.
     hover: bool,
     grab: Grab,
+    /// Para onde vai a janela que se arrasta, se a largarem encostada a um lado.
+    landing: Option<Side>,
     keyboard: Keyboard,
     /// Quando e onde foi o último clique num título, para o duplo clique.
     last_click: (u64, WindowId),
@@ -273,6 +284,7 @@ pub fn init() -> bool {
         pointer: (bounds.w / 2, bounds.h / 2),
         hover: false,
         grab: Grab::Nothing,
+        landing: None,
         keyboard: Keyboard::new(layout),
         last_click: (0, 0),
         posing: false,
@@ -534,6 +546,16 @@ impl Desktop {
             }
             return;
         }
+        if let (true, true, Some(last)) = (down, self.keyboard.alt, self.windows.len().checked_sub(1)) {
+            let (up, left, right, below) = (103, 105, 106, 108);
+            let side = [(up, Side::Everything), (left, Side::Left), (right, Side::Right)].into_iter().find(|(key, _)| *key == code);
+            if let Some((_, side)) = side {
+                return self.lean(last, side, self.windows[last].area);
+            }
+            if code == below {
+                return self.stand(last);
+            }
+        }
         let keys = self.keyboard.press(code, down);
         let shift = self.keyboard.shift;
         if down && self.keyboard.alt && code == keyboard::TAB {
@@ -570,8 +592,29 @@ impl Desktop {
         let (x, y) = place;
         match self.grab {
             Grab::Nothing => {}
-            Grab::Move { window, dx, dy } => {
+            Grab::Move { window, dx, dy, from } => {
                 let Some(index) = self.position(window) else { return };
+                if let (Some(small), area) = (self.windows[index].small, self.windows[index].area) {
+                    // Estava encostada: descola-se, com o rato no mesmo sítio do título.
+                    // Um clique que treme não conta.
+                    if (x - dx - area.x).abs().max((y - dy - area.y).abs()) < 6 {
+                        return;
+                    }
+                    let dx = dx * small.w / area.w;
+                    self.windows[index].small = None;
+                    self.set_area(index, Rect { x: x - dx, ..small });
+                    self.grab = Grab::Move { window, dx, dy, from };
+                }
+                let landing = match (x, y) {
+                    (..=2, _) => Some(Side::Left),
+                    (x, _) if x >= self.bounds.w - 3 => Some(Side::Right),
+                    (_, ..=4) => Some(Side::Everything),
+                    _ => None,
+                };
+                if landing != self.landing {
+                    self.damage(self.free_area());
+                    self.landing = landing;
+                }
                 // Quem arrasta não está a fazer um duplo clique.
                 self.last_click = (0, 0);
                 self.damage_window(index);
@@ -585,6 +628,7 @@ impl Desktop {
             Grab::Resize { window, dx, dy } => {
                 let Some(index) = self.position(window) else { return };
                 let area = self.windows[index].area;
+                self.windows[index].small = None;
                 let (w, h) = ((x + dx - area.x).max(MIN_WIDTH), (y + dy - area.y).max(MIN_HEIGHT));
                 self.set_area(index, Rect { w, h, ..area });
             }
@@ -636,7 +680,7 @@ impl Desktop {
                 self.zoom(index);
             } else {
                 self.last_click = (now, id);
-                self.grab = Grab::Move { window: id, dx: x - area.x, dy: y - area.y };
+                self.grab = Grab::Move { window: id, dx: x - area.x, dy: y - area.y, from: area };
             }
         } else if window.grip().contains(x, y) {
             self.grab = Grab::Resize { window: id, dx: area.right() - x, dy: area.bottom() - y };
@@ -648,6 +692,12 @@ impl Desktop {
     }
 
     fn release(&mut self) {
+        if let (Some(side), Grab::Move { window, from, .. }) = (self.landing.take(), self.grab) {
+            self.damage(self.free_area());
+            if let Some(index) = self.position(window) {
+                self.lean(index, side, from);
+            }
+        }
         if let Grab::Content { window } = self.grab {
             if let Some(index) = self.position(window) {
                 let (x, y) = self.pointer;
@@ -658,18 +708,38 @@ impl Desktop {
         self.grab = Grab::Nothing;
     }
 
+    /// O conteúdo de uma janela encostada a este lado.
+    fn side(&self, side: Side) -> Rect {
+        let free = self.free_area();
+        let half = free.w / 2;
+        let (x, w) = match side {
+            Side::Left => (0, half - 1),
+            Side::Right => (half + 1, free.w - half - 1),
+            Side::Everything => (0, free.w),
+        };
+        Rect::new(free.x + x, free.y + TITLE_HEIGHT, w, free.h - TITLE_HEIGHT)
+    }
+
+    /// Encosta uma janela a um lado. `from` é para onde volta depois.
+    fn lean(&mut self, index: usize, side: Side, from: Rect) {
+        self.windows[index].small.get_or_insert(from);
+        self.set_area(index, self.side(side));
+    }
+
+    /// Volta a pô-la como estava antes de a encostarem.
+    fn stand(&mut self, index: usize) {
+        if let Some(small) = self.windows[index].small.take() {
+            self.set_area(index, small);
+        }
+    }
+
     /// Ocupa o ecrã todo, ou volta ao tamanho anterior.
     fn zoom(&mut self, index: usize) {
-        let limits = self.free_area();
-        let window = &mut self.windows[index];
-        let area = match window.small.take() {
-            Some(small) => small,
-            None => {
-                window.small = Some(window.area);
-                Rect::new(limits.x, limits.y + TITLE_HEIGHT, limits.w, limits.h - TITLE_HEIGHT)
-            }
-        };
-        self.set_area(index, area);
+        if self.windows[index].small.is_some() {
+            self.stand(index);
+        } else {
+            self.lean(index, Side::Everything, self.windows[index].area);
+        }
     }
 
     /// À primeira pede com jeito. Se a app não ligar, à segunda acaba com ela.
@@ -688,6 +758,11 @@ impl Desktop {
         front.copy(wallpaper, 0, 0);
         for (index, window) in self.windows.iter().enumerate() {
             draw_window(front, glyphs, window, index + 1 == self.windows.len());
+        }
+        if let Some(side) = self.landing {
+            let area = self.side(side);
+            let area = Rect { y: area.y - TITLE_HEIGHT, h: area.h + TITLE_HEIGHT, ..area };
+            front.rounded(area.grow(-6), 10, theme::ACCENT, 90);
         }
         self.draw_dock(front, glyphs);
         self.draw_bar(front, glyphs);

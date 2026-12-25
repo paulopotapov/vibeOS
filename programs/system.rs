@@ -208,6 +208,12 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// A mesma ligação, com outra impaciência (ver `open_impatiently`).
+    pub fn with_impatience(mut self, impatience: u64) -> Self {
+        self.impatience = impatience;
+        self
+    }
+
     pub fn open(name: &str, port: u16, secure: bool) -> Result<Self, i64> {
         Self::open_impatiently(name, port, secure, 0)
     }

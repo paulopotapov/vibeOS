@@ -32,6 +32,8 @@ mod secure;
 mod abi;
 #[path = "../src/pipes.rs"]
 mod pipes;
+#[path = "../src/completion.rs"]
+mod completion;
 #[path = "../src/rights.rs"]
 mod rights;
 mod sound;
@@ -42,7 +44,7 @@ mod vibe {
     #[path = "../../programs/vibe/arm.rs"]
     mod arm;
     #[path = "../../programs/vibe/builtins.rs"]
-    mod builtins;
+    pub mod builtins;
     #[path = "../../programs/vibe/compiler.rs"]
     pub mod compiler;
     #[path = "../../programs/vibe/lexer.rs"]
@@ -1437,12 +1439,12 @@ mod pages {
     #[test]
     fn forms_and_cookies() {
         let asked = std::cell::RefCell::new(Vec::new());
-        let mut cookies = http::Cookies::default();
+        let mut session = http::Session::<Site>::new(0);
         let mut ask = |url: &str, form: Option<&str>, answers: &[&str]| {
             asked.borrow_mut().clear();
             let mut answers = answers.iter();
-            let open = |_: &Url| Ok(Site { answer: Script(format!("HTTP/1.1 {}\r\n\r\n", answers.next().unwrap()).into(), 100), asked: &asked });
-            http::send(Url::parse(url).unwrap(), form, &mut cookies, open).unwrap();
+            let open = |_: &Url, _| Ok(Site { answer: Script(format!("HTTP/1.1 {}\r\n\r\n", answers.next().unwrap()).into(), 100), asked: &asked });
+            http::send(Url::parse(url).unwrap(), form, &mut session, open).unwrap();
             asked.borrow().clone()
         };
         // Depois de mandar um formulário, a página para onde se vai pede-se sem ele.
@@ -1460,6 +1462,64 @@ mod pages {
         assert!(!ask("https://xa.pt/", None, &["200 OK"])[0].contains("Cookie"));
         ask("http://a.pt/x/sair", None, &["200 OK\r\nSet-Cookie: s=; Max-Age=0"]);
         assert!(!ask("http://a.pt/x/y", None, &["200 OK"])[0].contains("Cookie"));
+    }
+
+    #[test]
+    fn connections_are_used_again() {
+        let mut session = http::Session::<Script>::new(2);
+        let mut opened = 0;
+        // Cada ligação nova traz estas respostas, umas a seguir às outras.
+        let mut ask = |session: &mut http::Session<Script>, url: &str, form: Option<&str>, answers: &str| {
+            let before = opened;
+            let open = |_: &Url, old: Option<Script>| {
+                Ok(old.unwrap_or_else(|| {
+                    opened += 1;
+                    Script(answers.into(), 5)
+                }))
+            };
+            let text = http::send(Url::parse(url).unwrap(), form, session, open).map(|(_, response)| response.text());
+            (text, opened - before)
+        };
+        let page = |text: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}", text.len());
+        let ok = |text: &str, opened: usize| (Ok(text.to_string()), opened);
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\nX: y\r\n\r\n";
+
+        // O que chega já depois da resposta não é de confiança: outra ligação para a segunda.
+        assert_eq!(ask(&mut session, "a.pt/1", None, &(page("um") + "x")), ok("um", 1));
+        assert_eq!(ask(&mut session, "a.pt/2", None, &page("dois")), ok("dois", 1));
+        // A ligação ficou, mas o servidor já não diz nada por lá: pede-se outra vez.
+        assert_eq!(ask(&mut session, "a.pt/3", None, chunked), ok("ab", 1));
+        // Sem tamanho, o fim da resposta é o fim da ligação.
+        assert_eq!(ask(&mut session, "b.pt", None, "HTTP/1.1 200 OK\r\n\r\nfim"), ok("fim", 1));
+        let closes = page("a").replace("OK", "OK\r\nConnection: Close");
+        assert_eq!(ask(&mut session, "b.pt", None, &closes), ok("a", 1));
+
+        // Uma ligação que ainda tem respostas para dar.
+        struct Many(std::collections::VecDeque<String>, Script);
+        impl Stream for Many {
+            type Error = ();
+            fn read(&mut self, data: &mut [u8]) -> Result<usize, ()> {
+                self.1.read(data)
+            }
+            fn write(&mut self, _: &[u8]) -> Result<(), ()> {
+                self.1 = Script(self.0.pop_front().unwrap_or_default().into(), 9);
+                Ok(())
+            }
+        }
+        let mut session = http::Session::<Many>::new(1);
+        let mut opened = Vec::new();
+        for (url, form, now) in [("a.pt/1", None, 0), ("a.pt/2", None, 9_000), ("https://a.pt/", None, 9_000), ("a.pt/3", None, 9_000), ("a.pt/4", Some("x=1"), 9_000), ("a.pt/5", None, 9_000), ("a.pt/6", None, 60_000)] {
+            session.now = now;
+            let open = |url: &Url, old: Option<Many>| {
+                Ok(old.unwrap_or_else(|| {
+                    opened.push(url.show());
+                    Many((0..9).map(|number| page(&number.to_string())).collect(), Script(Vec::new(), 1))
+                }))
+            };
+            http::send(Url::parse(url).unwrap(), form, &mut session, open).unwrap();
+        }
+        // Só cabe uma de cada vez, um formulário nunca aproveita e um minuto é de mais.
+        assert_eq!(opened, ["http://a.pt/1", "https://a.pt/", "http://a.pt/3", "http://a.pt/4", "http://a.pt/6"]);
     }
 
     #[test]
@@ -1565,4 +1625,38 @@ fn programs_ask_before_leaving_home() {
     let mut checker = Rights::built_in("vibe", "x", true, Vec::new());
     assert_eq!(checker.judge(Connect("a.pt"), none), No);
     assert_eq!(Rights::built_in("vibe", "", false, Vec::new()).judge(Connect("a.pt"), none), Yes);
+}
+
+#[test]
+fn the_editor_guesses() {
+    // Todas as funções da linguagem têm uma explicação, e não há explicações a mais.
+    let mut known: Vec<&str> = vibe::builtins::BUILTINS.iter().map(|function| function.name).filter(|name| !name.starts_with('@')).collect();
+    known.extend(["print", "write"]);
+    known.sort();
+    known.dedup();
+    assert_eq!(completion::FUNCTIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(), known);
+
+    let program = |text: &str| text.lines().map(String::from).collect::<Vec<_>>();
+    let words = |text: &str, line: usize, column: usize| {
+        completion::suggest(&program(text), line, column).into_iter().map(|found| found.word + &found.usage).collect::<Vec<_>>()
+    };
+    let text = "let pontos = 1\nlet pontaria = 2 # pontes\nfn ponta(a: int) -> int { return \"ponto\" }\npon";
+    // Primeiro os mais perto, sem comentários nem textos.
+    assert_eq!(words(text, 3, 3), ["ponta(a: int) -> int", "pontaria", "pontos"]);
+    assert_eq!(words("wi", 0, 2), ["width()", "window(título, largura, altura)"]);
+    assert_eq!(words("w", 0, 1), [""; 0]);
+    assert_eq!(words("ret", 0, 3), ["return"]);
+    assert_eq!(words("print(\"wi", 0, 9), [""; 0]);
+    assert_eq!(words("# wi", 0, 4), [""; 0]);
+    assert_eq!(words("frame", 0, 5), [""; 0]);
+    // A meio de uma linha com acentos.
+    assert_eq!(words("é wi é", 0, 4).len(), 2);
+
+    let inside = |text: &str| completion::enclosing(&program(text), 0, text.chars().count());
+    assert_eq!(inside("rect(1, ").unwrap(), "rect(x, y, largura, altura, cor)");
+    assert_eq!(inside("rect(1, (2 + ").unwrap(), "rect(x, y, largura, altura, cor)");
+    assert_eq!(inside("rect(1, abs(").unwrap(), "abs(número)");
+    assert_eq!(inside("rect(1, abs(3), \"a)").unwrap(), "rect(x, y, largura, altura, cor)");
+    assert_eq!(inside("rect(1, 2)"), None);
+    assert_eq!(inside("nada("), None);
 }

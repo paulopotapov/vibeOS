@@ -12,6 +12,7 @@ mod calendar;
 mod canvas;
 mod clipboard;
 mod clock;
+mod completion;
 mod cpus;
 mod crypto;
 #[cfg(crash_test)]

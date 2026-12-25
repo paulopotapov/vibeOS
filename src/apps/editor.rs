@@ -1,15 +1,17 @@
 //! O editor em janela.
 
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use super::checker::Checker;
 use super::field::{Answer, Field};
 use super::{draw_status, draw_toolbar, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
-use crate::canvas::{Canvas, Color, Rect, Style};
+use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::{Error, Node};
 use crate::keys::Key;
+use crate::completion::{self, Suggestion};
 use crate::{clipboard, files, scheduler};
 
 const BUTTONS: [&str; 7] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
@@ -35,6 +37,9 @@ struct State {
     /// Já se avisou que se ia perder algo; à segunda faz-se mesmo.
     warned: bool,
     checker: Checker,
+    /// O que se pode estar a querer escrever, e qual está escolhido.
+    suggestions: Vec<Suggestion>,
+    chosen: usize,
     /// Fecha-se a janela assim que ficar guardado.
     closing: bool,
 }
@@ -68,6 +73,8 @@ impl State {
             message: None,
             warned: false,
             checker: Checker::default(),
+            suggestions: Vec::new(),
+            chosen: 0,
             closing: false,
         };
         if let Some(path) = path {
@@ -150,6 +157,12 @@ impl State {
             }
             draw_scroll_bar(canvas, self.editor.top, rows, self.editor.lines().len());
             draw_toolbar(canvas, &mut glyphs, &BUTTONS);
+            if visible && !self.suggestions.is_empty() {
+                let start = cursor.column - completion::prefix(&self.editor.lines()[cursor.line], cursor.column);
+                let x = gutter + (start as i32 - self.editor.left as i32) * LETTER;
+                draw_suggestions(canvas, &mut glyphs, &self.suggestions, self.chosen, x, TOOLBAR + 4 + (cursor.line - self.editor.top) as i32 * LINE);
+            }
+            let reminder = self.is_vibe().then(|| completion::enclosing(self.editor.lines(), cursor.line, cursor.column)).flatten();
             let place = alloc::format!("linha {}, coluna {}", cursor.line + 1, cursor.column + 1);
             match (&self.asking, &self.message) {
                 (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
@@ -158,10 +171,17 @@ impl State {
                 }
                 (None, None) if mistake.is_some_and(|mistake| !mistake.text.is_empty()) => {
                     let text = mistake.map_or_else(String::new, |mistake| match mistake.line {
+                        // Quem está a meio de uma função quer saber o que falta escrever.
+                        Some(line) if reminder.is_some() => {
+                            alloc::format!("{}   linha {}: {}", reminder.as_deref().unwrap_or_default(), line + 1, mistake.text)
+                        }
                         Some(line) => alloc::format!("Linha {}: {}", line + 1, mistake.text),
                         None => mistake.text.clone(),
                     });
                     draw_status(canvas, &mut glyphs, &text, &place, theme::BAD);
+                }
+                (None, None) if reminder.is_some() => {
+                    draw_status(canvas, &mut glyphs, reminder.as_deref().unwrap_or_default(), &place, theme::ACCENT);
                 }
                 (None, None) => {
                     let name = self.path.as_deref().unwrap_or("Ainda não tem nome. Ctrl+S guarda.");
@@ -170,6 +190,32 @@ impl State {
             }
         }
         window.show();
+    }
+
+    fn is_vibe(&self) -> bool {
+        self.path.as_deref().is_some_and(|path| path.ends_with(".vibe"))
+    }
+
+    /// As teclas que servem para escolher uma sugestão. Falso se não era nenhuma.
+    fn choose(&mut self, key: Key) -> bool {
+        let count = self.suggestions.len();
+        match key {
+            _ if count == 0 => return false,
+            Key::Down => self.chosen = (self.chosen + 1) % count,
+            Key::Up => self.chosen = (self.chosen + count - 1) % count,
+            Key::Escape => self.suggestions.clear(),
+            Key::Tab => {
+                let Place { line, column } = self.editor.cursor();
+                let start = column - completion::prefix(&self.editor.lines()[line], column);
+                self.editor.point(line, start, false);
+                self.editor.point(line, column, true);
+                let word = self.suggestions.swap_remove(self.chosen).word;
+                self.editor.insert(&word);
+                self.suggestions.clear();
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn ask(&mut self, asking: Asking) {
@@ -293,6 +339,10 @@ impl State {
             return;
         }
         self.message = None;
+        if self.choose(key) {
+            return;
+        }
+        self.suggestions.clear();
         match key {
             Key::Ctrl('s') if shift => self.ask(Asking::SaveAs),
             Key::Ctrl('s') => self.save(),
@@ -304,12 +354,18 @@ impl State {
             key => {
                 self.warned = false;
                 self.editor.press(key, shift, rows, &mut clipboard::open());
+                // Só se sugere enquanto se escreve: andar pelo texto não mostra nada.
+                if matches!(key, Key::Char(_) | Key::Backspace) && self.is_vibe() {
+                    let Place { line, column } = self.editor.cursor();
+                    (self.suggestions, self.chosen) = (completion::suggest(self.editor.lines(), line, column), 0);
+                }
             }
         }
     }
 
     fn button(&mut self, label: &str, rows: usize) {
         self.asking = None;
+        self.suggestions.clear();
         match label {
             "Correr" => self.key(Key::Ctrl('r'), false, rows),
             "Novo" => self.key(Key::Ctrl('n'), false, rows),
@@ -326,6 +382,29 @@ impl State {
         let line = (y - TOOLBAR - 4).div_euclid(LINE) as isize;
         let column = (x - self.gutter() + LETTER / 2).div_euclid(LETTER) as isize;
         Place { line: self.editor.top.saturating_add_signed(line), column: self.editor.left.saturating_add_signed(column) }
+    }
+}
+
+/// As sugestões, por baixo da palavra que se escreve ou, se não couberem, por cima.
+fn draw_suggestions(canvas: &mut Canvas, glyphs: &mut Glyphs, suggestions: &[Suggestion], chosen: usize, x: i32, line: i32) {
+    let bounds = canvas.bounds();
+    let letters = |suggestion: &Suggestion| (suggestion.word.chars().count() + suggestion.usage.chars().count()) as i32;
+    let width = (suggestions.iter().map(letters).max().unwrap_or(0) * LETTER + 24).min(bounds.w - 16);
+    let height = suggestions.len() as i32 * (LINE + 3) + 8;
+    let below = line + LINE + 2;
+    let y = if below + height < bounds.h - STATUS { below } else { line - height - 2 };
+    let area = Rect::new((x - 12).clamp(8, (bounds.w - width - 8).max(8)), y, width, height);
+    canvas.shadow(area, 10, 110);
+    canvas.rounded(area, 8, theme::PANEL, 255);
+    for (index, suggestion) in suggestions.iter().enumerate() {
+        let row = Rect::new(area.x + 4, area.y + 4 + index as i32 * (LINE + 3), width - 8, LINE + 3);
+        if index == chosen {
+            canvas.rounded(row, 5, 0x4a4680, 255);
+        }
+        let end = canvas.text(glyphs, row.x + 8, row.y + 2, &suggestion.word, Style::new(16, theme::TEXT));
+        let room = ((area.right() - end - 8) / LETTER).max(0) as usize;
+        let usage: String = suggestion.usage.chars().take(room).collect();
+        canvas.text(glyphs, end, row.y + 2, &usage, Style::new(16, theme::DIM));
     }
 }
 
@@ -372,6 +451,7 @@ pub extern "C" fn run(argument: usize) {
             }
             Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS => {
                 let place = state.place(x, y);
+                state.suggestions.clear();
                 state.editor.point(place.line, place.column, false);
                 if clicks.is_double(x, y) {
                     state.editor.select_word();

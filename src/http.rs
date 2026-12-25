@@ -94,6 +94,11 @@ pub trait Stream {
     /// Zero é o fim.
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Self::Error>;
     fn write(&mut self, data: &[u8]) -> Result<(), Self::Error>;
+
+    /// Este erro quer dizer que o outro lado já tinha desligado?
+    fn is_cut(_: &Self::Error) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,21 +209,63 @@ impl Cookies {
     }
 }
 
+/// Uma ligação que ficou aberta à espera de mais pedidos para o mesmo sítio.
+struct Idle<C> {
+    secure: bool,
+    host: String,
+    port: u16,
+    since: u64,
+    connection: C,
+}
+
+/// O que se guarda de umas páginas para as outras.
+pub struct Session<C> {
+    pub cookies: Cookies,
+    /// Que horas são, em milissegundos. É quem usa isto que o diz.
+    pub now: u64,
+    /// Quantas ligações podem ficar abertas.
+    most: usize,
+    idle: Vec<Idle<C>>,
+}
+
+/// Quanto tempo se confia numa ligação parada. Os servidores costumam desligar ao fim de
+/// pouco mais.
+const IDLE_MS: u64 = 15_000;
+
+impl<C> Session<C> {
+    pub fn new(most: usize) -> Self {
+        Self { cookies: Cookies::default(), now: 0, most, idle: Vec::new() }
+    }
+
+    fn take(&mut self, url: &Url) -> Option<C> {
+        self.idle.retain(|idle| self.now.saturating_sub(idle.since) < IDLE_MS);
+        let fits = |idle: &Idle<C>| (idle.secure, &idle.host[..], idle.port) == (url.secure, &url.host[..], url.port);
+        self.idle.iter().position(fits).map(|index| self.idle.remove(index).connection)
+    }
+
+    fn keep(&mut self, url: &Url, connection: C) {
+        if self.idle.len() == self.most {
+            self.idle.remove(0);
+        }
+        self.idle.push(Idle { secure: url.secure, host: url.host.clone(), port: url.port, since: self.now, connection });
+    }
+}
+
 fn is_below(host: &str, domain: &str) -> bool {
     host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 /// Pede uma página e segue para onde ela mandar. Devolve também onde foi parar.
-pub fn get<S: Stream>(url: &str, open: impl FnMut(&Url) -> Result<S, S::Error>) -> Result<(Url, Response), Error<S::Error>> {
-    send(Url::parse(url).ok_or(Error::BadUrl)?, None, &mut Cookies::default(), open)
+pub fn get<S: Stream>(url: &str, mut open: impl FnMut(&Url) -> Result<S, S::Error>) -> Result<(Url, Response), Error<S::Error>> {
+    send(Url::parse(url).ok_or(Error::BadUrl)?, None, &mut Session::<S>::new(0), |url, _| open(url))
 }
 
-/// Igual, mas também pode mandar um formulário e lembra-se do que os sites pedem.
-pub fn send<S: Stream>(
-    mut url: Url, mut form: Option<&str>, cookies: &mut Cookies, mut open: impl FnMut(&Url) -> Result<S, S::Error>,
+/// Igual, mas também pode mandar um formulário, lembra-se do que os sites pedem e
+/// aproveita as ligações. `open` faz uma nova ou embrulha a que lhe derem.
+pub fn send<S: Stream + Into<C>, C>(
+    mut url: Url, mut form: Option<&str>, session: &mut Session<C>, mut open: impl FnMut(&Url, Option<C>) -> Result<S, S::Error>,
 ) -> Result<(Url, Response), Error<S::Error>> {
     for _ in 0..10 {
-        let mut stream = open(&url).map_err(Error::Network)?;
         let usual = url.port == if url.secure { 443 } else { 80 };
         let port = if usual { String::new() } else { alloc::format!(":{}", url.port) };
         let (method, body) = match form {
@@ -228,17 +275,33 @@ pub fn send<S: Stream>(
             }
         };
         let end = if form.is_some() { "" } else { "\r\n" };
+        let after = if session.most > 0 { "keep-alive" } else { "close" };
         let request = alloc::format!(
             "{method} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n\
-             Accept: text/html, text/plain, image/png, image/jpeg, image/gif, */*;q=0.1\r\nAccept-Language: pt-PT, pt, en\r\n{}Connection: close\r\n{end}{body}",
+             Accept: text/html, text/plain, image/png, image/jpeg, image/gif, */*;q=0.1\r\nAccept-Language: pt-PT, pt, en\r\n{}Connection: {after}\r\n{end}{body}",
             url.path,
             url.host,
-            cookies.header(&url),
+            session.cookies.header(&url),
         );
-        stream.write(request.as_bytes()).map_err(Error::Network)?;
-        let response = read_response(&mut stream)?;
+        // Um formulário não se pode mandar duas vezes: vai sempre por uma ligação nova.
+        let mut old = if form.is_none() { session.take(&url) } else { None };
+        let response = loop {
+            let is_old = old.is_some();
+            let mut stream = open(&url, old.take()).map_err(Error::Network)?;
+            match ask(&mut stream, &request) {
+                Ok((response, true)) if session.most > 0 => {
+                    session.keep(&url, stream.into());
+                    break response;
+                }
+                Ok((response, _)) => break response,
+                // O servidor já se tinha cansado de esperar, ou sobrou lixo do pedido
+                // anterior.
+                Err((_, true)) if is_old => {}
+                Err((error, _)) => return Err(error),
+            }
+        };
         for (_, line) in response.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")) {
-            cookies.learn(&url, line);
+            session.cookies.learn(&url, line);
         }
         match (response.status, response.header("location")) {
             (301 | 302 | 303 | 307 | 308, Some(link)) => {
@@ -313,13 +376,34 @@ impl<S: Stream> Reader<'_, S> {
     }
 }
 
+/// Faz um pedido. Diz também se a ligação serve para outro ou, se correu mal, se vale a
+/// pena tentar por uma nova.
+fn ask<S: Stream>(stream: &mut S, request: &str) -> Result<(Response, bool), (Error<S::Error>, bool)> {
+    let sent = stream.write(request.as_bytes()).map_err(Error::Network);
+    sent.and_then(|()| read_from(&mut Reader { stream, data: Vec::new(), at: 0 })).map_err(|error| {
+        let was_cut = match &error {
+            Error::Network(error) => S::is_cut(error),
+            error => matches!(error, Error::BadAnswer),
+        };
+        (error, was_cut)
+    })
+}
+
+#[allow(dead_code)] // Só os testes leem uma resposta sem a pedir.
 pub fn read_response<S: Stream>(stream: &mut S) -> Result<Response, Error<S::Error>> {
-    let mut reader = Reader { stream, data: Vec::new(), at: 0 };
+    read_from(&mut Reader { stream, data: Vec::new(), at: 0 }).map(|(response, _)| response)
+}
+
+/// Lê uma resposta. Verdadeiro se a ligação ficar pronta para outra.
+fn read_from<S: Stream>(reader: &mut Reader<'_, S>) -> Result<(Response, bool), Error<S::Error>> {
+    let mut is_new;
     let mut response = Response::default();
     loop {
         let first = reader.line()?;
         let mut words = first.split_whitespace();
-        let good = words.next().is_some_and(|version| version.starts_with("HTTP/1."));
+        let version = words.next().unwrap_or("");
+        let good = version.starts_with("HTTP/1.");
+        is_new = version == "HTTP/1.1";
         response.status = words.next().and_then(|status| status.parse().ok()).filter(|_| good).ok_or(Error::BadAnswer)?;
         response.headers.clear();
         let mut size = 0;
@@ -341,15 +425,26 @@ pub fn read_response<S: Stream>(stream: &mut S) -> Result<Response, Error<S::Err
             break;
         }
     }
+    let stays = is_new && !response.header("connection").is_some_and(|value| value.to_ascii_lowercase().contains("close"));
     if matches!(response.status, 204 | 304) {
-        return Ok(response);
+        let stays = stays && reader.at == reader.data.len();
+        return Ok((response, stays));
     }
+    let has_end;
     let mut body = Vec::new();
     if response.header("transfer-encoding").is_some_and(|kind| kind.to_ascii_lowercase().contains("chunked")) {
         loop {
             let line = reader.line()?;
             let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| Error::BadAnswer)?;
             if size == 0 {
+                // Ainda podem vir umas linhas, até uma vazia. Há quem desligue sem elas.
+                has_end = loop {
+                    match reader.line() {
+                        Ok(line) if line.is_empty() => break true,
+                        Ok(_) => {}
+                        Err(_) => break false,
+                    }
+                };
                 break;
             }
             reader.copy(Some(size), &mut body)?;
@@ -362,8 +457,9 @@ pub fn read_response<S: Stream>(stream: &mut S) -> Result<Response, Error<S::Err
             Some(len) => Some(len.parse().map_err(|_| Error::BadAnswer)?),
             None => None,
         };
+        has_end = len.is_some();
         reader.copy(len, &mut body)?;
     }
     response.body = body;
-    Ok(response)
+    Ok((response, stays && has_end && reader.at == reader.data.len()))
 }
