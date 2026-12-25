@@ -21,12 +21,40 @@ pub enum Key {
     PageDown,
 }
 
+impl Key {
+    /// O contrário de `Decoder`: os bytes com que um terminal manda esta tecla.
+    pub fn encode(self, buffer: &mut [u8; 4]) -> &[u8] {
+        match self {
+            Key::Char(letter) => letter.encode_utf8(buffer).as_bytes(),
+            Key::Ctrl(letter) => {
+                buffer[0] = letter as u8 & 31;
+                &buffer[..1]
+            }
+            Key::Enter => b"\r",
+            Key::Tab => b"\t",
+            Key::Backspace => b"\x7f",
+            Key::Delete => b"\x1b[3~",
+            Key::Escape => b"\x1b",
+            Key::Up => b"\x1b[A",
+            Key::Down => b"\x1b[B",
+            Key::Right => b"\x1b[C",
+            Key::Left => b"\x1b[D",
+            Key::Home => b"\x1b[H",
+            Key::End => b"\x1b[F",
+            Key::PageUp => b"\x1b[5~",
+            Key::PageDown => b"\x1b[6~",
+        }
+    }
+}
+
 /// Bytes de uma tecla que ainda não chegou toda.
 #[derive(Default)]
 pub struct Decoder {
     pending: [u8; 8],
     len: usize,
     last_was_return: bool,
+    /// A última tecla especial vinha com shift.
+    pub shift: bool,
 }
 
 /// Aparece no lugar dos bytes que não são texto UTF-8.
@@ -55,12 +83,16 @@ impl Decoder {
         }
         self.pending[self.len] = byte;
         self.len += 1;
+        self.shift = false;
         let after_return = core::mem::replace(&mut self.last_was_return, byte == b'\r');
         let bytes = &self.pending[..self.len];
         let key = match bytes {
             [0x1b] | [0x1b, b'[' | b'O'] => return None,
             [0x1b, b'[', digits @ ..] if digits.iter().all(|byte| matches!(byte, b'0'..=b'9' | b';')) => return None,
-            [0x1b, rest @ ..] => escape(rest),
+            [0x1b, rest @ ..] => {
+                self.shift = matches!(rest, [b'[', b'Z'] | [b'[', .., b';', b'2', _]);
+                escape(rest)
+            }
             [b'\n'] if after_return => None, // Um Enter que veio como dois bytes.
             [b'\r' | b'\n'] => Some(Key::Enter),
             [b'\t'] => Some(Key::Tab),
@@ -86,6 +118,7 @@ fn escape(rest: &[u8]) -> Option<Key> {
         [b'[' | b'O', .., b'D'] => Key::Left,
         [b'[' | b'O', .., b'H'] | [b'[', b'1' | b'7', b'~'] => Key::Home,
         [b'[' | b'O', .., b'F'] | [b'[', b'4' | b'8', b'~'] => Key::End,
+        [b'[', b'Z'] => Key::Tab, // Shift+Tab.
         [b'[', b'3', b'~'] => Key::Delete,
         [b'[', b'5', b'~'] => Key::PageUp,
         [b'[', b'6', b'~'] => Key::PageDown,

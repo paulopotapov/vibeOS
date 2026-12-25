@@ -1,0 +1,330 @@
+//! O editor em janela.
+
+use alloc::string::{String, ToString};
+
+use super::field::{Answer, Field};
+use super::{draw_status, draw_toolbar, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
+use crate::canvas::{Canvas, Color, Rect, Style};
+use crate::desktop::{self, theme, Event, Window};
+use crate::editor::{self, Editor, Ink, Place};
+use crate::fs::{Error, Node};
+use crate::keys::Key;
+use crate::{clipboard, files};
+
+const BUTTONS: [&str; 6] = ["Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
+const LETTER: i32 = 8;
+const LINE: i32 = 19;
+
+enum Asking {
+    SaveAs,
+    Find,
+}
+
+struct State {
+    editor: Editor,
+    /// Onde se guarda; `None` se ainda não tem nome.
+    path: Option<String>,
+    /// Como estava o ficheiro quando se leu ou guardou, para notar se alguém
+    /// mexeu nele entretanto.
+    known: Option<Node>,
+    asking: Option<(Asking, Field)>,
+    wanted: String,
+    /// Um aviso para a faixa do fundo, e se é mau.
+    message: Option<(String, bool)>,
+    /// Já se avisou que se ia perder algo; à segunda faz-se mesmo.
+    warned: bool,
+    /// Fecha-se a janela assim que ficar guardado.
+    closing: bool,
+}
+
+pub fn draw_icon(canvas: &mut Canvas, area: Rect) {
+    let paper = Rect::new(area.x + 12, area.y + 9, area.w - 24, area.h - 18);
+    canvas.rounded(paper, 4, 0xffffff, 255);
+    for (row, width) in [14, 10, 14, 7].into_iter().enumerate() {
+        canvas.rounded(Rect::new(paper.x + 5, paper.y + 6 + row as i32 * 6, width, 2), 1, 0x6a4be0, 255);
+    }
+}
+
+fn color(ink: Ink) -> Color {
+    match ink {
+        Ink::Plain => theme::TEXT,
+        Ink::Comment => 0x727a93,
+        Ink::Text => 0x8fd6a0,
+        Ink::Number => 0xf2b84b,
+        Ink::Word => 0xb7a5ff,
+    }
+}
+
+impl State {
+    fn new(path: Option<String>) -> Self {
+        let mut state = Self {
+            editor: Editor::new(""),
+            path: None,
+            known: None,
+            asking: None,
+            wanted: String::new(),
+            message: None,
+            warned: false,
+            closing: false,
+        };
+        if let Some(path) = path {
+            match files::with(|fs| Ok((fs.read(&path)?, fs.stat(&path)?))).map(|(data, node)| (String::from_utf8(data), node)) {
+                Ok((Ok(text), node)) => {
+                    state.editor = Editor::new(&text);
+                    (state.path, state.known) = (Some(path), Some(node));
+                }
+                Ok((Err(_), _)) => state.complain("Este ficheiro não é texto."),
+                Err(error) => state.complain(files::explain(error)),
+            }
+        }
+        state
+    }
+
+    fn complain(&mut self, text: &str) {
+        self.message = Some((text.to_string(), true));
+    }
+
+    fn title(&self) -> String {
+        let name = self.path.as_deref().unwrap_or("sem nome");
+        alloc::format!("Editor · {name}{}", if self.editor.is_changed() { " •" } else { "" })
+    }
+
+    /// O que se vê do texto: colunas e linhas.
+    fn view(&self, bounds: Rect) -> (usize, usize) {
+        let width = bounds.w - self.gutter() - 8;
+        ((width / LETTER).max(1) as usize, ((bounds.h - TOOLBAR - STATUS - 8) / LINE).max(1) as usize)
+    }
+
+    /// Largura da coluna com os números das linhas.
+    fn gutter(&self) -> i32 {
+        (self.editor.lines().len().ilog10().max(1) as i32 + 1) * LETTER + 24
+    }
+
+    fn draw(&mut self, window: &mut Window) {
+        window.set_title(&self.title());
+        let bounds = window.canvas.bounds();
+        let (columns, rows) = self.view(bounds);
+        let gutter = self.gutter();
+        {
+            let mut glyphs = desktop::glyphs();
+            let canvas = &mut window.canvas;
+            canvas.fill(bounds, theme::PAPER);
+            let cursor = self.editor.cursor();
+            let selection = self.editor.selection();
+            let colorful = self.path.as_deref().is_some_and(editor::is_program);
+            for (index, line) in self.editor.lines().iter().enumerate().skip(self.editor.top).take(rows) {
+                let y = TOOLBAR + 4 + (index - self.editor.top) as i32 * LINE;
+                if index == cursor.line {
+                    canvas.fill(Rect::new(0, y, bounds.w, LINE), 0x1b1e2a);
+                }
+                let number = Style::new(16, if index == cursor.line { theme::TEXT } else { 0x555b72 });
+                let label = (index + 1).to_string();
+                canvas.text(&mut glyphs, gutter - 14 - number.width(&label), y + 1, &label, number);
+                let x = |column: usize| gutter + (column as i32 - self.editor.left as i32) * LETTER;
+                if let Some((from, to)) = selection.filter(|(from, to)| from.line <= index && index <= to.line) {
+                    // Uma linha selecionada até ao fim mostra um bocadinho a mais.
+                    let end = if index == to.line { x(to.column) } else { x(line.chars().count()) + 5 };
+                    let start = if index == from.line { x(from.column) } else { gutter };
+                    canvas.fill(Rect::new(start.max(gutter), y, end - start.max(gutter), LINE), 0x3f3a78);
+                }
+                let inks = if colorful { editor::inks(line) } else { alloc::vec::Vec::new() };
+                for (column, letter) in line.chars().enumerate().skip(self.editor.left).take(columns) {
+                    let (letter, replaced) = editor::shown(letter);
+                    let ink = if replaced { 0x3d4359 } else { color(inks.get(column).copied().unwrap_or(Ink::Plain)) };
+                    canvas.text(&mut glyphs, x(column), y + 1, letter.encode_utf8(&mut [0; 4]), Style::new(16, ink));
+                }
+            }
+            let visible = cursor.line >= self.editor.top && cursor.line < self.editor.top + rows && cursor.column >= self.editor.left;
+            if visible && self.asking.is_none() {
+                let x = gutter + (cursor.column - self.editor.left) as i32 * LETTER;
+                canvas.fill(Rect::new(x - 1, TOOLBAR + 4 + (cursor.line - self.editor.top) as i32 * LINE, 2, LINE), 0xa99cff);
+            }
+            draw_scroll_bar(canvas, self.editor.top, rows, self.editor.lines().len());
+            draw_toolbar(canvas, &mut glyphs, &BUTTONS);
+            let place = alloc::format!("linha {}, coluna {}", cursor.line + 1, cursor.column + 1);
+            match (&self.asking, &self.message) {
+                (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
+                (None, Some((text, bad))) => {
+                    draw_status(canvas, &mut glyphs, text, &place, if *bad { theme::WARNING } else { theme::GOOD });
+                }
+                (None, None) => {
+                    let name = self.path.as_deref().unwrap_or("Ainda não tem nome. Ctrl+S guarda.");
+                    draw_status(canvas, &mut glyphs, name, &place, theme::DIM);
+                }
+            }
+        }
+        window.show();
+    }
+
+    fn ask(&mut self, asking: Asking) {
+        let field = match asking {
+            Asking::SaveAs => Field::new("Guardar como", self.path.as_deref().unwrap_or("/")),
+            Asking::Find => {
+                // O que está selecionado é um bom palpite.
+                let selected = self.editor.selected().filter(|text| !text.contains('\n'));
+                Field::new("Procurar", selected.as_deref().unwrap_or(&self.wanted))
+            }
+        };
+        self.asking = Some((asking, field));
+    }
+
+    fn save(&mut self) {
+        let Some(path) = self.path.clone() else { return self.ask(Asking::SaveAs) };
+        let text = self.editor.text();
+        let known = self.known;
+        let sure = core::mem::take(&mut self.warned);
+        let result = files::with(|fs| {
+            let now = match fs.stat(&path) {
+                Ok(node) => Some(node),
+                Err(Error::NotFound) => None,
+                Err(error) => return Err(error),
+            };
+            if now.is_some() && now != known && !sure {
+                return Ok(None);
+            }
+            fs.write(&path, text.as_bytes())?;
+            fs.stat(&path).map(Some)
+        });
+        match result {
+            Ok(Some(node)) => {
+                self.known = Some(node);
+                self.editor.mark_saved();
+                self.message = Some(("Guardado.".to_string(), false));
+            }
+            Ok(None) => {
+                self.warned = true;
+                let what = if known.is_some() { "O ficheiro mudou entretanto." } else { "Já existe um ficheiro com esse nome." };
+                self.complain(&alloc::format!("{what} Ctrl+S outra vez grava por cima."));
+            }
+            Err(error) => self.complain(files::explain(error)),
+        }
+    }
+
+    fn find(&mut self) {
+        if !self.editor.find(&self.wanted) {
+            self.complain("Não encontrei.");
+        } else {
+            self.message = Some(("Ctrl+G procura o seguinte.".to_string(), false));
+        }
+    }
+
+    fn answered(&mut self, asking: Asking, text: String) {
+        match asking {
+            Asking::SaveAs => {
+                let path = crate::fs::clean(&text);
+                if self.path.as_deref() != Some(&path) {
+                    (self.path, self.known) = (Some(path), None);
+                }
+                self.save();
+            }
+            Asking::Find => {
+                self.wanted = text;
+                self.find();
+            }
+        }
+    }
+
+    fn key(&mut self, key: Key, shift: bool, rows: usize) {
+        if let Some((asking, mut field)) = self.asking.take() {
+            match field.press(key) {
+                Answer::Waiting => self.asking = Some((asking, field)),
+                Answer::Done(text) => self.answered(asking, text),
+                Answer::GivenUp => {}
+            }
+            return;
+        }
+        self.message = None;
+        match key {
+            Key::Ctrl('s') if shift => self.ask(Asking::SaveAs),
+            Key::Ctrl('s') => self.save(),
+            Key::Ctrl('f') => self.ask(Asking::Find),
+            Key::Ctrl('g') => self.find(),
+            Key::Ctrl('n') => super::launch(super::EDITOR),
+            key => {
+                self.warned = false;
+                self.editor.press(key, shift, rows, &mut clipboard::open());
+            }
+        }
+    }
+
+    fn button(&mut self, label: &str, rows: usize) {
+        self.asking = None;
+        match label {
+            "Novo" => self.key(Key::Ctrl('n'), false, rows),
+            "Guardar" => self.key(Key::Ctrl('s'), false, rows),
+            "Guardar como" => self.key(Key::Ctrl('s'), true, rows),
+            "Desfazer" => self.key(Key::Ctrl('z'), false, rows),
+            "Refazer" => self.key(Key::Ctrl('y'), false, rows),
+            _ => self.key(Key::Ctrl('f'), false, rows),
+        }
+    }
+
+    /// O sítio do texto debaixo deste ponto da janela.
+    fn place(&self, x: i32, y: i32) -> Place {
+        let line = (y - TOOLBAR - 4).div_euclid(LINE) as isize;
+        let column = (x - self.gutter() + LETTER / 2).div_euclid(LETTER) as isize;
+        Place { line: self.editor.top.saturating_add_signed(line), column: self.editor.left.saturating_add_signed(column) }
+    }
+}
+
+/// Uma barra fina à direita, com o tamanho e o sítio da parte que se vê.
+pub fn draw_scroll_bar(canvas: &mut Canvas, top: usize, rows: usize, total: usize) {
+    if total <= rows {
+        return;
+    }
+    let track = canvas.bounds().h - TOOLBAR - STATUS - 8;
+    let height = (track * rows as i32 / total as i32).max(24);
+    let y = (track - height) * top.min(total - rows) as i32 / (total - rows) as i32;
+    canvas.rounded(Rect::new(canvas.bounds().w - 8, TOOLBAR + 4 + y, 4, height), 2, 0x555b72, 255);
+}
+
+pub extern "C" fn run(argument: usize) {
+    let mut state = State::new(take_path(argument));
+    let Some(mut window) = Window::open(&state.title(), 760, 520) else { return };
+    let mut clicks = Clicks::default();
+    loop {
+        state.draw(&mut window);
+        let (columns, rows) = state.view(window.canvas.bounds());
+        match window.wait(None) {
+            Some(Event::Close) => {
+                if !state.editor.is_changed() || state.closing {
+                    return;
+                }
+                window.stay_open();
+                state.closing = true;
+                state.complain("Há coisas por guardar. Ctrl+S guarda; fechar outra vez deita-as fora.");
+                continue;
+            }
+            Some(Event::Key(key, shift)) => {
+                state.key(key, shift, rows);
+                state.editor.follow(columns, rows);
+            }
+            Some(Event::Press(x, y)) if y < TOOLBAR => {
+                if let Some(label) = toolbar_hit(&BUTTONS, x, y) {
+                    state.button(label, rows);
+                    state.editor.follow(columns, rows);
+                }
+            }
+            Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS => {
+                let place = state.place(x, y);
+                state.editor.point(place.line, place.column, false);
+                if clicks.is_double(x, y) {
+                    state.editor.select_word();
+                }
+            }
+            Some(Event::Drag(x, y)) if y >= TOOLBAR => {
+                let place = state.place(x, y);
+                state.editor.point(place.line, place.column, true);
+                state.editor.follow(columns, rows);
+            }
+            Some(Event::Wheel(steps)) => state.editor.scroll(steps as isize * -3),
+            Some(Event::Resized) => {
+                let (columns, rows) = state.view(window.canvas.bounds());
+                state.editor.follow(columns, rows);
+                continue;
+            }
+            _ => {}
+        }
+        state.closing = false;
+    }
+}

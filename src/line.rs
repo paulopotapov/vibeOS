@@ -14,6 +14,8 @@ pub struct History {
 }
 
 impl History {
+    pub const EMPTY: Self = Self { lines: Vec::new() };
+
     /// Guarda a linha, a não ser que seja igual à última.
     pub fn add(&mut self, line: &str) {
         if line.trim().is_empty() || self.lines.last().is_some_and(|last| last == line) {
@@ -52,6 +54,12 @@ pub struct Line<'a> {
 impl<'a> Line<'a> {
     pub fn new(history: &'a History) -> Self {
         Self { text: String::new(), cursor: 0, history, position: history.lines.len(), draft: String::new() }
+    }
+
+    /// Uma linha que já começa com texto, sem histórico.
+    pub fn with_text(text: &str) -> Line<'static> {
+        static NO_HISTORY: History = History::EMPTY;
+        Line { text: String::from(text), cursor: text.len(), ..Line::new(&NO_HISTORY) }
     }
 
     pub fn text(&self) -> &str {

@@ -1,0 +1,174 @@
+"""O ambiente de trabalho: abre apps com o rato, escreve nelas com o teclado e
+confirma, pela porta série, que o que se fez ficou mesmo feito."""
+
+import re
+import sys
+import tempfile
+import time
+
+from vm import Desktop, Picture, check
+
+TEXT = 0xE6E8F0
+FILES, EDITOR, TERMINAL, CALCULATOR, TASKS = range(5)
+
+
+def eventually(what: str, test, timeout: float = 5) -> None:
+    """Uma janela demora um bocadinho a reagir: tenta até dar ou passar o tempo."""
+    deadline = time.monotonic() + timeout
+    while not (result := test()):
+        if time.monotonic() > deadline:
+            check(what, False)
+        time.sleep(0.05)
+    check(what, result)
+
+
+def corner(vm: Desktop) -> tuple[int, int] | None:
+    """O canto da janela da frente, ou `None` se não houver janelas."""
+    try:
+        return vm.window()
+    except SystemExit:
+        return None
+
+
+def opening(vm: Desktop, name: str, action) -> tuple[int, int]:
+    """Faz algo que abre uma janela e espera por ela. Nunca abre no sítio da anterior."""
+    before = corner(vm)
+    action()
+    eventually(f"abre {name}", lambda: corner(vm) not in (None, before) and name in vm.run("tasks"))
+    time.sleep(0.2)
+    return vm.window()
+
+
+def open_app(vm: Desktop, index: int, name: str) -> tuple[int, int]:
+    return opening(vm, name, lambda: vm.click(1280 // 2 - 5 * 60 // 2 + index * 60 + 30, 756))
+
+
+def close(vm: Desktop, name: str) -> None:
+    x, y = vm.window()
+    vm.click(x + 18, y - 16)
+    eventually(f"fecha {name}", lambda: name not in vm.run("tasks"))
+
+
+def used_memory(vm: Desktop) -> int:
+    return int(re.search(r"memoria: (\d+) KiB", vm.run("mem"))[1])
+
+
+def calculator(vm: Desktop) -> None:
+    x, y = open_app(vm, CALCULATOR, "Calculadora")
+    display = (x + 100, y + 52, 220, 40)
+    check("sem resultado antes da conta", vm.picture().count(TEXT, display) == 0)
+    # 6 × 7 = com o rato: colunas de 66 e linhas de 61 pontos.
+    for column, row in [(2, 2), (3, 2), (0, 1), (3, 5)]:
+        vm.click(x + 8 + column * 66 + 29, y + 112 + row * 61 + 26)
+    eventually("a calculadora mostra um resultado", lambda: vm.picture().count(TEXT, display) > 50)
+    with_mouse = vm.picture()
+    vm.keys("esc", "8", "4", "slash")
+    vm.keys("backspace")
+    vm.keys("shift-7", "2", "ret")  # shift-7 é "/" num teclado português
+    time.sleep(0.3)
+    same = lambda: crop(vm.picture(), display) == crop(with_mouse, display)
+    eventually("6×7 com o rato e 84/2 com o teclado dão o mesmo", same)
+    close(vm, "Calculadora")
+
+
+def crop(picture: Picture, area: tuple[int, int, int, int]) -> bytes:
+    x, y, width, height = area
+    return b"".join(picture.pixels[(row * picture.width + x) * 3:][:width * 3] for row in range(y, y + height))
+
+
+def terminal(vm: Desktop) -> None:
+    open_app(vm, TERMINAL, "linha de comandos")
+    vm.type("write janela.txt da janela\n")
+    eventually("um comando escrito na janela funciona", lambda: vm.run("cat janela.txt") == "da janela\n")
+    vm.type("loop\nsleep 9000\n")
+    eventually("comando a correr na janela", lambda: "sleep 9000" in vm.run("tasks"))
+    vm.keys("ctrl-c")
+    eventually("Ctrl+C na janela", lambda: "sleep 9000" not in vm.run("tasks"), 2)
+    number = re.search(r"^ *(\d+)  presa", vm.run("tasks"), re.M)
+    vm.run(f"kill {number[1]}")
+    vm.type("sleep 9000\n")
+    close(vm, "linha de comandos")
+    check("fechar o terminal acaba com o comando", "sleep 9000" not in vm.run("tasks"))
+
+
+def editor(vm: Desktop) -> None:
+    opening(vm, "Editor", lambda: vm.run("open janela.txt"))
+    vm.keys("end", "ret")
+    vm.type("segunda")
+    vm.keys("semicolon")  # ç
+    vm.keys("ctrl-s")
+    eventually("o editor guarda", lambda: vm.run("cat janela.txt") == "da janela\nsegundaç\n")
+    vm.keys("ctrl-a", "ctrl-c", "ctrl-v", "ctrl-v", "ctrl-s")
+    eventually("copiar e colar", lambda: vm.run("cat janela.txt") == "da janela\nsegundaç\n" * 2)
+    vm.keys("ctrl-z", "ctrl-z", "ctrl-s")
+    eventually("desfazer", lambda: vm.run("cat janela.txt") == "da janela\nsegundaç\n")
+    vm.type("x")
+    time.sleep(0.2)
+    x, y = vm.window()
+    vm.click(x + 18, y - 16)
+    time.sleep(0.4)
+    check("não fecha com coisas por guardar", "Editor" in vm.run("tasks"))
+    vm.click(x + 18, y - 16)
+    eventually("fecha à segunda", lambda: "Editor" not in vm.run("tasks"))
+    check("e não guardou", vm.run("cat janela.txt") == "da janela\nsegundaç\n")
+
+
+def browser(vm: Desktop) -> None:
+    vm.run("mkdir aaa")
+    vm.run("write aaa/dentro.txt x")
+    x, y = open_app(vm, FILES, "Ficheiros")
+    vm.click(x + 100, y + 60)
+    vm.keys("delete")
+    eventually("apagar uma pasta na janela", lambda: "aaa/" not in vm.run("ls"))
+    versions = x + 10 + sum(len(name) * 8 + 32 for name in ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar"]) + 20
+    vm.click(versions, y + 20)
+    vm.click(x + 100, y + 60)  # a versão mais recente: "antes de apagar aaa"
+    vm.click(x + 10 + 104 + 144 + 20, y + 20)
+    eventually("voltar atrás traz a pasta de volta", lambda: vm.run("cat aaa/dentro.txt") == "x\n")
+    vm.click(x + 20, y + 20)
+    vm.click(x + 100, y + 60)
+    vm.click(x + 100, y + 60)
+    # Dois cliques entram na pasta; Enter abre o ficheiro.
+    opening(vm, "Editor", lambda: vm.keys("down", "ret"))
+    close(vm, "Editor")
+    close(vm, "Ficheiros")
+
+
+def windows(vm: Desktop) -> None:
+    x, y = open_app(vm, TASKS, "Tarefas")
+    vm.drag((x + 200, y - 16), (x + 300, y + 34))
+    time.sleep(0.2)
+    check("arrastar pelo título", vm.window() == (x + 100, y + 50))
+    x, y = vm.window()
+    vm.drag((x + 520 - 5, y + 460 - 5), (x + 420, y + 300))
+    time.sleep(0.4)
+    check("mudar o tamanho pelo canto", vm.picture().count(0x1E212C, (x + 430, y + 100, 60, 100)) == 0)
+    open_app(vm, CALCULATOR, "Calculadora")
+    vm.keys("alt-tab", "alt-f4")
+    eventually("Alt+Tab e Alt+F4", lambda: "Tarefas" not in vm.run("tasks") and "Calculadora" in vm.run("tasks"))
+    number = re.search(r"^ *(\d+)  Calculadora", vm.run("tasks"), re.M)
+    vm.run(f"kill {number[1]}")
+    time.sleep(0.8)
+    picture = vm.picture()
+    check("a janela de uma tarefa morta desaparece", 0xFF6B6B not in (picture.at(px, py) for px in range(0, 1280, 3) for py in range(30, 700, 3)))
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        raise SystemExit("Uso: smoke_desktop.py <qemu> <kernel>")
+    with tempfile.TemporaryDirectory() as folder, Desktop(sys.argv[1], sys.argv[2], folder) as vm:
+        check("arranca com ecrã", "\nECRA OK\n" in vm.boot())
+        time.sleep(0.5)
+        calculator(vm)
+        before = used_memory(vm)
+        calculator(vm)
+        terminal(vm)
+        editor(vm)
+        browser(vm)
+        check("fechar as janelas devolve a memória", used_memory(vm) - before < 300, used_memory(vm) - before)
+        windows(vm)
+        check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))
+
+
+if __name__ == "__main__":
+    main()

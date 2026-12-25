@@ -1,0 +1,734 @@
+//! O ambiente de trabalho: fundo, barra de cima, doca e janelas. Cada app corre
+//! na sua tarefa e pinta a sua folha; só esta tarefa mexe no ecrã. Se uma app
+//! encravar, as outras e o rato continuam.
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use crate::apps::{self, APPS};
+use crate::arch::IrqGuard;
+use crate::calendar::Date;
+use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
+use crate::gpu::Screen;
+use crate::input::{self, Input};
+use crate::keyboard::{self, Keyboard, Layout};
+use crate::keys::Key;
+use crate::scheduler::{self, Id};
+use crate::sync::{Mutex, MutexGuard};
+use crate::{clock, memory, settings, virtio};
+
+/// As cores de tudo o que o sistema desenha.
+pub mod theme {
+    use super::Color;
+    pub const WINDOW: Color = 0x1e212c;
+    pub const TITLE: Color = 0x2a2e3d;
+    pub const TITLE_BACK: Color = 0x232733;
+    pub const PANEL: Color = 0x282c3a;
+    pub const BUTTON: Color = 0x363b4e;
+    pub const PAPER: Color = 0x14161f;
+    pub const TEXT: Color = 0xe6e8f0;
+    pub const DIM: Color = 0x8b91a7;
+    pub const ACCENT: Color = 0x7c6cff;
+    pub const GOOD: Color = 0x4fd18b;
+    pub const WARNING: Color = 0xf2b84b;
+    pub const BAD: Color = 0xff6b6b;
+}
+
+const BAR: i32 = 28;
+const TITLE_HEIGHT: i32 = 32;
+const SHADOW: i32 = 22;
+const ICON: i32 = 48;
+const DOCK_GAP: i32 = 12;
+const MIN_WIDTH: i32 = 220;
+const MIN_HEIGHT: i32 = 140;
+/// Canto onde se agarra para mudar o tamanho.
+const GRIP: i32 = 16;
+
+pub type WindowId = u32;
+
+/// O que acontece a uma janela. As posições contam a partir do canto dela.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// Uma tecla, e se o shift estava em baixo.
+    Key(Key, bool),
+    Press(i32, i32),
+    Drag(i32, i32),
+    Release(i32, i32),
+    /// Para cima é positivo.
+    Wheel(i32),
+    /// A folha tem um tamanho novo e está por pintar.
+    Resized,
+    /// Pediram para fechar. A app deve acabar.
+    Close,
+}
+
+struct WindowState {
+    id: WindowId,
+    owner: Id,
+    title: String,
+    /// Só o conteúdo, sem a barra do título.
+    area: Rect,
+    canvas: Canvas,
+    events: VecDeque<Event>,
+    /// Já se pediu para fechar.
+    closing: bool,
+    /// Onde estava antes de ocupar o ecrã todo.
+    small: Option<Rect>,
+}
+
+impl WindowState {
+    fn frame(&self) -> Rect {
+        Rect::new(self.area.x, self.area.y - TITLE_HEIGHT, self.area.w, self.area.h + TITLE_HEIGHT)
+    }
+
+    fn title_bar(&self) -> Rect {
+        Rect { h: TITLE_HEIGHT, ..self.frame() }
+    }
+
+    /// Botão de fechar e botão de ocupar o ecrã.
+    fn buttons(&self) -> [Rect; 2] {
+        [18, 40].map(|x| Rect::new(self.area.x + x - 9, self.area.y - TITLE_HEIGHT / 2 - 9, 18, 18))
+    }
+
+    fn grip(&self) -> Rect {
+        Rect::new(self.area.right() - GRIP, self.area.bottom() - GRIP, GRIP + 4, GRIP + 4)
+    }
+
+    fn send(&mut self, event: Event) {
+        // Uma app que não responde não pode encher a memória.
+        let full = self.events.len() >= 256;
+        match (self.events.back_mut(), event) {
+            // Só interessa a última posição de um arrasto.
+            (Some(Event::Drag(x, y)), Event::Drag(new_x, new_y)) => (*x, *y) = (new_x, new_y),
+            (Some(Event::Resized), Event::Resized) => {}
+            _ if full => {}
+            _ => self.events.push_back(event),
+        }
+        wake_window(self.id);
+    }
+}
+
+/// O que o rato está a fazer com o botão em baixo.
+#[derive(Clone, Copy)]
+enum Grab {
+    Nothing,
+    Move { window: WindowId, dx: i32, dy: i32 },
+    Resize { window: WindowId, dx: i32, dy: i32 },
+    Content { window: WindowId },
+}
+
+struct Desktop {
+    bounds: Rect,
+    /// De trás para a frente: a última é a que recebe o teclado.
+    windows: Vec<WindowState>,
+    next_id: WindowId,
+    dirty: Rect,
+    pointer: (i32, i32),
+    /// O rato está em cima da doca.
+    hover: bool,
+    grab: Grab,
+    keyboard: Keyboard,
+    /// Quando e onde foi o último clique num título, para o duplo clique.
+    last_click: (u64, WindowId),
+}
+
+static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
+static GLYPHS: Mutex<Glyphs> = Mutex::new(Glyphs::new());
+/// Há trabalho para a tarefa do ecrã.
+static WORK: AtomicBool = AtomicBool::new(false);
+/// Tarefa do ecrã; zero se não houver ecrã.
+static TASK: AtomicU32 = AtomicU32::new(0);
+
+/// As letras já pintadas, partilhadas por todas as apps. O ecrã tem as suas,
+/// para nunca ter de esperar por uma app.
+pub fn glyphs() -> MutexGuard<'static, Glyphs> {
+    GLYPHS.lock()
+}
+
+fn signal() {
+    WORK.store(true, Ordering::Relaxed);
+    scheduler::wake(&raw const WORK as usize);
+}
+
+/// Nome daquilo que uma janela espera, para o escalonador. Os endereços pares
+/// são de coisas verdadeiras, por isso estes são ímpares.
+fn window_address(id: WindowId) -> usize {
+    id as usize * 2 + 1
+}
+
+/// Acorda a app desta janela, mesmo sem haver nenhum acontecimento.
+pub fn wake_window(id: WindowId) {
+    scheduler::wake(window_address(id));
+}
+
+fn with<T>(action: impl FnOnce(&mut Desktop) -> T) -> Option<T> {
+    DESKTOP.lock().as_mut().map(action)
+}
+
+pub fn set_layout(layout: Layout) {
+    with(|desktop| desktop.keyboard.layout = layout);
+}
+
+/// Arranca o ambiente de trabalho, se a VM tiver ecrã.
+pub fn init() -> bool {
+    let Some(mut screen) = Screen::open() else { return false };
+    let mut front = Box::new(Canvas::new(screen.width, screen.height));
+    if screen.attach(&front).is_none() {
+        return false;
+    }
+    let bounds = front.bounds();
+    let layout = settings::get("teclado").and_then(|name| Layout::from_name(&name)).unwrap_or(Layout::Portuguese);
+    *DESKTOP.lock() = Some(Desktop {
+        bounds,
+        windows: Vec::new(),
+        next_id: 1,
+        dirty: bounds,
+        pointer: (bounds.w / 2, bounds.h / 2),
+        hover: false,
+        grab: Grab::Nothing,
+        keyboard: Keyboard::new(layout),
+        last_click: (0, 0),
+    });
+    front.fill(bounds, 0);
+    // A placa lê estes pontos para sempre: nunca podem ser libertados.
+    let parts = Box::into_raw(Box::new((screen, front)));
+    match scheduler::spawn("ecra", run, parts as usize) {
+        Some(id) => TASK.store(id, Ordering::Relaxed),
+        None => return false,
+    }
+    true
+}
+
+pub fn is_running() -> bool {
+    TASK.load(Ordering::Relaxed) != 0
+}
+
+extern "C" fn run(parts: usize) {
+    let (screen, front) = unsafe { &mut *(parts as *mut (Screen, Box<Canvas>)) };
+    let mut inputs = input::open(|base| {
+        virtio::acknowledge(base);
+        signal();
+    });
+    let wallpaper = wallpaper(front.bounds());
+    let mut letters = Glyphs::new();
+    let mut last_second = 0;
+    loop {
+        {
+            let _guard = IrqGuard::new();
+            if !WORK.swap(false, Ordering::Relaxed) {
+                scheduler::wait_on(&raw const WORK as usize, Some(scheduler::deadline(500)));
+                WORK.store(false, Ordering::Relaxed);
+            }
+        }
+        let mut events = Vec::new();
+        inputs.iter_mut().for_each(|source| source.read(|event| events.push(event)));
+        let launches: Vec<usize> = events.into_iter().filter_map(|event| with(|desktop| desktop.handle(event))?).collect();
+        for app in launches {
+            apps::launch(app);
+        }
+        let second = clock::date();
+        let shown = with(|desktop| {
+            desktop.bury_the_dead();
+            if second != last_second {
+                desktop.damage(Rect { h: BAR, ..desktop.bounds });
+            }
+            let area = core::mem::take(&mut desktop.dirty).meet(&desktop.bounds);
+            if !area.is_empty() {
+                front.set_clip(area);
+                desktop.compose(front, &wallpaper, &mut letters);
+            }
+            area
+        });
+        last_second = second;
+        // Mostrar já sem prender as janelas: a placa pode demorar.
+        if let Some(area) = shown {
+            screen.show(area);
+        }
+    }
+}
+
+/// O fundo: um gradiente com três luzes suaves. As contas têm mais finura do que
+/// as cores do ecrã, e a sobra espalha-se pelos pontos vizinhos: assim não se
+/// veem degraus entre uma cor e a seguinte.
+fn wallpaper(bounds: Rect) -> Canvas {
+    const SPREAD: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let lights = [
+        (bounds.w / 5, bounds.h / 4, bounds.h * 2 / 3, 0x5a3fd6, 105),
+        (bounds.w * 4 / 5, bounds.h * 3 / 4, bounds.h * 3 / 4, 0x0f7fa8, 95),
+        (bounds.w * 3 / 5, bounds.h / 6, bounds.h / 2, 0xb8407f, 60),
+    ];
+    let channels = |color: u32| [color >> 16 & 255, color >> 8 & 255, color & 255].map(|value| value << 8);
+    let mix = |from: [u32; 3], to: [u32; 3], share: u32| {
+        [0, 1, 2].map(|index| (from[index] * (65_536 - share) >> 16) + (to[index] * share >> 16))
+    };
+    let mut canvas = Canvas::new(bounds.w, bounds.h);
+    canvas.paint(bounds, |x, y| {
+        let mut color = mix(channels(0x151726), channels(0x1d1b33), (y * 65_535 / bounds.h) as u32);
+        for (light_x, light_y, radius, light, strength) in lights {
+            let limit = i64::from(radius * radius);
+            let distance = i64::from((x - light_x) * (x - light_x) + (y - light_y) * (y - light_y));
+            let near = (limit - distance).max(0) * 256 / limit;
+            if near > 0 {
+                color = mix(color, channels(light), (near * near * strength >> 8) as u32);
+            }
+        }
+        let extra = SPREAD[y as usize % 4][x as usize % 4] * 16;
+        color.into_iter().fold(0, |all, value| all << 8 | (value + extra >> 8).min(255))
+    });
+    canvas
+}
+
+impl Desktop {
+    fn damage(&mut self, area: Rect) {
+        self.dirty = self.dirty.join(&area);
+    }
+
+    fn position(&self, id: WindowId) -> Option<usize> {
+        self.windows.iter().position(|window| window.id == id)
+    }
+
+    fn damage_window(&mut self, index: usize) {
+        self.damage(self.windows[index].frame().grow(SHADOW));
+    }
+
+    /// Onde se diz que janelas há: a barra de cima e os pontos da doca.
+    fn damage_names(&mut self) {
+        self.damage(Rect { h: BAR, ..self.bounds });
+        self.damage(self.dock());
+    }
+
+    fn dock(&self) -> Rect {
+        let width = APPS.len() as i32 * (ICON + DOCK_GAP) + DOCK_GAP;
+        Rect::new((self.bounds.w - width) / 2, self.bounds.h - ICON - 2 * DOCK_GAP - 8, width, ICON + 2 * DOCK_GAP)
+    }
+
+    fn dock_icon(&self, index: usize) -> Rect {
+        let dock = self.dock();
+        Rect::new(dock.x + DOCK_GAP + index as i32 * (ICON + DOCK_GAP), dock.y + DOCK_GAP, ICON, ICON)
+    }
+
+    /// Onde as janelas podem estar.
+    fn free_area(&self) -> Rect {
+        Rect::new(0, BAR, self.bounds.w, self.dock().y - BAR - 6)
+    }
+
+    /// Tira do ecrã as janelas de tarefas que acabaram sem as fechar.
+    fn bury_the_dead(&mut self) {
+        for index in (0..self.windows.len()).rev() {
+            if !scheduler::is_alive(self.windows[index].owner) {
+                self.close(index);
+            }
+        }
+    }
+
+    fn close(&mut self, index: usize) {
+        self.damage_window(index);
+        self.damage_names();
+        self.windows.remove(index);
+        if let Some(last) = self.windows.len().checked_sub(1) {
+            self.damage_window(last);
+        }
+    }
+
+    fn raise(&mut self, index: usize) {
+        if index + 1 < self.windows.len() {
+            self.damage_window(self.windows.len() - 1);
+            let window = self.windows.remove(index);
+            self.windows.push(window);
+            self.damage_window(self.windows.len() - 1);
+            self.damage_names();
+        }
+    }
+
+    /// Devolve o número da app a abrir, se foi isso que pediram.
+    fn handle(&mut self, input: Input) -> Option<usize> {
+        match input {
+            Input::Key(code, down) => self.key(code, down),
+            Input::MoveTo(x, y) => {
+                let scale = |value: Option<i32>, size: i32, old: i32| {
+                    value.map_or(old, |value| (i64::from(value) * i64::from(size) / 1_000_000) as i32)
+                };
+                let place = (scale(x, self.bounds.w, self.pointer.0), scale(y, self.bounds.h, self.pointer.1));
+                self.move_pointer(place);
+            }
+            Input::MoveBy(x, y) => self.move_pointer((self.pointer.0 + x, self.pointer.1 + y)),
+            Input::Left(true) => return self.press(),
+            Input::Left(false) => self.release(),
+            Input::Wheel(steps) => {
+                let (x, y) = self.pointer;
+                if let Some(window) = self.windows.iter_mut().rev().find(|window| window.frame().contains(x, y)) {
+                    window.send(Event::Wheel(steps));
+                }
+            }
+        }
+        None
+    }
+
+    fn key(&mut self, code: u16, down: bool) {
+        const F4: u16 = 62;
+        let keys = self.keyboard.press(code, down);
+        let shift = self.keyboard.shift;
+        if down && self.keyboard.alt && code == keyboard::TAB {
+            if self.windows.len() > 1 {
+                self.raise(0);
+            }
+            return;
+        }
+        if down && self.keyboard.alt && code == F4 {
+            if let Some(last) = self.windows.len().checked_sub(1) {
+                self.ask_to_close(last);
+            }
+            return;
+        }
+        if let Some(window) = self.windows.last_mut() {
+            keys.into_iter().flatten().for_each(|key| window.send(Event::Key(key, shift)));
+        }
+    }
+
+    fn move_pointer(&mut self, (x, y): (i32, i32)) {
+        let place = (x.clamp(0, self.bounds.w - 1), y.clamp(0, self.bounds.h - 1));
+        if place == self.pointer {
+            return;
+        }
+        self.damage(pointer_area(self.pointer));
+        self.pointer = place;
+        self.damage(pointer_area(place));
+        // Um ícone da doca acende-se quando o rato lhe passa por cima.
+        let dock = self.dock();
+        if dock.contains(x, y) || self.hover {
+            self.hover = dock.contains(x, y);
+            self.damage(dock);
+        }
+        let (x, y) = place;
+        match self.grab {
+            Grab::Nothing => {}
+            Grab::Move { window, dx, dy } => {
+                let Some(index) = self.position(window) else { return };
+                self.damage_window(index);
+                let limits = self.free_area();
+                let area = &mut self.windows[index].area;
+                // A barra do título fica sempre à mão.
+                area.x = (x - dx).clamp(60 - area.w, limits.right() - 60);
+                area.y = (y - dy).clamp(limits.y + TITLE_HEIGHT, limits.bottom());
+                self.damage_window(index);
+            }
+            Grab::Resize { window, dx, dy } => {
+                let Some(index) = self.position(window) else { return };
+                let area = self.windows[index].area;
+                let (w, h) = ((x + dx - area.x).max(MIN_WIDTH), (y + dy - area.y).max(MIN_HEIGHT));
+                self.set_area(index, Rect { w, h, ..area });
+            }
+            Grab::Content { window } => {
+                if let Some(index) = self.position(window) {
+                    let window = &mut self.windows[index];
+                    window.send(Event::Drag(x - window.area.x, y - window.area.y));
+                }
+            }
+        }
+    }
+
+    fn set_area(&mut self, index: usize, area: Rect) {
+        self.damage_window(index);
+        let window = &mut self.windows[index];
+        let resized = (window.area.w, window.area.h) != (area.w, area.h);
+        window.area = area;
+        if resized {
+            window.send(Event::Resized);
+        }
+        self.damage_window(index);
+    }
+
+    fn press(&mut self) -> Option<usize> {
+        let (x, y) = self.pointer;
+        if self.dock().contains(x, y) {
+            return (0..APPS.len()).find(|index| self.dock_icon(*index).grow(DOCK_GAP / 2).contains(x, y));
+        }
+        let hit = |window: &WindowState| window.frame().contains(x, y) || window.grip().contains(x, y);
+        let index = self.windows.iter().rposition(hit)?;
+        self.raise(index);
+        let index = self.windows.len() - 1;
+        let window = &mut self.windows[index];
+        let (id, area) = (window.id, window.area);
+        let [close, zoom] = window.buttons();
+        if close.contains(x, y) {
+            self.ask_to_close(index);
+        } else if zoom.contains(x, y) {
+            self.zoom(index);
+        } else if window.title_bar().contains(x, y) {
+            let now = clock::milliseconds();
+            if self.last_click.1 == id && now - self.last_click.0 < 400 {
+                self.last_click = (0, 0);
+                self.zoom(index);
+            } else {
+                self.last_click = (now, id);
+                self.grab = Grab::Move { window: id, dx: x - area.x, dy: y - area.y };
+            }
+        } else if window.grip().contains(x, y) {
+            self.grab = Grab::Resize { window: id, dx: area.right() - x, dy: area.bottom() - y };
+        } else {
+            window.send(Event::Press(x - area.x, y - area.y));
+            self.grab = Grab::Content { window: id };
+        }
+        None
+    }
+
+    fn release(&mut self) {
+        if let Grab::Content { window } = self.grab {
+            if let Some(index) = self.position(window) {
+                let (x, y) = self.pointer;
+                let window = &mut self.windows[index];
+                window.send(Event::Release(x - window.area.x, y - window.area.y));
+            }
+        }
+        self.grab = Grab::Nothing;
+    }
+
+    /// Ocupa o ecrã todo, ou volta ao tamanho anterior.
+    fn zoom(&mut self, index: usize) {
+        let limits = self.free_area();
+        let window = &mut self.windows[index];
+        let area = match window.small.take() {
+            Some(small) => small,
+            None => {
+                window.small = Some(window.area);
+                Rect::new(limits.x, limits.y + TITLE_HEIGHT, limits.w, limits.h - TITLE_HEIGHT)
+            }
+        };
+        self.set_area(index, area);
+    }
+
+    /// À primeira pede com jeito. Se a app não ligar, à segunda acaba com ela.
+    fn ask_to_close(&mut self, index: usize) {
+        let window = &mut self.windows[index];
+        if window.closing {
+            scheduler::kill(window.owner);
+        } else {
+            window.closing = true;
+            window.send(Event::Close);
+        }
+    }
+
+    /// Pinta o que está dentro do recorte de `front`, de trás para a frente.
+    fn compose(&self, front: &mut Canvas, wallpaper: &Canvas, glyphs: &mut Glyphs) {
+        front.copy(wallpaper, 0, 0);
+        for (index, window) in self.windows.iter().enumerate() {
+            draw_window(front, glyphs, window, index + 1 == self.windows.len());
+        }
+        self.draw_dock(front, glyphs);
+        self.draw_bar(front, glyphs);
+        draw_pointer(front, self.pointer);
+    }
+
+    fn draw_bar(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
+        front.rounded(Rect { h: BAR, ..self.bounds }, 0, 0x10121c, 190);
+        let style = Style::new(16, theme::TEXT);
+        let x = front.text(glyphs, 14, 6, "vibeOS", style.bold());
+        if let Some(window) = self.windows.last() {
+            let title: String = window.title.chars().take(60).collect();
+            front.text(glyphs, x + 18, 6, &title, Style::new(16, theme::DIM));
+        }
+        let usage = memory::usage();
+        let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::date()));
+        front.text(glyphs, self.bounds.w - style.width(&right) - 14, 6, &right, style);
+    }
+
+    fn draw_dock(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
+        let dock = self.dock();
+        front.shadow(dock, 14, 70);
+        front.rounded(dock, 18, 0x2b2f42, 215);
+        let (x, y) = self.pointer;
+        for (index, app) in APPS.iter().enumerate() {
+            let icon = self.dock_icon(index);
+            app.draw_icon(front, glyphs, icon);
+            if icon.grow(DOCK_GAP / 2).contains(x, y) && dock.contains(x, y) {
+                front.rounded(icon, 12, 0xffffff, 35);
+            }
+            if self.windows.iter().any(|window| window.title.starts_with(app.name)) {
+                front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, theme::TEXT);
+            }
+        }
+    }
+}
+
+fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, active: bool) {
+    let frame = window.frame();
+    front.shadow(frame, SHADOW, if active { 130 } else { 70 });
+    let color = if active { theme::TITLE } else { theme::TITLE_BACK };
+    front.rounded(Rect { h: TITLE_HEIGHT + 12, ..frame }, 10, color, 255);
+    let [close, zoom] = window.buttons();
+    let button = |color| if active { color } else { 0x4a4f63 };
+    front.circle(close.x + 9, close.y + 9, 6, button(if window.closing { 0x8a2f2f } else { theme::BAD }));
+    front.circle(zoom.x + 9, zoom.y + 9, 6, button(theme::GOOD));
+    let ink = Style::new(16, if active { theme::TEXT } else { theme::DIM });
+    let room = Rect::new(frame.x + 56, frame.y, frame.w - 64, TITLE_HEIGHT);
+    let letters = (room.w / 8).max(0) as usize;
+    let title: String = window.title.chars().take(letters).collect();
+    front.centered(glyphs, room, &title, ink);
+    // Enquanto a app não pintar com o tamanho novo, vê-se o antigo.
+    let content = window.canvas.bounds().moved(window.area.x, window.area.y);
+    if content != window.area {
+        front.fill(window.area, theme::WINDOW);
+    }
+    front.copy_part(&window.canvas, window.area.x, window.area.y, window.area);
+    // Três riscos no canto que se agarra para mudar o tamanho.
+    for offset in [4, 8, 12] {
+        let (right, bottom) = (window.area.right() - 3, window.area.bottom() - 3);
+        front.line((right - offset, bottom), (right, bottom - offset), 0x555b72);
+    }
+}
+
+const POINTER: [&str; 19] = [
+    "#           ", "##          ", "#.#         ", "#..#        ", "#...#       ", "#....#      ", "#.....#     ",
+    "#......#    ", "#.......#   ", "#........#  ", "#.........# ", "#......#####", "#...#..#    ", "#..# #..#   ",
+    "#.#  #..#   ", "##    #..#  ", "#     #..#  ", "       ##   ", "            ",
+];
+
+fn pointer_area((x, y): (i32, i32)) -> Rect {
+    Rect::new(x, y, 12, 19)
+}
+
+fn draw_pointer(front: &mut Canvas, (x, y): (i32, i32)) {
+    for (row, line) in POINTER.iter().enumerate() {
+        for (column, dot) in line.bytes().enumerate() {
+            match dot {
+                b'#' => front.blend_pixel(x + column as i32, y + row as i32, 0x10121c, 255),
+                b'.' => front.blend_pixel(x + column as i32, y + row as i32, 0xffffff, 255),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Uma janela, do lado da app. Fecha-se sozinha quando deixa de existir.
+pub struct Window {
+    id: WindowId,
+    pub canvas: Canvas,
+}
+
+impl Window {
+    pub fn open(title: &str, width: i32, height: i32) -> Option<Self> {
+        let id = with(|desktop| {
+            let id = desktop.next_id;
+            desktop.next_id += 1;
+            let limits = desktop.free_area();
+            let (w, h) = (width.min(limits.w), height.min(limits.h - TITLE_HEIGHT));
+            // Cada janela nova um pouco ao lado da anterior.
+            let step = (id as i32 - 1) % 6 * 28;
+            let x = (limits.w - w) / 2 - 70 + step;
+            let y = limits.y + TITLE_HEIGHT + ((limits.h - TITLE_HEIGHT - h) / 2 - 60).max(0) + step;
+            let area = Rect::new(x.max(0), y.min(limits.bottom() - h).max(limits.y + TITLE_HEIGHT), w, h);
+            let mut canvas = Canvas::new(w, h);
+            canvas.fill(canvas.bounds(), theme::WINDOW);
+            desktop.windows.push(WindowState {
+                id,
+                owner: scheduler::current_id(),
+                title: title.to_string(),
+                area,
+                canvas,
+                events: VecDeque::new(),
+                closing: false,
+                small: None,
+            });
+            desktop.damage_window(desktop.windows.len() - 1);
+            desktop.damage_names();
+            if let Some(previous) = desktop.windows.len().checked_sub(2) {
+                desktop.damage_window(previous);
+            }
+            (id, w, h)
+        });
+        signal();
+        id.map(|(id, w, h)| Self { id, canvas: Canvas::new(w, h) })
+    }
+
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+
+    fn with<T>(&self, action: impl FnOnce(&mut Desktop, usize) -> T) -> Option<T> {
+        with(|desktop| desktop.position(self.id).map(|index| action(desktop, index)))?
+    }
+
+    /// Um pedido para fechar que afinal não se aceita: há algo por guardar.
+    pub fn stay_open(&self) {
+        self.with(|desktop, index| {
+            desktop.windows[index].closing = false;
+            desktop.damage_window(index);
+        });
+        signal();
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.with(|desktop, index| {
+            if desktop.windows[index].title != title {
+                desktop.windows[index].title = title.to_string();
+                desktop.damage_window(index);
+                desktop.damage_names();
+            }
+        });
+        signal();
+    }
+
+    /// Espera pelo próximo acontecimento. `None` se passar o prazo.
+    pub fn wait(&mut self, timeout_ms: Option<u64>) -> Option<Event> {
+        self.wait_unless(timeout_ms, || false)
+    }
+
+    /// Igual, mas não chega a dormir se `ready` for verdade. Quem mudar o que
+    /// `ready` vê deve chamar `wake_window`.
+    pub fn wait_unless(&mut self, timeout_ms: Option<u64>, ready: impl Fn() -> bool) -> Option<Event> {
+        let deadline = timeout_ms.map(scheduler::deadline);
+        let event = {
+            // Com as IRQs bloqueadas, nada muda entre ver a fila e adormecer.
+            let _guard = IrqGuard::new();
+            loop {
+                match self.with(|desktop, index| desktop.windows[index].events.pop_front()) {
+                    None => break Some(Event::Close),
+                    Some(Some(event)) => break Some(event),
+                    Some(None) if ready() => break None,
+                    Some(None) => {}
+                }
+                if !scheduler::wait_on(window_address(self.id), deadline) {
+                    break None;
+                }
+            }
+        };
+        if event == Some(Event::Resized) {
+            if let Some(area) = self.with(|desktop, index| desktop.windows[index].area) {
+                self.canvas = Canvas::new(area.w, area.h);
+            }
+        }
+        event
+    }
+
+    /// Mostra tudo o que está pintado na folha.
+    pub fn show(&mut self) {
+        self.show_part(self.canvas.bounds());
+    }
+
+    pub fn show_part(&mut self, part: Rect) {
+        with(|desktop| {
+            let Some(index) = desktop.position(self.id) else { return };
+            let window = &mut desktop.windows[index];
+            if window.canvas.bounds() != self.canvas.bounds() {
+                window.canvas = Canvas::new(self.canvas.bounds().w, self.canvas.bounds().h);
+                window.canvas.copy(&self.canvas, 0, 0);
+                desktop.damage_window(index);
+            } else {
+                window.canvas.copy_part(&self.canvas, 0, 0, part);
+                let area = part.moved(window.area.x, window.area.y).meet(&window.area);
+                desktop.damage(area);
+            }
+        });
+        signal();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.with(|desktop, index| desktop.close(index));
+        signal();
+    }
+}

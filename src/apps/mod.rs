@@ -1,0 +1,160 @@
+//! As apps que vêm com o sistema. Cada uma é uma função que corre na sua tarefa,
+//! abre uma janela e acaba quando a fecham.
+
+mod browser;
+mod calculator;
+mod editor;
+mod field;
+mod monitor;
+mod terminal;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
+use crate::desktop::theme;
+use crate::{log, scheduler};
+
+/// O desenho de um ícone: letras ou uma função que o pinta.
+enum Symbol {
+    Letters(&'static str),
+    Drawing(fn(&mut Canvas, Rect)),
+}
+
+pub struct App {
+    /// O título das janelas dela começa por isto.
+    pub name: &'static str,
+    /// Recebe o que lhe pedem para abrir, tal como `start` o embrulha.
+    run: extern "C" fn(usize),
+    /// Fundo do ícone, em cima e em baixo.
+    colors: (Color, Color),
+    symbol: Symbol,
+}
+
+pub const APPS: [App; 5] = [
+    App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
+    App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
+    App { name: "Terminal", run: terminal::run, colors: (0x454b66, 0x1c1f2d), symbol: Symbol::Letters(">_") },
+    App { name: "Calculadora", run: calculator::run, colors: (0xffab5c, 0xe5632b), symbol: Symbol::Letters("+=") },
+    App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
+];
+const EDITOR: usize = 1;
+
+impl App {
+    pub fn draw_icon(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect) {
+        canvas.rounded_gradient(area, 12, self.colors.0, self.colors.1);
+        match self.symbol {
+            Symbol::Letters(text) => {
+                let height = if text.chars().count() > 1 { 26 } else { 34 };
+                canvas.centered(glyphs, area, text, Style::new(height, 0xffffff).bold());
+            }
+            Symbol::Drawing(draw) => draw(canvas, area),
+        }
+    }
+}
+
+/// Abre a app com este número na lista.
+pub fn launch(index: usize) {
+    start(index, None);
+}
+
+/// Abre a app com este nome, sem ligar a maiúsculas. Falso se não houver.
+pub fn launch_named(name: &str) -> bool {
+    let index = APPS.iter().position(|app| app.name.eq_ignore_ascii_case(name));
+    index.map(launch).is_some()
+}
+
+/// Abre um ficheiro no editor.
+pub fn open_file(path: &str) {
+    start(EDITOR, Some(path));
+}
+
+fn start(index: usize, path: Option<&str>) {
+    let app = &APPS[index];
+    // A tarefa nova fica com o texto; zero quer dizer que não há nenhum.
+    let argument = path.map_or(0, |path| Box::into_raw(Box::new(String::from(path))) as usize);
+    if scheduler::spawn(app.name, app.run, argument).is_none() {
+        drop(take_path(argument));
+        let event = log::begin(format_args!("abrir {}", app.name));
+        log::finish(event, Err((log::Error::NoRoom, format_args!("nao cabem mais tarefas"))));
+    }
+}
+
+/// O que `start` mandou. Só se pode chamar uma vez.
+fn take_path(argument: usize) -> Option<String> {
+    (argument != 0).then(|| *unsafe { Box::from_raw(argument as *mut String) })
+}
+
+/// Um botão com texto. `pressed` escurece-o.
+fn draw_button(canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect, label: &str, color: Color, pressed: bool, height: usize) {
+    canvas.rounded(area, 9, color, 255);
+    if pressed {
+        canvas.rounded(area, 9, 0x000000, 90);
+    }
+    canvas.centered(glyphs, area, label, Style::new(height, theme::TEXT));
+}
+
+const TOOLBAR: i32 = 44;
+
+/// Onde ficam os botões de uma barra no cimo da janela, da esquerda para a direita.
+fn toolbar(labels: &[&'static str]) -> Vec<(Rect, &'static str)> {
+    let mut x = 10;
+    labels
+        .iter()
+        .map(|label| {
+            let area = Rect::new(x, 8, label.chars().count() as i32 * 8 + 24, TOOLBAR - 16);
+            x = area.right() + 8;
+            (area, *label)
+        })
+        .collect()
+}
+
+fn draw_toolbar(canvas: &mut Canvas, glyphs: &mut Glyphs, labels: &[&'static str]) {
+    canvas.fill(Rect::new(0, 0, canvas.bounds().w, TOOLBAR), theme::PANEL);
+    for (area, label) in toolbar(labels) {
+        draw_button(canvas, glyphs, area, label, theme::BUTTON, false, 16);
+    }
+}
+
+/// O botão da barra neste sítio.
+fn toolbar_hit(labels: &[&'static str], x: i32, y: i32) -> Option<&'static str> {
+    toolbar(labels).into_iter().find(|(area, _)| area.contains(x, y)).map(|(_, label)| label)
+}
+
+const STATUS: i32 = 28;
+
+/// A faixa do fundo da janela.
+fn status_area(bounds: Rect) -> Rect {
+    Rect::new(0, bounds.h - STATUS, bounds.w, STATUS)
+}
+
+fn draw_status(canvas: &mut Canvas, glyphs: &mut Glyphs, left: &str, right: &str, color: Color) {
+    let area = status_area(canvas.bounds());
+    let style = Style::new(16, theme::DIM);
+    canvas.fill(area, theme::PANEL);
+    // O canto da direita é por onde se agarra a janela.
+    let end = area.w - style.width(right) - 24;
+    let room = ((end - 28) / 8).max(0) as usize;
+    let left: String = left.chars().take(room).collect();
+    canvas.text(glyphs, 12, area.y + 6, &left, Style { color, ..style });
+    canvas.text(glyphs, end, area.y + 6, right, style);
+}
+
+/// Dois cliques seguidos no mesmo sítio contam como um duplo clique.
+#[derive(Default)]
+struct Clicks {
+    last: Option<(u64, i32, i32)>,
+}
+
+impl Clicks {
+    fn is_double(&mut self, x: i32, y: i32) -> bool {
+        let now = crate::clock::milliseconds();
+        let near = |(time, old_x, old_y): (u64, i32, i32)| now - time < 400 && (old_x - x).abs() < 5 && (old_y - y).abs() < 5;
+        if self.last.take().is_some_and(near) {
+            return true;
+        }
+        self.last = Some((now, x, y));
+        false
+    }
+}

@@ -59,6 +59,14 @@ pub fn with<T>(action: impl FnOnce(&mut Fs<Disk>) -> Result<T, Error>) -> Result
     }
 }
 
+/// Um número que muda sempre que algo muda no disco.
+pub fn generation() -> u32 {
+    match &*FILES.lock() {
+        Files::Open(fs) => fs.generation(),
+        Files::Closed(..) => 0,
+    }
+}
+
 /// Apaga o disco todo. Só funciona num que o kernel não conseguiu abrir.
 pub fn reset() -> Result<(), Error> {
     let mut files = FILES.lock();

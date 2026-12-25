@@ -10,16 +10,18 @@ use crate::arch::IrqGuard;
 use crate::calc::{self, Calculator};
 use crate::calendar::Date;
 use crate::fs::{self, Kind};
+use crate::keyboard::Layout;
 use crate::keys::UNREADABLE;
 use crate::line::History;
 use crate::log::{self, Error};
 use crate::terminal::{self, Keyboard};
-use crate::{clock, files, interrupts, memory, scheduler, show};
+use crate::{apps, clock, desktop, edit, files, interrupts, memory, scheduler, settings, show};
 
 const HELP: &str = "\
 Ficheiros
   ls [pasta]             o que ha numa pasta
   cat <ficheiro>         mostra um ficheiro
+  edit <ficheiro>        abre no editor; Ctrl+S guarda, Ctrl+Q sai
   write <ficheiro> <texto>   cria ou substitui
   append <ficheiro> <texto>  acrescenta uma linha
   mkdir <pasta>          cria uma pasta
@@ -37,6 +39,8 @@ Sistema
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
   tasks, kill <id>       tarefas; acaba com uma
+  open <app ou ficheiro> abre uma janela, se houver ecra
+  keyboard <pt ou us>    lingua do teclado das janelas
   log                    ultimos acontecimentos
   sleep <ms>, echo <texto>, ticks
   demo, loop             tarefas a revezar-se; uma tarefa presa
@@ -138,7 +142,8 @@ fn run_in_task(shell: &mut Shell, command: &str) -> Result<(), Failure> {
     scheduler::join(id);
     terminal::set_command(None);
     job.result.take().unwrap_or_else(|| {
-        show!("^C\n");
+        // Desfaz o que o comando possa ter deixado no ecrã.
+        show!("\x1b[?1049l\x1b[?25h\x1b[0m^C\n");
         Err(failure(Error::Interrupted, "alguem o parou a meio"))
     })
 }
@@ -179,7 +184,8 @@ fn first_word(text: &str) -> (String, &str) {
 
 impl Shell {
     fn path(&self, name: &str) -> String {
-        if name.starts_with('/') { String::from(name) } else { alloc::format!("{}/{name}", self.directory) }
+        let whole = if name.starts_with('/') { String::from(name) } else { alloc::format!("{}/{name}", self.directory) };
+        fs::clean(&whole)
     }
 
     /// `depth` conta os ficheiros de comandos que se chamam uns aos outros.
@@ -192,7 +198,7 @@ impl Shell {
         let (name, argument) = command.split_once(' ').unwrap_or((command, ""));
         let argument = argument.trim();
         match name {
-            "ls" | "cat" | "mkdir" | "rm" | "mv" | "cp" | "cd" => return self.use_files(name, &words(argument)),
+            "ls" | "cat" | "edit" | "mkdir" | "rm" | "mv" | "cp" | "cd" => return self.use_files(name, &words(argument)),
             "write" | "append" => return self.write(name == "append", argument),
             "run" => return self.run_file(argument, depth),
             "save" => {
@@ -206,6 +212,12 @@ impl Shell {
                 // A pasta onde se estava pode não existir nesta versão.
                 self.directory = String::from("/");
                 show!("O disco voltou a versao {number}. O que havia antes tambem ficou guardado.\n");
+            }
+            "open" => self.open_window(argument)?,
+            "keyboard" => {
+                let layout = Layout::from_name(argument).ok_or_else(|| invalid("usa keyboard pt ou keyboard us"))?;
+                settings::set("teclado", argument)?;
+                desktop::set_layout(layout);
             }
             "echo" => show!("{argument}\n"),
             "calc" => calculate(argument)?,
@@ -259,6 +271,23 @@ impl Shell {
         Ok(())
     }
 
+    fn open_window(&self, name: &str) -> Result<(), Failure> {
+        if !desktop::is_running() {
+            return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
+        }
+        if name.is_empty() {
+            return Err(invalid("falta dizer o que abrir"));
+        }
+        if !apps::launch_named(name) {
+            let path = self.path(&first_word(name).0);
+            if files::with(|fs| fs.stat(&path))?.kind == Kind::Directory {
+                return Err(fs::Error::IsDirectory.into());
+            }
+            apps::open_file(&path);
+        }
+        Ok(())
+    }
+
     fn use_files(&mut self, name: &str, arguments: &[String]) -> Result<(), Failure> {
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         match (name, &arguments[..]) {
@@ -267,6 +296,13 @@ impl Shell {
             ("cat", [path]) => {
                 let data = files::with(|fs| fs.read(&self.path(path)))?;
                 show_text(&String::from_utf8_lossy(&data));
+            }
+            ("edit", [path]) => {
+                let path = self.path(path);
+                edit::run(&path).map_err(|error| match error {
+                    Some(error) => error.into(),
+                    None => failure(Error::InvalidText, "este ficheiro nao e texto"),
+                })?;
             }
             ("mkdir", [path]) => files::with(|fs| fs.make_directory(&self.path(path)))?,
             ("rm", [path]) => files::with(|fs| fs.remove(&self.path(path), false))?,
@@ -289,7 +325,7 @@ impl Shell {
                 if files::with(|fs| fs.stat(&path))?.kind != Kind::Directory {
                     return Err(fs::Error::NotDirectory.into());
                 }
-                self.directory = alloc::format!("/{}", fs::split(&path).join("/"));
+                self.directory = path;
             }
             _ => return Err(invalid("faltam ou sobram nomes; ve com help")),
         }

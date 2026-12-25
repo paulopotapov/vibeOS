@@ -275,6 +275,11 @@ pub fn split(path: &str) -> Vec<&str> {
     parts
 }
 
+/// O mesmo caminho escrito da maneira mais curta, sempre a começar por `/`.
+pub fn clean(path: &str) -> String {
+    alloc::format!("/{}", split(path).join("/"))
+}
+
 impl<D: Disk> Fs<D> {
     /// Cria um sistema de ficheiros vazio. Apaga tudo o que houver no disco.
     pub fn format(disk: D, clock: fn() -> u64) -> Result<Self> {
@@ -844,6 +849,11 @@ impl<D: Disk> Fs<D> {
         // passado da atual. Uma versão sem nome, que não se mostra, garante isso.
         self.ensure_version("")?;
         self.recount()
+    }
+
+    /// Quantas vezes o disco já mudou.
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     /// Bytes ocupados e bytes no total.

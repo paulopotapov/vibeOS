@@ -194,3 +194,18 @@ pub fn pow(base: f64, exponent: f64) -> f64 {
     }
     exp(exponent * ln(base))
 }
+
+/// Raiz quadrada depressa e sem tanta precisão, para desenhar: o processador
+/// tem uma instrução para isso.
+pub fn sqrt32(x: f32) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let result: f32;
+        unsafe { core::arch::asm!("fsqrt {result:s}, {x:s}", result = lateout(vreg) result, x = in(vreg) x, options(pure, nomem, nostack)) };
+        result
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        sqrt(f64::from(x)) as f32
+    }
+}

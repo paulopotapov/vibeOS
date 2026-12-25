@@ -1,10 +1,13 @@
 """Uma VM com o vibeOS a correr, para os testes falarem com o terminal dela."""
 
 import codecs
+import json
 import os
 import select
+import socket
 import subprocess
 import time
+from pathlib import Path
 
 NORMAL = "virt,gic-version=2"
 MACHINES = (NORMAL, NORMAL + ",virtualization=on")
@@ -58,6 +61,124 @@ class VM:
         self.send(command + "\r")
         self.until(command + "\n" if echo else "\n", timeout)
         return self.until(PROMPT, timeout).removesuffix(PROMPT)
+
+
+class Desktop(VM):
+    """Uma VM com ecrã, teclado e rato, comandados pelo QMP da QEMU."""
+
+    WIDTH, HEIGHT = 1280, 800
+
+    def __init__(self, qemu: str, image: str, folder: str, extra: tuple[str, ...] = (), **options: object) -> None:
+        self.folder = Path(folder)
+        path = self.folder / "qmp.sock"
+        path.unlink(missing_ok=True)
+        super().__init__(qemu, image, extra=(
+            "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-gpu-device",
+            "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device",
+            "-qmp", f"unix:{path},server=on,wait=off", *extra,
+        ), **options)
+        self.socket = socket.socket(socket.AF_UNIX)
+        for _ in range(100):
+            try:
+                self.socket.connect(str(path))
+                break
+            except OSError:
+                time.sleep(0.05)
+        self.lines = self.socket.makefile("r")
+        self.lines.readline()
+        self.qmp("qmp_capabilities")
+
+    def qmp(self, command: str, **arguments: object) -> object:
+        self.socket.sendall(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+        while True:
+            answer = json.loads(self.lines.readline())
+            if "return" in answer:
+                return answer["return"]
+            if "error" in answer:
+                raise SystemExit(f"QMP {command}: {answer['error']}")
+
+    def events(self, *events: dict) -> None:
+        self.qmp("input-send-event", events=list(events))
+
+    def move(self, x: int, y: int) -> None:
+        """Leva o rato a este ponto do ecrã."""
+        self.events(*(
+            {"type": "abs", "data": {"axis": axis, "value": round((value + 0.5) * 32767 / size)}}
+            for axis, value, size in (("x", x, self.WIDTH), ("y", y, self.HEIGHT))
+        ))
+        time.sleep(0.03)
+
+    def button(self, down: bool, button: str = "left") -> None:
+        self.events({"type": "btn", "data": {"button": button, "down": down}})
+        time.sleep(0.03)
+
+    def click(self, x: int, y: int) -> None:
+        self.move(x, y)
+        self.button(True)
+        self.button(False)
+
+    def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        self.move(*start)
+        self.button(True)
+        for step in range(1, 6):
+            self.move(*(a + (b - a) * step // 5 for a, b in zip(start, end)))
+        self.button(False)
+
+    def keys(self, *names: str) -> None:
+        """Carrega em teclas pelo nome da QEMU; "shift-a" são duas ao mesmo tempo."""
+        for name in names:
+            parts = name.split("-") if len(name) > 1 else [name]
+            for part in parts:
+                self.events({"type": "key", "data": {"key": {"type": "qcode", "data": part}, "down": True}})
+            for part in reversed(parts):
+                self.events({"type": "key", "data": {"key": {"type": "qcode", "data": part}, "down": False}})
+
+    def type(self, text: str) -> None:
+        """Escreve letras, algarismos e espaços."""
+        self.keys(*({" ": "spc", ".": "dot", ",": "comma", "-": "slash", "\n": "ret"}.get(letter, letter) for letter in text))
+
+    def window(self) -> tuple[int, int]:
+        """O canto do conteúdo da janela da frente, pelo botão de fechar dela."""
+        x, y = self.picture().find(0xFF6B6B)
+        # O centro do botão está a (18, -16) do canto.
+        return x + 3 - 18, y + 5 + 16
+
+    def picture(self, name: str = "ecra.ppm") -> "Picture":
+        path = self.folder / name
+        self.qmp("screendump", filename=str(path))
+        return Picture(path.read_bytes())
+
+
+class Picture:
+    """Uma imagem do ecrã, no formato PPM."""
+
+    def __init__(self, data: bytes) -> None:
+        _, size, _, self.pixels = data.split(b"\n", 3)
+        self.width, self.height = map(int, size.split())
+
+    def at(self, x: int, y: int) -> int:
+        start = (y * self.width + x) * 3
+        return int.from_bytes(self.pixels[start:start + 3], "big")
+
+    def find(self, color: int) -> tuple[int, int]:
+        """O primeiro ponto desta cor, linha a linha."""
+        wanted = color.to_bytes(3, "big")
+        at = -1
+        while (at := self.pixels.find(wanted, at + 1)) >= 0:
+            if at % 3 == 0:
+                return at // 3 % self.width, at // 3 // self.width
+        raise SystemExit(f"Nao ha nada no ecra com a cor {color:06x}")
+
+    def count(self, color: int, area: tuple[int, int, int, int]) -> int:
+        """Quantos pontos têm esta cor dentro de (x, y, largura, altura)."""
+        x, y, width, height = area
+        wanted = color.to_bytes(3, "big")
+        total = 0
+        for row in range(y, y + height):
+            start = (row * self.width + x) * 3
+            line = self.pixels[start:start + width * 3]
+            total += sum(line[index:index + 3] == wanted for index in range(0, len(line), 3))
+        return total
 
 
 def check(what: str, good: object, detail: object = "") -> None:

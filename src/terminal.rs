@@ -1,14 +1,19 @@
 //! Terminais: por onde as tarefas mostram texto e recebem teclas. Cada tarefa
 //! usa o terminal de quem a criou.
 
+use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::IrqGuard;
 use crate::keys::{Decoder, Key};
 use crate::line::{Change, History, Line};
+use crate::desktop::{self, WindowId};
 use crate::scheduler::{self, Id};
-use crate::uart;
+use crate::screen::Screen;
+use crate::{show, uart};
 
 /// Número de um terminal. O zero é a porta série.
 pub type Number = usize;
@@ -26,10 +31,18 @@ struct Terminal {
     len: usize,
     /// Comando que está a correr: é este que o Ctrl+C interrompe.
     command: Option<Id>,
+    /// O comando quer receber o Ctrl+C como uma tecla qualquer.
+    raw: bool,
+    /// O ecrã, se for um terminal numa janela, e a janela que o mostra.
+    screen: Option<Box<Screen>>,
+    viewer: WindowId,
 }
 
+/// O kernel parou: tudo o que se mostrar vai para a porta série.
+static CRASHED: AtomicBool = AtomicBool::new(false);
+
 static mut TERMINALS: [Terminal; MAX_TERMINALS] =
-    [const { Terminal { bytes: [0; 256], first: 0, len: 0, command: None } }; MAX_TERMINALS];
+    [const { Terminal { bytes: [0; 256], first: 0, len: 0, command: None, raw: false, screen: None, viewer: 0 } }; MAX_TERMINALS];
 
 /// O nome daquilo que se espera, para o escalonador: uma tecla neste terminal.
 fn address(number: Number) -> usize {
@@ -41,13 +54,45 @@ fn with<T>(number: Number, action: impl FnOnce(&mut Terminal) -> T) -> T {
     action(unsafe { &mut (*(&raw mut TERMINALS))[number] })
 }
 
+/// Cria um terminal com ecrã, para a janela `viewer` mostrar.
+pub fn open(columns: usize, rows: usize, viewer: WindowId) -> Option<Number> {
+    let _guard = IrqGuard::new();
+    let number = (1..MAX_TERMINALS).find(|number| with(*number, |terminal| terminal.screen.is_none()))?;
+    let screen = Box::new(Screen::new(columns, rows));
+    with(number, |terminal| {
+        (terminal.first, terminal.len, terminal.command) = (0, 0, None);
+        (terminal.screen, terminal.viewer) = (Some(screen), viewer);
+    });
+    Some(number)
+}
+
+/// O terminal deixa de existir. Já ninguém o pode estar a usar.
+pub fn close(number: Number) {
+    with(number, |terminal| terminal.screen = None);
+}
+
+/// Usa o ecrã deste terminal, se tiver um.
+pub fn with_screen<T>(number: Number, action: impl FnOnce(&mut Screen) -> T) -> Option<T> {
+    with(number, |terminal| terminal.screen.as_deref_mut().map(action))
+}
+
+/// O comando que está a correr neste terminal.
+pub fn command(number: Number) -> Option<Id> {
+    with(number, |terminal| terminal.command)
+}
+
+/// Daqui em diante não se depende de janelas nem de tarefas.
+pub fn crash_mode() {
+    CRASHED.store(true, Ordering::Relaxed);
+}
+
 pub fn has_room(number: Number) -> bool {
     with(number, |terminal| terminal.len < terminal.bytes.len())
 }
 
 /// Chegou um byte do teclado deste terminal. Pode ser chamado numa IRQ.
 pub fn receive(number: Number, byte: u8) {
-    let command = with(number, |terminal| terminal.command);
+    let command = with(number, |terminal| terminal.command.filter(|_| !terminal.raw));
     if let (CTRL_C, Some(command)) = (byte, command) {
         // O que já estava escrito era para o comando que vai acabar.
         with(number, |terminal| terminal.len = 0);
@@ -67,6 +112,7 @@ pub fn receive(number: Number, byte: u8) {
 pub fn set_command(command: Option<Id>) {
     let stopped = with(scheduler::terminal(), |terminal| {
         terminal.command = command;
+        terminal.raw = false;
         // Se o Ctrl+C chegou mesmo antes de o comando começar, também conta.
         let place = |index: usize| (terminal.first + index) % terminal.bytes.len();
         let found = (0..terminal.len).rfind(|index| terminal.bytes[place(*index)] == CTRL_C)?;
@@ -78,6 +124,47 @@ pub fn set_command(command: Option<Id>) {
     if let Some(command) = stopped {
         scheduler::kill(command);
     }
+}
+
+/// O comando deste terminal trata ele próprio do Ctrl+C, até acabar.
+pub fn set_raw() {
+    with(scheduler::terminal(), |terminal| terminal.raw = true);
+}
+
+/// Colunas e linhas do ecrã deste terminal. Na porta série pergunta-se a quem
+/// está do outro lado; se ninguém responder, o tamanho do costume.
+pub fn size() -> (usize, usize) {
+    let number = scheduler::terminal();
+    if let Some(size) = with_screen(number, |screen| (screen.columns, screen.rows)) {
+        return size;
+    }
+    // Leva o cursor ao canto, pergunta onde ele está e trá-lo de volta.
+    write_str("\x1b7\x1b[999;999H\x1b[6n\x1b8");
+    let mut answer: Vec<u8> = Vec::new();
+    while answer.last() != Some(&b'R') && answer.len() < 16 {
+        match read_byte(Some(300)) {
+            Some(byte) => answer.push(byte),
+            None => break,
+        }
+    }
+    let numbers = answer.strip_prefix(b"\x1b[").and_then(|rest| core::str::from_utf8(rest.strip_suffix(b"R")?).ok());
+    let parsed = numbers.and_then(|text| {
+        let (rows, columns) = text.split_once(';')?;
+        Some((columns.parse().ok()?, rows.parse().ok()?))
+    });
+    if parsed.is_none() {
+        // Não era a resposta: eram teclas, e alguém as vai querer ler.
+        with(number, |terminal| {
+            for byte in answer.into_iter().rev() {
+                if terminal.len < terminal.bytes.len() {
+                    terminal.first = (terminal.first + terminal.bytes.len() - 1) % terminal.bytes.len();
+                    terminal.bytes[terminal.first] = byte;
+                    terminal.len += 1;
+                }
+            }
+        });
+    }
+    parsed.filter(|(columns, rows)| *columns >= 20 && *rows >= 5).unwrap_or((80, 24))
 }
 
 fn take_byte(number: Number) -> Option<u8> {
@@ -117,6 +204,11 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
+    /// A última tecla lida vinha com shift. Só se sabe nas teclas especiais.
+    pub fn shift(&self) -> bool {
+        self.decoder.shift
+    }
+
     pub fn read(&mut self) -> Key {
         loop {
             let timeout = self.decoder.is_waiting().then_some(ESCAPE_MS);
@@ -133,17 +225,36 @@ impl Keyboard {
     /// Mostra `prompt` e deixa escrever uma linha. `None` se for cancelada.
     pub fn read_line(&mut self, prompt: &str, history: &History) -> Option<String> {
         let mut line = Line::new(history);
+        // Quantas letras cabem numa linha do ecrã; na porta série não se sabe.
+        let columns = with_screen(scheduler::terminal(), |screen| screen.columns).unwrap_or(usize::MAX);
+        let start = prompt.chars().count();
+        let mut row = 0;
         write_str(prompt);
         loop {
-            match line.press(self.read()) {
+            let change = line.press(self.read());
+            let total = start + line.text().chars().count();
+            let last_row = total.max(1).div_ceil(columns) - 1;
+            match change {
                 Change::Nothing => {}
-                Change::Append(letter) => write_fmt(format_args!("{letter}")),
+                Change::Append(letter) => {
+                    show!("{letter}");
+                    row = last_row;
+                }
                 Change::Redraw => {
                     // Voltar ao início, escrever tudo, apagar o que sobrar da
-                    // versão anterior e recuar até ao cursor.
-                    write_fmt(format_args!("\r{prompt}{}\x1b[K", line.text()));
+                    // versão anterior e ir pôr o cursor no sítio.
+                    if row > 0 {
+                        show!("\x1b[{row}A");
+                    }
+                    show!("\r{prompt}{}\x1b[J", line.text());
+                    row = last_row;
                     if line.after_cursor() > 0 {
-                        write_fmt(format_args!("\x1b[{}D", line.after_cursor()));
+                        let place = total - line.after_cursor();
+                        row = place / columns;
+                        if last_row > row {
+                            show!("\x1b[{}A", last_row - row);
+                        }
+                        show!("\r\x1b[{}C", place % columns);
                     }
                 }
                 Change::Done => {
@@ -162,7 +273,12 @@ impl Keyboard {
 /// O texto sai inteiro: nenhuma outra tarefa consegue escrever a meio.
 pub fn write_str(text: &str) {
     let _guard = IrqGuard::new();
-    uart::write_str(text);
+    let number = scheduler::terminal();
+    if number == SERIAL || CRASHED.load(Ordering::Relaxed) {
+        uart::write_str(text);
+    } else if with_screen(number, |screen| screen.write(text)).is_some() {
+        desktop::wake_window(with(number, |terminal| terminal.viewer));
+    }
 }
 
 struct Output;

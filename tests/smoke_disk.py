@@ -70,6 +70,37 @@ def everyday(qemu: str, image: str, path: Path) -> None:
         check("verify", re.fullmatch(r"Li \d+ blocos e estao todos inteiros\.\n", vm.run("verify")))
 
 
+def editing(qemu: str, image: str, path: Path) -> None:
+    """O editor dentro do terminal, com as teclas como um terminal as manda."""
+    with VM(qemu, image, extra=disk(path)) as vm:
+        vm.boot()
+        vm.send("edit nota.txt\r")
+        check("o editor ocupa o ecrã", "\x1b[?1049h" in vm.until("/nota.txt"))
+        # Escreve duas linhas, sobe, vai ao fim e acrescenta.
+        vm.send("um\rdois\x1b[A\x1b[F!")
+        vm.send("\x03")  # Ctrl+C não pode deitar fora o que se escreveu
+        vm.send("\x11")
+        vm.until("Ha coisas por guardar")
+        vm.send("\x13")
+        vm.until("Guardado.")
+        vm.send("por guardar\x11")
+        vm.until("Ha coisas por guardar")
+        vm.send("\x11")
+        check("sai e devolve o ecrã", "\x1b[?1049l" in vm.until("vibeOS> "))
+        check("ficou o que se guardou", vm.run("cat nota.txt") == "um!\ndois\n")
+        # Shift+End seleciona a primeira linha, Ctrl+X corta, Ctrl+V cola duas vezes.
+        vm.send("edit nota.txt\r\x1b[1;2F\x18\x16\x16\x13")
+        vm.until("Guardado.")
+        vm.send("\x11")
+        vm.until("vibeOS> ")
+        check("cortar e colar", vm.run("cat nota.txt") == "um!um!\ndois\n")
+        vm.send("edit nota.txt\r\x06dois\rx\x13")
+        vm.until("Guardado.")
+        vm.send("\x11")
+        vm.until("vibeOS> ")
+        check("procurar", vm.run("cat nota.txt") == "um!um!\nx\n")
+
+
 def power_cuts(qemu: str, image: str, path: Path) -> None:
     """Desliga a VM à bruta enquanto escreve sempre os mesmos dois ficheiros."""
     dice = random.Random(1)
@@ -100,5 +131,6 @@ if __name__ == "__main__":
     qemu, image = sys.argv[1:3]
     with tempfile.TemporaryDirectory() as folder:
         everyday(qemu, image, new_disk(Path(folder), "normal.img"))
+        editing(qemu, image, new_disk(Path(folder), "editor.img"))
         power_cuts(qemu, image, new_disk(Path(folder), "cortes.img"))
         foreign(qemu, image, Path(folder) / "alheio.img")

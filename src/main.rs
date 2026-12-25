@@ -2,18 +2,28 @@
 
 extern crate alloc;
 
+mod apps;
 mod arch;
 mod calc;
 mod calendar;
+mod canvas;
+mod clipboard;
 mod clock;
 #[cfg(crash_test)]
 mod crash_test;
+mod desktop;
 mod disk;
 mod dtb;
+mod edit;
+mod editor;
 mod files;
+mod font;
 mod fs;
+mod gpu;
 mod heap;
+mod input;
 mod interrupts;
+mod keyboard;
 mod keys;
 mod line;
 mod log;
@@ -22,6 +32,8 @@ mod maths;
 mod memory;
 mod paging;
 mod scheduler;
+mod screen;
+mod settings;
 mod shell;
 mod sync;
 mod terminal;
@@ -71,6 +83,9 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
     files::init();
+    if desktop::init() {
+        terminal::write_str("ECRA OK\n");
+    }
     terminal::write_str("Escreve help para ver os comandos.\n");
 
     shell::run()
@@ -132,6 +147,7 @@ fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
     unsafe { asm!("msr daifset, #0xf", options(nomem, nostack, preserves_flags)) };
     // Um segundo erro enquanto se mostra o primeiro não pode recomeçar tudo.
     if !CRASHING.swap(true, Ordering::Relaxed) {
+        terminal::crash_mode();
         uart::init(); // O crash pode ter vindo antes de o terminal existir.
         terminal::write_fmt(format_args!("\nO KERNEL PAROU: {}: {reason}\n", error.name()));
         let event = log::begin(format_args!("{}", scheduler::current_name().as_str()));

@@ -88,6 +88,7 @@ const NO_TASK: Task = Task {
 /// Lugares fixos: o arranque (que se torna o terminal) e a tarefa que só dorme.
 const BOOT: usize = 0;
 const IDLE: usize = 1;
+pub const IDLE_NAME: &str = "ocioso";
 
 static mut SCHEDULER: Scheduler = Scheduler {
     tasks: [NO_TASK; MAX_TASKS],
@@ -183,7 +184,7 @@ pub fn init() -> bool {
         scheduler.add(BOOT, "kernel");
         scheduler.since = clock::counter();
     });
-    let started = start(IDLE, "ocioso", idle, 0).is_some();
+    let started = start(IDLE, IDLE_NAME, idle, 0).is_some();
     STARTED.store(started, Ordering::Relaxed);
     started
 }
@@ -371,6 +372,16 @@ pub extern "C" fn task_exit() -> ! {
     with(|scheduler| scheduler.finish(scheduler.current));
     switch(true);
     unreachable!("uma tarefa acabada voltou a correr");
+}
+
+/// Esta tarefa ainda não acabou?
+pub fn is_alive(id: Id) -> bool {
+    with(|scheduler| scheduler.find(id).is_some())
+}
+
+/// Passa a usar outro terminal, e com ele as tarefas que criar daqui em diante.
+pub fn set_terminal(number: terminal::Number) {
+    with(|scheduler| scheduler.tasks[scheduler.current].terminal = number);
 }
 
 /// Quem está a executar, para o registo de erros. Num crash o próprio

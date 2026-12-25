@@ -3,11 +3,11 @@ RUSTC := rustc
 RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
-RUST_SOURCES := $(wildcard src/*.rs)
-RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=s -C panic=abort -C relocation-model=static
+RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs)
+RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run check test smoke smoke-disk smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test smoke smoke-disk smoke-desktop smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -54,6 +54,12 @@ DISK := -drive file=disk.img,if=none,format=raw,id=disk -device virtio-blk-devic
 run: build/vibeos.elf disk.img
 	$(QEMU) $(MACHINE) $(DISK) -display none -serial stdio -monitor none -kernel $<
 
+# Com ecrã, teclado e rato, numa janela da QEMU. O terminal continua aqui.
+SCREEN := -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device
+
+desktop: build/vibeos.elf disk.img
+	$(QEMU) $(MACHINE) $(DISK) $(SCREEN) -serial stdio -monitor none -kernel $<
+
 # O disco da VM: 64 MiB, que só ocupam espaço à medida que se usam. Fica fora de
 # build/ para `make clean` não apagar os ficheiros de ninguém.
 disk.img:
@@ -61,7 +67,7 @@ disk.img:
 
 
 # Tudo: primeiro sem VM, depois cada parte numa VM.
-check: test smoke smoke-disk smoke-log smoke-asm
+check: test smoke smoke-disk smoke-desktop smoke-log smoke-asm
 
 # A parte do kernel que não precisa de VM, testada no computador.
 test: | build
@@ -73,6 +79,9 @@ smoke: build/vibeos.elf
 
 smoke-disk: build/vibeos.elf
 	python3 tests/smoke_disk.py $(QEMU) $<
+
+smoke-desktop: build/vibeos.elf
+	python3 tests/smoke_desktop.py $(QEMU) $<
 
 smoke-log: build/vibeos.elf build/vibeos-crash.elf
 	python3 tests/smoke_log.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf

@@ -39,7 +39,6 @@ const MODERN: u64 = 1 << 32;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
-    Network = 1,
     Disk = 2,
     Graphics = 16,
     Input = 18,
@@ -98,7 +97,16 @@ impl Device {
     }
 
     pub fn start(&self) {
-        interrupts::listen(self.irq, on_interrupt, self.base);
+        self.start_with(|base| {
+            acknowledge(base);
+            scheduler::wake(base);
+        });
+    }
+
+    /// Como `start`, mas a cada IRQ chama `handler`, que tem de começar por
+    /// chamar `acknowledge` com o que recebe.
+    pub fn start_with(&self, handler: interrupts::Handler) {
+        interrupts::listen(self.irq, handler, self.base);
         self.write(STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES | STATUS_READY);
     }
 
@@ -127,9 +135,9 @@ impl Device {
     }
 }
 
-fn on_interrupt(base: usize) {
+/// Diz ao dispositivo que a IRQ foi recebida.
+pub fn acknowledge(base: usize) {
     unsafe { write32(base + IRQ_ACKNOWLEDGE, read32(base + IRQ_STATUS)) };
-    scheduler::wake(base);
 }
 
 /// O dispositivo lê a RAM por conta própria: o que se escreveu antes tem de lá
@@ -208,11 +216,6 @@ impl Queue {
             free: (0..size).rev().collect(),
             seen: 0,
         })
-    }
-
-    /// Quantos pedaços ainda cabem.
-    pub fn room(&self) -> usize {
-        self.free.len()
     }
 
     /// Entrega um pedido. Devolve o número dele, ou `None` se a fila está cheia.

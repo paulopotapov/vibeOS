@@ -4,6 +4,8 @@
 
 #[path = "../src/dtb.rs"]
 mod dtb;
+#[path = "../src/editor.rs"]
+mod editor;
 #[path = "../src/heap.rs"]
 mod heap;
 
@@ -566,4 +568,245 @@ fn fs_survives_power_cuts() {
         disk.writes_left = None;
     }
     assert!(old > 200 && new > 20, "poucos cortes: {old} antes, {new} depois");
+}
+
+#[path = "../src/canvas.rs"]
+mod canvas;
+#[path = "../src/font.rs"]
+mod font;
+#[path = "../src/keyboard.rs"]
+mod keyboard;
+#[path = "../src/screen.rs"]
+mod screen;
+
+/// Carrega nas teclas pela ordem; uma negativa é largar.
+fn type_keys(layout: keyboard::Layout, codes: &[i16]) -> String {
+    let mut keyboard = keyboard::Keyboard::new(layout);
+    let mut text = String::new();
+    for code in codes {
+        for key in keyboard.press(code.unsigned_abs(), *code > 0).into_iter().flatten() {
+            match key {
+                keys::Key::Char(letter) => text.push(letter),
+                other => text += &format!("<{other:?}>"),
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn keyboard_layouts() {
+    use keyboard::Layout::{American, Portuguese};
+    // "Olá não é ç" com as teclas de um teclado português.
+    let ola = [42, 24, -42, 38, 27, 30, 57, 49, 43, 30, 24, 57, 27, 18, 57, 39];
+    assert_eq!(type_keys(Portuguese, &ola), "Olá não é ç");
+    assert_eq!(type_keys(Portuguese, &[100, 3, 8, 11, -100, 27, 57, 27, 16, 42, 43, -42, 24]), "@{}´´qô");
+    assert_eq!(type_keys(American, &[42, 3, 26, -42, 27, 53, 39]), "@{]/;");
+    assert_eq!(type_keys(Portuguese, &[58, 30, 2, -58, 29, 46, -29, 28, 103]), "A1<Ctrl('c')><Enter><Up>");
+    assert_eq!(type_keys(American, &[71, 77, 81, 82, 58, 42, 30]), "7630a");
+}
+
+fn rows(screen: &screen::Screen, back: usize) -> Vec<String> {
+    (0..screen.rows)
+        .map(|row| screen.line(row, back).iter().map(|cell| cell.letter).collect::<String>().trim_end().to_string())
+        .collect()
+}
+
+#[test]
+fn screen_obeys_escape_codes() {
+    let mut screen = screen::Screen::new(10, 3);
+    screen.write("um\ndois\x1b[2Dxx\rD\x1b[K!");
+    assert_eq!(rows(&screen, 0), ["um", "D!", ""]);
+    screen.write("\x1b[2J\x1b[Habcdefghij");
+    assert_eq!((rows(&screen, 0), screen.cursor()), (vec!["abcdefghij".into(), "".into(), "".into()], (9, 0)));
+    screen.write("k\nl\nm");
+    assert_eq!(rows(&screen, 0), ["k", "l", "m"]);
+    assert_eq!((rows(&screen, 1), screen.past()), (vec!["abcdefghij".into(), "k".into(), "l".into()], 1));
+    screen.write("\x1b[1;31;44mV\x1b[0mn");
+    let cells = &screen.line(2, 0)[1..3];
+    assert_eq!((cells[0].ink, cells[0].paper, cells[0].bold), (Some(1), Some(4), true));
+    assert_eq!((cells[1].ink, cells[1].bold), (None, false));
+    screen.resize(5, 4);
+    assert_eq!(rows(&screen, 0), ["abcde", "k", "l", "mVn"]);
+    screen.resize(8, 2);
+    assert_eq!(rows(&screen, 0), ["l", "mVn"]);
+    // Um programa de ecrã inteiro devolve o que lá estava, mesmo noutro tamanho.
+    screen.write("\x1b[?1049h\x1b[Heditor");
+    assert_eq!(rows(&screen, 0), ["editor", ""]);
+    screen.resize(4, 3);
+    screen.write("\x1b[?1049l");
+    assert_eq!(rows(&screen, 0)[1..], ["l", "mVn"]);
+
+    let mut random = Random(11);
+    let pieces = ["\x1b[", "\x1b", "99999", ";", "A", "B", "C", "D", "H", "J", "K", "m", "?25l", "?1049h", "?1049l", "\n", "\r", "\t", "\u{8}", "é", "xyz"];
+    for _ in 0..200_000 {
+        screen.write(pieces[random.below(pieces.len())]);
+        if random.below(500) == 0 {
+            screen.resize(random.below(40), random.below(20));
+        }
+        let (column, row) = screen.cursor();
+        assert!(column < screen.columns && row < screen.rows);
+    }
+}
+
+#[test]
+fn canvas_never_paints_outside() {
+    let mut random = Random(8);
+    let mut glyphs = canvas::Glyphs::new();
+    let mut canvas = canvas::Canvas::new(120, 80);
+    let area = canvas::Rect::new(20, 10, 60, 50);
+    canvas.set_clip(area);
+    let mut number = |limit: i32| random.below(limit as usize) as i32 - limit / 3;
+    for _ in 0..3_000 {
+        let rect = canvas::Rect::new(number(150), number(150), number(150), number(150));
+        canvas.fill(rect, 1);
+        canvas.rounded_gradient(rect, 9, 5, 0xffffff);
+        canvas.paint(rect, |x, y| (x ^ y) as u32 | 1);
+        canvas.rounded(rect, number(30).max(0), 0xff, 128);
+        canvas.shadow(rect, 12, 200);
+        canvas.line((rect.x, rect.y), (rect.w, rect.h), 0xff00);
+        canvas.text(&mut glyphs, rect.x, rect.y, "Olá 漢", canvas::Style::new(16, 0xffffff));
+    }
+    for (index, pixel) in canvas.pixels().iter().enumerate() {
+        assert!(*pixel == 0 || area.contains(index as i32 % 120, index as i32 / 120));
+    }
+    assert_eq!(canvas::blend(0x123456, 0xabcdef, 255), 0xabcdef);
+    assert_eq!(canvas::blend(0x123456, 0xabcdef, 0), 0x123456);
+}
+
+mod editor_tests {
+    use super::editor::{inks, Editor, Ink, Place};
+    use super::keys::Key;
+
+    fn press(editor: &mut Editor, clipboard: &mut String, keys: &[(Key, bool)]) {
+        for (key, shift) in keys {
+            editor.press(*key, *shift, 10, clipboard);
+        }
+    }
+
+    fn write(editor: &mut Editor, text: &str) {
+        for letter in text.chars() {
+            let key = if letter == '\n' { Key::Enter } else { Key::Char(letter) };
+            editor.press(key, false, 10, &mut String::new());
+        }
+    }
+
+    #[test]
+    fn typing_and_undo() {
+        let mut editor = Editor::new("");
+        write(&mut editor, "olá mundo\nfim");
+        assert_eq!(editor.text(), "olá mundo\nfim");
+        assert_eq!(editor.cursor(), Place { line: 1, column: 3 });
+        assert!(editor.is_changed());
+        let undo = [(Key::Ctrl('z'), false)];
+        let texts = ["olá mundo\n", "olá mundo", "olá", ""];
+        for expected in texts {
+            press(&mut editor, &mut String::new(), &undo);
+            assert_eq!(editor.text(), expected);
+        }
+        assert!(!editor.is_changed());
+        press(&mut editor, &mut String::new(), &[(Key::Ctrl('y'), false); 9]);
+        assert_eq!(editor.text(), "olá mundo\nfim");
+    }
+
+    #[test]
+    fn saved_state_survives_undo() {
+        let mut editor = Editor::new("a");
+        write(&mut editor, "x");
+        editor.mark_saved();
+        assert!(!editor.is_changed());
+        write(&mut editor, "y");
+        assert!(editor.is_changed());
+        press(&mut editor, &mut String::new(), &[(Key::Ctrl('z'), false)]);
+        assert!(!editor.is_changed());
+        press(&mut editor, &mut String::new(), &[(Key::Ctrl('z'), false)]);
+        assert!(editor.is_changed());
+        // Outro caminho: já não se consegue voltar ao que foi guardado.
+        write(&mut editor, "z");
+        assert_eq!(editor.text(), "za");
+        assert!(editor.is_changed());
+    }
+
+    #[test]
+    fn selection_and_clipboard() {
+        let mut editor = Editor::new("um dois\ntrês quatro\ncinco");
+        let mut clipboard = String::new();
+        editor.point(0, 3, false);
+        editor.point(1, 4, true);
+        assert_eq!(editor.selected().unwrap(), "dois\ntrês");
+        press(&mut editor, &mut clipboard, &[(Key::Ctrl('x'), false)]);
+        assert_eq!(editor.text(), "um  quatro\ncinco");
+        press(&mut editor, &mut clipboard, &[(Key::End, false), (Key::Ctrl('v'), false)]);
+        assert_eq!(editor.text(), "um  quatrodois\ntrês\ncinco");
+        press(&mut editor, &mut clipboard, &[(Key::Ctrl('a'), false), (Key::Char('x'), false)]);
+        assert_eq!(editor.text(), "x");
+        press(&mut editor, &mut clipboard, &[(Key::Ctrl('z'), false)]);
+        assert_eq!(editor.text(), "um  quatrodois\ntrês\ncinco");
+        editor.point(1, 2, false);
+        editor.select_word();
+        assert_eq!(editor.selected().unwrap(), "três");
+    }
+
+    #[test]
+    fn programs_are_indented() {
+        let mut editor = Editor::new("");
+        write(&mut editor, "fn a() {\nb();");
+        assert_eq!(editor.text(), "fn a() {\n    b();");
+        let mut clipboard = String::new();
+        press(&mut editor, &mut clipboard, &[(Key::Enter, false), (Key::Backspace, false), (Key::Char('}'), false)]);
+        assert_eq!(editor.text(), "fn a() {\n    b();\n}");
+        press(&mut editor, &mut clipboard, &[(Key::Ctrl('a'), false), (Key::Tab, false)]);
+        assert_eq!(editor.text(), "    fn a() {\n        b();\n    }");
+        press(&mut editor, &mut clipboard, &[(Key::Tab, true)]);
+        assert_eq!(editor.text(), "fn a() {\n    b();\n}");
+    }
+
+    #[test]
+    fn find_wraps_around() {
+        let mut editor = Editor::new("Casa casa\ncasaco");
+        let places = [(0, 4), (0, 9), (1, 4), (0, 4)];
+        for (line, column) in places {
+            assert!(editor.find("casa"));
+            assert_eq!(editor.cursor(), Place { line, column });
+        }
+        assert!(!editor.find("carro"));
+        assert!(!editor.find(""));
+    }
+
+    /// Mil mexidas ao acaso: desfazer tudo tem de dar o texto do princípio.
+    #[test]
+    fn undo_returns_to_the_start() {
+        let mut random = super::Random(7);
+        let start = "primeira linha\n    segunda, com ç e ã\n\nquarta {\n}";
+        for _ in 0..50 {
+            let mut editor = Editor::new(start);
+            let mut clipboard = String::from("colado\nem duas");
+            for _ in 0..200 {
+                let keys = [
+                    Key::Char('á'), Key::Char('b'), Key::Char(' '), Key::Enter, Key::Tab, Key::Backspace, Key::Delete, Key::Left,
+                    Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::Ctrl('x'),
+                    Key::Ctrl('c'), Key::Ctrl('v'), Key::Ctrl('k'), Key::Ctrl('z'), Key::Ctrl('y'),
+                ];
+                let key = keys[random.below(keys.len())];
+                editor.press(key, random.below(3) == 0, 5, &mut clipboard);
+                editor.follow(20, 5);
+                clipboard.truncate(clipboard.char_indices().nth(40).map_or(clipboard.len(), |(at, _)| at));
+            }
+            let end = editor.text();
+            press(&mut editor, &mut clipboard, &[(Key::Ctrl('z'), false); 250]);
+            assert_eq!(editor.text(), start);
+            assert!(!editor.is_changed());
+            let _ = end;
+        }
+    }
+
+    #[test]
+    fn colors() {
+        let line = r#"let x = "a // b"; // fim 12"#;
+        let inks = inks(line);
+        assert_eq!(inks.len(), line.chars().count());
+        assert_eq!((inks[0], inks[4], inks[10], inks[16], inks[18]), (Ink::Word, Ink::Plain, Ink::Text, Ink::Plain, Ink::Comment));
+        assert_eq!(super::editor::inks("mov x0, #42")[9], Ink::Number);
+        super::editor::inks("\"aberta \\");
+    }
 }
