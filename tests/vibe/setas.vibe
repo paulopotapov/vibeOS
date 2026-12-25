@@ -1,0 +1,63 @@
+# Contas dadas a map, filter e companhia.
+struct Pessoa { nome: text, idade: int, altura: float }
+let pessoas = [
+    Pessoa { nome: "Rui", idade: 25, altura: 1.8 },
+    Pessoa { nome: "Ana", idade: 30, altura: 1.65 },
+    Pessoa { nome: "Eva", idade: 25, altura: 1.7 },
+]
+let notas = [12, 9, 18, 5, 14]
+print(notas.map(n => n * 2)) #= [24, 18, 36, 10, 28]
+print(notas.map(n => n / 2.0)) #= [6.0, 4.5, 9.0, 2.5, 7.0]
+print(notas.filter(n => n >= 10)) #= [12, 18, 14]
+print(notas.any(n => n > 17), notas.any(n => n > 20), notas.all(n => n > 4), notas.all(n => n > 5)) #= true false true false
+print(notas.count(n => n % 2 == 0), notas.find(n => n < 10), notas.find(n => n < 0), notas.find(18)) #= 3 1 -1 2
+let nada: [int] = []
+print(nada.map(n => n + 1), nada.filter(n => true), nada.any(n => true), nada.all(n => false), nada.count(n => true)) #= [] [] false true 0
+# A lista de onde se parte fica igual, menos com sort.
+print(notas) #= [12, 9, 18, 5, 14]
+notas.sort(n => -n)
+print(notas) #= [18, 14, 12, 9, 5]
+pessoas.sort(p => p.idade)
+print(pessoas.map(p => p.nome)) #= ["Rui", "Eva", "Ana"]
+pessoas.sort(p => p.nome)
+print(pessoas.map(p => p.nome).join(" ")) #= Ana Eva Rui
+pessoas.sort(p => p.altura)
+print(pessoas.map(p => p.nome[0])) #= ["A", "E", "R"]
+pessoas.sort(p => p.altura < 1.7)
+print(pessoas.map(p => p.altura)) #= [1.7, 1.8, 1.65]
+# Com o lugar, com textos, e com o nome de uma função.
+print(notas.map((i, n) => "{i}:{n}")) #= ["0:18", "1:14", "2:12", "3:9", "4:5"]
+print("olá".map(letra => letra.upper()), "a-b-c".count(l => l == "-")) #= ["O", "L", "Á"] 2
+fn dobro(n: int) -> int { return n * 2 }
+print(notas.map(dobro), ["b", "a"].map(upper), ["10", "x"].filter(is_number)) #= [36, 28, 24, 18, 10] ["B", "A"] ["10"]
+# Vê o que há à volta, mesmo dentro de uma função e de outra seta.
+let fora = 100
+fn mistura(lista: [int], soma: int) -> [int] {
+    let dez = 10
+    return lista.map(a => a + soma + dez + fora + lista.filter(b => b < a).len())
+}
+print(mistura([3, 1, 2], 1000)) #= [1115, 1111, 1113]
+print([1, 2].map(a => [3, 4].map(b => a * b))) #= [[3, 4], [6, 8]]
+let precos: [float] = notas.map(n => n)
+print(precos) #= [18.0, 14.0, 12.0, 9.0, 5.0]
+let n = "de fora"
+print(notas.map(n => n + 1)[0], n) #= 19 de fora
+# No meio de outras contas.
+print(1 + notas.count(x => x > 10) * 10 + notas.map(x => x * x).sum(), [notas.map(x => x)[1], 2]) #= 801 [14, 2]
+let idades = ["ana": 30, "rui": 25]
+print(idades.keys().filter(k => idades[k] > 26)) #= ["ana"]
+if notas.any(x => x == 9) and not notas.any(x => x == 10) { print("sim") } #= sim
+for x in notas.filter(x => x > 12) { write("{x} ") }
+print("fim") #= 18 14 fim
+# Muito lixo pelo meio, com valores à espera na pilha.
+let muitos = fill(300, 7)
+let total = 0
+for volta in 0..60 {
+    total += len("{volta}" + muitos.map((i, m) => "número {i * m}").filter(t => t.ends_with("0")).join(","))
+}
+print(total) #= 20570
+fn conta(n: int) -> int {
+    if n == 0 { return 0 }
+    return [n, n - 1].map(x => x + conta(n - 1)).max()
+}
+print(conta(6)) #= 21

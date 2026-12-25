@@ -1,5 +1,6 @@
 //! Junta as palavras em instruções e contas, na ordem em que se fazem.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -49,6 +50,30 @@ pub enum ExprKind {
     Call(String, Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, String),
+    /// `nome => conta`, o que `map` e companhia fazem a cada coisa de uma lista.
+    Arrow(Vec<String>, Box<Expr>),
+}
+
+/// As funções que recebem uma lista e uma seta.
+pub const ARROW_CALLS: [&str; 7] = ["map", "filter", "sort", "any", "all", "count", "find"];
+
+/// Os nomes e a conta de uma chamada destas. O nome de uma função também serve de seta:
+/// `nomes.map(upper)` é `nomes.map(nome => upper(nome))`.
+pub fn arrow<'a>(name: &str, arguments: &'a [Expr]) -> Option<(Vec<String>, Cow<'a, Expr>)> {
+    let [_, Expr { line, kind }] = arguments else { return None };
+    if !ARROW_CALLS.contains(&name) {
+        return None;
+    }
+    match kind {
+        ExprKind::Arrow(names, body) => Some((names.clone(), Cow::Borrowed(body))),
+        // `find` também procura um valor, que pode ser uma variável.
+        ExprKind::Name(function) if name != "find" => {
+            let item = Expr { line: *line, kind: ExprKind::Name(String::new()) };
+            let call = Expr { line: *line, kind: ExprKind::Call(function.clone(), Vec::from([item])) };
+            Some((Vec::from([String::new()]), Cow::Owned(call)))
+        }
+        _ => None,
+    }
 }
 
 /// Um tipo tal como está escrito.
@@ -531,8 +556,34 @@ impl Parser<'_> {
         }
     }
 
+    /// Os nomes antes de uma seta: `nome =>` ou `(lugar, nome) =>`.
+    fn arrow_names(&mut self) -> Option<Vec<String>> {
+        let tokens = |at: usize| self.tokens.get(self.at + at).map(|placed| &placed.token);
+        let name = |at: usize| match tokens(at) {
+            Some(Token::Name(name)) if !KEYWORDS.contains(&name.as_str()) => Some(name.clone()),
+            _ => None,
+        };
+        let symbol = |at: usize, wanted: &str| matches!(tokens(at), Some(Token::Symbol(symbol)) if *symbol == wanted);
+        let (names, len) = if symbol(1, "=>") {
+            (Vec::from([name(0)?]), 2)
+        } else if symbol(0, "(") && symbol(2, ")") && symbol(3, "=>") {
+            (Vec::from([name(1)?]), 4)
+        } else if symbol(0, "(") && symbol(2, ",") && symbol(4, ")") && symbol(5, "=>") {
+            (Vec::from([name(1)?, name(3)?]), 6)
+        } else {
+            return None;
+        };
+        self.at += len;
+        Some(names)
+    }
+
     fn primary(&mut self) -> Result<Expr> {
         let line = self.line();
+        if let Some(names) = self.arrow_names() {
+            self.skip_newlines();
+            let body = self.deeper(Self::expression)?;
+            return Ok(Expr { line, kind: ExprKind::Arrow(names, Box::new(body)) });
+        }
         let token = self.token().clone();
         self.at += 1;
         let kind = match token {

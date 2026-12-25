@@ -4,6 +4,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::arch::global_asm;
+use core::cmp::Ordering;
 use core::fmt::Write;
 use core::mem::ManuallyDrop;
 use core::ptr::null_mut;
@@ -851,13 +852,36 @@ extern "C" fn reverse(list: &mut Object) {
     list.change(|values| values.reverse());
 }
 
+/// Qual de dois valores vem primeiro.
+fn order(kind: &Type) -> fn(&i64, &i64) -> Ordering {
+    match kind {
+        Type::Float => |a, b| f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64)),
+        Type::Text => |a, b| unsafe { (*(*a as *const Object)).text().cmp((*(*b as *const Object)).text()) },
+        Type::Int | Type::Bool => Ord::cmp,
+        _ => fail("só se ordenam listas de números e de textos; numa de estruturas diz por quê, como em sort(pessoas, p => p.idade)"),
+    }
+}
+
 extern "C" fn sort(list: &mut Object, kind: usize) {
-    let kind = &runtime().types[kind];
-    list.change(|values| match kind {
-        Type::Float => values.sort_by(|a, b| f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64))),
-        Type::Text => values.sort_by(|a, b| unsafe { (*(*a as *const Object)).text().cmp((*(*b as *const Object)).text()) }),
-        Type::Int | Type::Bool => values.sort_unstable(),
-        _ => fail("só se ordenam listas de números e de textos"),
+    let order = order(&runtime().types[kind]);
+    list.change(|values| values.sort_by(order));
+}
+
+/// Ordena a lista pelo que há no mesmo lugar de `keys`. Os iguais ficam como estavam.
+extern "C" fn sort_by(list: &mut Object, keys: &Object, kind: usize) {
+    let order = order(&runtime().types[kind]);
+    let keys = keys.values();
+    if keys.len() != list.len {
+        fail("a lista mudou enquanto se ordenava");
+    }
+    list.change(|values| {
+        let mut pairs = Vec::new();
+        room(&mut pairs, values.len());
+        pairs.extend(keys.iter().copied().zip(values.iter().copied()));
+        pairs.sort_by(|(a, _), (b, _)| order(a, b));
+        for (value, (_, new)) in values.iter_mut().zip(pairs) {
+            *value = new;
+        }
     });
 }
 

@@ -35,6 +35,12 @@ MISTAKES = [
     ("let a = [\"x\": 1]\na[2] = 3", 2, "as chaves deste dicionário são text e isto é int"),
     ("let a = [\"x\": 1]\na.get(1, 2)", 2, "get recebe ([K: V], K, V) ou ([T], int, T) e aqui tem ([text: int], int, int)"),
     ("for i, j in 0..3 { }", 1, "ao contar só há um nome, como em for i in 0..10"),
+    ("let a = [1].map(n => \"{n}\")\nprint(a[0] + 1)", 2, "para juntar outra coisa a um texto usa chavetas: \"tens {pontos} pontos\""),
+    ("let a = n => n + 1", 1, "uma seta só se dá a map, filter, sort, any, all, count ou find, a seguir à lista"),
+    ("print([1].filter(n => n + 1))", 1, "aqui é preciso verdadeiro ou falso e isto é int"),
+    ("[1].map(n => print(n))", 1, "isto não dá nenhum valor; para só fazer algo com cada coisa usa for"),
+    ("print([1].map())", 1, "map recebe uma lista e o que fazer a cada coisa, como em map(notas, nota => nota > 9)"),
+    ("struct P { x: int }\nlet a = [P { x: 1 }]\na.sort(p => p)", 3, "só se ordena por números ou por textos e isto é P"),
     # Estes só se veem a correr.
     ("let a = [\"x\": 1]\nprint(a[\"y\"])", 2, "não há \"y\" neste dicionário; get(dicionário, chave, valor) dá outro valor quando falta"),
     ("let a = 0\nprint(1)\nprint(1 / a)", 3, "não se pode dividir por zero"),

@@ -93,6 +93,15 @@ Textos: len upper lower trim split join replace starts_with ends_with repeat
 Listas: len push pop insert(lista, lugar, valor) remove(lista, lugar) clear
   reverse sort copy contains find slice fill(quantos, valor) sum min max
   get(lista, lugar, valor se faltar)
+  E com uma seta, que faz uma conta a cada coisa da lista:
+    notas.filter(n => n > 9)         # só as que interessam
+    notas.map(n => n * 2)            # outra lista, com as contas feitas
+    pessoas.sort(p => p.idade)       # por idade; com -p.idade, ao contrário
+    notas.count(n => n > 9)          # quantas
+    notas.any(n => n == 20)          # alguma? all(...) é se são todas
+    notas.find(n => n < 5)           # o lugar da primeira, ou -1
+    nomes.map((i, nome) => "{i}: {nome}")      # com o lugar
+    nomes.map(upper)                 # o nome de uma função também serve
 Dicionários: len get(dicionário, chave, valor se faltar) contains(dicionário, chave)
   remove(dicionário, chave) keys values clear copy
 Ficheiros: read(nome) save(nome, texto) exists(nome)

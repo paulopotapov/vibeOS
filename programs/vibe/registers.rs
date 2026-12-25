@@ -6,7 +6,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::parser::{Block, Expr, ExprKind, Program, Statement, StatementKind};
+use super::parser::{self, Block, Expr, ExprKind, Program, Statement, StatementKind};
 
 /// Quantas variáveis podem estar ao mesmo tempo em registos.
 const REGISTERS: usize = 9;
@@ -195,8 +195,35 @@ impl Walk<'_> {
                     *cost += 2 * weight;
                 }
             }
+            ExprKind::Call(name, arguments) => match parser::arrow(name, arguments) {
+                Some((names, body)) => self.arrow(&arguments[0], &names, &body),
+                None => parts(value).into_iter().for_each(|part| self.expression(part)),
+            },
             _ => parts(value).into_iter().for_each(|part| self.expression(part)),
         }
+    }
+
+    /// Também é um ciclo.
+    fn arrow(&mut self, list: &Expr, names: &[String], body: &Expr) {
+        self.scopes.push(Vec::new());
+        let (items, counter, out) = (self.declare(""), self.declare(""), self.declare(""));
+        self.expression(list);
+        self.repeat(
+            |walk| {
+                walk.lives[items].score += 4 * walk.weight;
+                walk.lives[counter].score += 6 * walk.weight;
+                walk.lives[out].score += 2 * walk.weight;
+                // Só existem até ao fim da conta, que é o que o ciclo tem.
+                walk.scopes.push(Vec::new());
+                for name in names {
+                    walk.declare(name);
+                }
+                walk.expression(body);
+                walk.close();
+            },
+            &Vec::new(),
+        );
+        self.close();
     }
 }
 
@@ -207,7 +234,7 @@ fn parts(value: &Expr) -> Vec<&Expr> {
         ExprKind::Join(parts) | ExprKind::List(parts) | ExprKind::Call(_, parts) => parts.iter().collect(),
         ExprKind::Map(pairs) => pairs.iter().flat_map(|(key, value)| [key, value]).collect(),
         ExprKind::Make(_, fields) => fields.iter().map(|(_, value)| value).collect(),
-        ExprKind::Negate(inside) | ExprKind::Not(inside) | ExprKind::Field(inside, _) => Vec::from([&**inside]),
+        ExprKind::Negate(inside) | ExprKind::Not(inside) | ExprKind::Field(inside, _) | ExprKind::Arrow(_, inside) => Vec::from([&**inside]),
         ExprKind::Binary(_, left, right) | ExprKind::Index(left, right) => Vec::from([&**left, &**right]),
     }
 }

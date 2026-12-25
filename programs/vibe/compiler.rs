@@ -10,6 +10,8 @@
 //! que se procura o lixo e que se vê o que valiam quando algo corre mal. Uma função
 //! estraga os registos de quem a chama, que depois os vai buscar outra vez à pilha.
 
+mod arrows;
+
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -21,7 +23,7 @@ use super::arm::*;
 use super::builtins::{self, Builtin, Kind, BUILTINS, COLORS};
 use super::lexer::{mistake, Mistake};
 use super::registers::{self, Choice};
-use super::parser::{Block, Expr, ExprKind, Function, Operator, Program, Statement, StatementKind, TypeName};
+use super::parser::{self, Block, Expr, ExprKind, Function, Operator, Program, Statement, StatementKind, TypeName};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Type {
@@ -1050,23 +1052,15 @@ impl Compiler {
                 self.number(0, 0);
                 self.keep_in(X(0), &counter);
                 let next = |compiler: &mut Self| {
-                    let (items, counter) = (compiler.reach(&items, 1), compiler.reach(&counter, 2));
-                    let (items, counter) = (compiler.whole(items, 1), compiler.whole(counter, 2));
-                    compiler.emit(ldr(3, items, 1));
-                    compiler.emit(cmp(counter, 3));
-                    compiler.hole(b_if(HS, 0))
+                    compiler.past_end(&items, &counter)
                 };
                 let single = second.is_none();
                 let kinds: Vec<Type> = names.iter().map(|(_, kind)| kind.clone()).collect();
                 let value = |compiler: &mut Self, index: usize| {
-                    let counter = compiler.reach(&counter, 2);
                     if !is_map && !single && index == 0 {
-                        return counter;
+                        return compiler.reach(&counter, 2);
                     }
-                    let list = compiler.reach(if is_map && index == 1 { &others } else { &items }, 1);
-                    let (list, counter) = (compiler.whole(list, 1), compiler.whole(counter, 2));
-                    compiler.emit(ldr(1, list, 0));
-                    compiler.item(counter, &kinds[index])
+                    compiler.item_of(if is_map && index == 1 { &others } else { &items }, &counter, &kinds[index])
                 };
                 self.count(&names, (&counter, choice), block, line, next, value)?;
                 self.let_go(before);
@@ -1144,19 +1138,44 @@ impl Compiler {
         self.forget(known);
         self.mark(line);
         self.land(&state.continues, line)?;
-        match counter.held {
-            // Num registo em que ninguém mexe não é preciso guardá-lo também na pilha.
-            Some(X(register)) if choice.undisturbed => self.emit(add_number(register, register, 1)),
-            _ => {
-                let at = self.reach(counter, 0);
-                let register = self.whole(at, 0);
-                let at = self.give(add_number(0, register, 1), X(0));
-                self.keep_in(at, counter);
-            }
-        }
+        self.advance(counter, choice);
         self.back_to(start);
         self.land(&[end], line)?;
         self.land(&state.breaks, line)
+    }
+
+    /// Soma um a uma variável.
+    fn step(&mut self, variable: &Variable) {
+        let at = self.reach(variable, 0);
+        let register = self.whole(at, 0);
+        let at = self.give(add_number(0, register, 1), X(0));
+        self.keep_in(at, variable);
+    }
+
+    /// Passa o contador de um ciclo à volta seguinte.
+    fn advance(&mut self, counter: &Variable, choice: Choice) {
+        match counter.held {
+            // Num registo em que ninguém mexe não é preciso guardá-lo também na pilha.
+            Some(X(register)) if choice.undisturbed => self.emit(add_number(register, register, 1)),
+            _ => self.step(counter),
+        }
+    }
+
+    /// Salta se o contador já passou do fim da lista.
+    fn past_end(&mut self, items: &Variable, counter: &Variable) -> usize {
+        let (items, counter) = (self.reach(items, 1), self.reach(counter, 2));
+        let (items, counter) = (self.whole(items, 1), self.whole(counter, 2));
+        self.emit(ldr(3, items, 1));
+        self.emit(cmp(counter, 3));
+        self.hole(b_if(HS, 0))
+    }
+
+    /// O que está na lista no lugar do contador.
+    fn item_of(&mut self, items: &Variable, counter: &Variable, kind: &Type) -> At {
+        let (items, counter) = (self.reach(items, 1), self.reach(counter, 2));
+        let (items, counter) = (self.whole(items, 1), self.whole(counter, 2));
+        self.emit(ldr(1, items, 0));
+        self.item(counter, kind)
     }
 
     fn assign(&mut self, target: &Expr, operator: Option<Operator>, value: &Expr, line: u32) -> Result<()> {
@@ -1535,6 +1554,7 @@ impl Compiler {
                 return mistake(line, alloc::format!("{name} é uma função; faltam os parênteses"));
             }
             ExprKind::Name(name) => return mistake(line, alloc::format!("não conheço {name}")),
+            ExprKind::Arrow(..) => return mistake(line, "uma seta só se dá a map, filter, sort, any, all, count ou find, a seguir à lista"),
             ExprKind::Join(parts) => self.join(parts, "", line)?,
             ExprKind::List(items) => self.list(items, hint, line)?,
             ExprKind::Map(pairs) => self.map(pairs, hint, line)?,
@@ -1579,7 +1599,10 @@ impl Compiler {
                 if let Some((kind, at)) = self.short(name, arguments, line)? {
                     return Ok(Outcome::Value(kind, at));
                 }
-                self.call_named(name, arguments, line)?
+                match parser::arrow(name, arguments).filter(|_| !self.is_function(name)) {
+                    Some((names, body)) => self.call_arrow(name, &arguments[0], &names, &body, hint, line)?,
+                    None => self.call_named(name, arguments, line)?,
+                }
             }
             ExprKind::Index(list, index) => {
                 // A lista só se lê depois do lugar, se entretanto ninguém a puder trocar.
@@ -2040,6 +2063,7 @@ impl Compiler {
         if same_name.is_empty() {
             return mistake(line, match self.find_variable(name) {
                 Some(_) => alloc::format!("{name} é uma variável, não uma função"),
+                None if parser::ARROW_CALLS.contains(&name) => alloc::format!("{name} recebe uma lista e o que fazer a cada coisa, como em {name}(notas, nota => nota > 9)"),
                 None => alloc::format!("não conheço a função {name}"),
             });
         }

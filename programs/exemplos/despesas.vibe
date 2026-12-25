@@ -19,9 +19,7 @@ if exists("despesas.txt") {
 }
 
 fn guarda() {
-    let linhas: [text] = []
-    for i, nome in nomes { linhas.push("{nome};{valores[i]}") }
-    save("despesas.txt", linhas.join("\n"))
+    save("despesas.txt", nomes.map((i, nome) => "{nome};{valores[i]}").join("\n"))
 }
 
 window("Despesas", 420, 480)
@@ -39,9 +37,7 @@ while frame(16) {
         guarda()
     }
 
-    let linhas: [text] = []
-    for i, nome in nomes { linhas.push("{fixed(valores[i], 2)} €   {nome}") }
-    escolhida = list(linhas, escolhida, 6)
+    escolhida = list(nomes.map((i, nome) => "{fixed(valores[i], 2)} €   {nome}"), escolhida, 6)
     if escolhida >= 0 and escolhida < len(nomes) and button("Apagar {nomes[escolhida]}") {
         remove(nomes, escolhida)
         remove(valores, escolhida)

@@ -51,6 +51,7 @@ macro_rules! all_builtins {
             "@record" = make_record() -> Nothing;
             "@letter" = letter() -> Text;
             "@letters" = letters() -> Texts;
+            "@sort_by" = sort_by() -> Nothing;
             "@remainder" = remainder() -> Float;
             "@print" = print(Text) -> Nothing;
 

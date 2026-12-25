@@ -91,22 +91,20 @@ fn acertou(tiro: Coisa) -> bool {
     return false
 }
 
+fn atingiu_a_nave(bomba: Coisa) -> bool {
+    if bomba.y <= CHAO + 6 or bomba.y >= CHAO + 36 or bomba.x <= nave or bomba.x >= nave + 48 { return false }
+    vidas -= 1
+    rebenta(nave + 24, CHAO + 18)
+    if vidas == 0 { fim = true }
+    return true
+}
+
 fn voa_tudo() {
-    # Tira-se cada um do fim da lista, e os que continuam voltam para o princípio.
-    for i in 1..=len(tiros) {
-        let tiro = tiros.pop()
-        tiro.y -= 8
-        if tiro.y > 0 and not acertou(tiro) { tiros.insert(0, tiro) }
-    }
-    for i in 1..=len(bombas) {
-        let bomba = bombas.pop()
-        bomba.y += 3
-        if bomba.y > CHAO + 6 and bomba.y < CHAO + 36 and bomba.x > nave and bomba.x < nave + 48 {
-            vidas -= 1
-            rebenta(nave + 24, CHAO + 18)
-            if vidas == 0 { fim = true }
-        } else if bomba.y < ALTURA { bombas.insert(0, bomba) }
-    }
+    # Fica na lista só o que continua no ar.
+    for tiro in tiros { tiro.y -= 8 }
+    tiros = tiros.filter(tiro => tiro.y > 0 and not acertou(tiro))
+    for bomba in bombas { bomba.y += 3 }
+    bombas = bombas.filter(bomba => bomba.y < ALTURA and not atingiu_a_nave(bomba))
 }
 
 fn desenha() {
@@ -124,13 +122,12 @@ fn desenha() {
     for bomba in bombas { circle(bomba.x, bomba.y, 4, orange) }
     if vidas > 0 { draw("nave.png", nave, CHAO, 48, 39) }
     # Uma explosão cresce até desaparecer, e deixa ver o que está por trás.
-    for i in 1..=len(explosoes) {
-        let explosao = explosoes.pop()
+    for explosao in explosoes {
         let tamanho = 72 - explosao.tempo * 2
         draw("explosao.png", explosao.x - tamanho / 2, explosao.y - tamanho / 2, tamanho, tamanho)
         explosao.tempo -= 1
-        if explosao.tempo > 0 { explosoes.insert(0, explosao) }
     }
+    explosoes = explosoes.filter(explosao => explosao.tempo > 0)
     label(12, 8, "{pontos} pontos", 16, white)
     label(LARGURA / 2 - 32, 8, "nível {nivel}", 16, gray)
     for i in 0..vidas { draw("nave.png", LARGURA - 30 - i * 28, 8, 24, 20) }

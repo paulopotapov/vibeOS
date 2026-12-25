@@ -214,15 +214,7 @@ fn distancia_de(moeda: Moeda) -> float {
 
 fn ve_moedas(frente_x: float, frente_y: float) {
     # Primeiro as de mais longe, para as de perto ficarem por cima.
-    for i in 1..len(moedas) {
-        let j = i
-        while j > 0 and distancia_de(moedas[j]) > distancia_de(moedas[max(0, j - 1)]) {
-            let outra = moedas[j]
-            moedas[j] = moedas[j - 1]
-            moedas[j - 1] = outra
-            j -= 1
-        }
-    }
+    moedas.sort(moeda => -distancia_de(moeda))
     for moeda in moedas { ve_moeda(moeda, frente_x, frente_y) }
 }
 

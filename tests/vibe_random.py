@@ -9,6 +9,7 @@ import math
 def W(x): return (x + (1 << 63)) % (1 << 64) - (1 << 63)
 def D(a, b): return W(abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1))
 def R(a, b): return W(a - abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1) * b)
+def F(found): return found.index(True) if True in found else -1
 def I(x): return int(max(-1e15, min(1e15, x)))
 """
 
@@ -21,6 +22,7 @@ class Programs:
         self.functions: list[str] = []
         self.count = 0
         self.loops = 0
+        self.arrows = 0
 
     def new_name(self) -> str:
         self.count += 1
@@ -42,6 +44,9 @@ class Programs:
                 number = dice.choice([0.0, 0.5, 1.0, 2.0, -1.5, 3.25, round(dice.uniform(-100, 100), 3)])
                 return (f"({number})", f"({number})")
             return dice.choice([("true", "True"), ("false", "False")])
+        # Uma dentro de outra chega: cada uma faz a conta oito vezes.
+        if self.arrows < 2 and dice.random() < 0.08:
+            return self.arrow(kind, depth - 1)
         a, x = self.value(kind, depth - 1)
         b, y = self.value(kind, depth - 1)
         if kind == "int":
@@ -76,6 +81,30 @@ class Programs:
             (f"({c} {sign} {d})", f"({z} {sign} {w})"), (f"({c} {sign} {d})", f"({z} {sign} {w})"), (f"({c} {sign} 5)", f"({z} {sign} 5)"),
             (f"({f} {sign} {g})", f"({u} {sign} {v})"), (f"({f} {sign} {c})", f"({u} {sign} float({z}))"),
         ])
+
+    def arrow(self, kind: str, depth: int) -> tuple[str, str]:
+        """Uma conta feita a cada coisa de uma lista."""
+        items, item = self.dice.choice([("numeros", "int"), ("pesos", "float")])
+        name, place = "s" + self.new_name(), "i" + self.new_name()
+        self.arrows += 1
+        self.scopes.append([(name, item), (place, "int")])
+        test, check = self.value("bool", depth)
+        value, other = self.value(kind, depth)
+        self.scopes.pop()
+        self.arrows -= 1
+        names, each = f"({place}, {name})", f"for {place}, {name} in enumerate({items})"
+        if kind == "bool":
+            word = self.dice.choice(["any", "all"])
+            return f"{items}.{word}({names} => {test})", f"{word}([{check} {each}])"
+        shapes = [(f"{items}.map({names} => {value})[2]", f"[{other} {each}][2]")]
+        if kind == "int":
+            shapes += [
+                (f"{items}.count({names} => {test})", f"[{check} {each}].count(True)"),
+                (f"{items}.find({names} => {test})", f"F([{check} {each}])"),
+                (f"{items}.filter({names} => {test}).len()", f"len([{name} {each} if {check}])"),
+                (f"{items}.map({names} => {value}).max()", f"max([{other} {each}])"),
+            ]
+        return self.dice.choice(shapes)
 
     def block(self, depth: int, indent: int) -> None:
         self.scopes.append([])

@@ -1722,6 +1722,7 @@ fn the_editor_guesses() {
     // Todas as funções da linguagem têm uma explicação, e não há explicações a mais.
     let mut known: Vec<&str> = vibe::builtins::BUILTINS.iter().map(|function| function.name).filter(|name| !name.starts_with('@')).collect();
     known.extend(["print", "write"]);
+    known.extend(vibe::parser::ARROW_CALLS);
     known.sort();
     known.dedup();
     assert_eq!(completion::FUNCTIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(), known);
