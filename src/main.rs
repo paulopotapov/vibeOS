@@ -63,6 +63,7 @@ mod text;
 mod tls;
 mod uart;
 mod virtio;
+mod wallpaper;
 
 use core::arch::asm;
 use core::fmt;
@@ -109,6 +110,7 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     cpus::start();
     terminal::write_fmt(format_args!("{} CPUS OK\n", cpus::count()));
     files::init();
+    clock::remember_zone();
     random::init();
     if network::init() {
         terminal::write_str("REDE OK\n");

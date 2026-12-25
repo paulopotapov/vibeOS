@@ -26,6 +26,8 @@ mod page;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 mod pictures;
+#[path = "../src/calendar.rs"]
+mod calendar;
 #[path = "../programs/vibe/sprites.rs"]
 mod sprites;
 mod secure;
@@ -1628,6 +1630,21 @@ fn programs_ask_before_leaving_home() {
     let mut checker = Rights::built_in("vibe", "x", true, Vec::new());
     assert_eq!(checker.judge(Connect("a.pt"), none), No);
     assert_eq!(Rights::built_in("vibe", "", false, Vec::new()).judge(Connect("a.pt"), none), Yes);
+}
+
+#[test]
+fn the_hour_follows_the_country() {
+    let show = |zone: usize, seconds: u64| calendar::Date(calendar::ZONES[zone].local(seconds)).to_string();
+    // A hora de verão de 2026 vai de 29 de março a 25 de outubro, à uma de UTC.
+    assert_eq!(show(0, 1_774_745_999), "29/03/2026 00:59:59");
+    assert_eq!(show(0, 1_774_746_000), "29/03/2026 02:00:00");
+    assert_eq!(show(0, 1_792_889_999), "25/10/2026 01:59:59");
+    assert_eq!(show(0, 1_792_890_000), "25/10/2026 01:00:00");
+    assert_eq!(show(2, 1_782_864_000), "01/07/2026 02:00:00");
+    assert_eq!(show(6, 1_782_864_000), "30/06/2026 21:00:00");
+    // 2024: o mês acaba num domingo, 31 de março.
+    assert_eq!(show(0, 1_711_846_799), "31/03/2024 00:59:59");
+    assert_eq!(show(0, 1_711_846_800), "31/03/2024 02:00:00");
 }
 
 #[test]

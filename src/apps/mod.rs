@@ -10,9 +10,12 @@ mod internet;
 mod monitor;
 mod music;
 mod paint;
+mod preferences;
 pub mod question;
 mod snake;
 mod terminal;
+
+pub use paint::read_picture;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -38,7 +41,7 @@ pub struct App {
     symbol: Symbol,
 }
 
-pub const APPS: [App; 9] = [
+pub const APPS: [App; 10] = [
     App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
     App { name: "Navegador", run: internet::run, colors: (0x63d8e8, 0x1f7fc4), symbol: Symbol::Drawing(internet::draw_icon) },
     App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
@@ -48,6 +51,7 @@ pub const APPS: [App; 9] = [
     App { name: "Música", run: music::run, colors: (0xff7eb6, 0xb8327f), symbol: Symbol::Drawing(music::draw_icon) },
     App { name: "Cobra", run: snake::run, colors: (0x3aa66c, 0x14532f), symbol: Symbol::Drawing(snake::draw_icon) },
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
+    App { name: "Definições", run: preferences::run, colors: (0x9aa3bd, 0x4c546e), symbol: Symbol::Drawing(preferences::draw_icon) },
 ];
 const INTERNET: usize = 1;
 const EDITOR: usize = 2;

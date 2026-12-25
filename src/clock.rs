@@ -2,7 +2,10 @@
 //! Não depende de interrupções. A data vem à parte, de `date`.
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use crate::calendar::{Zone, ZONES};
+use crate::settings;
 
 static START: AtomicU64 = AtomicU64::new(0);
 static FREQUENCY: AtomicU64 = AtomicU64::new(0);
@@ -59,4 +62,26 @@ pub fn frequency() -> u64 {
 /// Segundos desde 1970, do relógio PL031 da máquina.
 pub fn date() -> u64 {
     unsafe { crate::arch::read32(0x0901_0000) }.into()
+}
+
+static ZONE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn zone() -> &'static Zone {
+    &ZONES[ZONE.load(Ordering::Relaxed)]
+}
+
+/// Escolhe a hora de que sítio se mostra, pelo lugar em `ZONES`.
+pub fn set_zone(index: usize) {
+    ZONE.store(index.min(ZONES.len() - 1), Ordering::Relaxed);
+}
+
+/// Volta à que ficou escolhida da última vez.
+pub fn remember_zone() {
+    let chosen = settings::get("hora");
+    set_zone(ZONES.iter().position(|zone| Some(zone.name) == chosen.as_deref()).unwrap_or(0));
+}
+
+/// Como `date`, mas na hora de quem está a usar isto.
+pub fn local() -> u64 {
+    zone().local(date())
 }

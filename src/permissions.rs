@@ -33,6 +33,12 @@ pub fn allow_all(who: &str) -> Result<bool, Error> {
     rights::line(who, rights::ALL).map_or(Ok(false), |line| add(&line).map(|()| true))
 }
 
+/// Esquece só uma resposta, tal como `saved` a mostra.
+pub fn forget_line(line: &str) -> Result<(), Error> {
+    let old = saved();
+    save(&old.lines().filter(|other| *other != line).collect::<Vec<&str>>())
+}
+
 /// Esquece o que se respondeu sobre um programa. Devolve quantas respostas eram.
 pub fn forget(who: &str) -> Result<usize, Error> {
     let old = saved();

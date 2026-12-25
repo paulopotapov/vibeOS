@@ -11,7 +11,7 @@ from pathlib import Path
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
-APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, PAINT, MUSIC, SNAKE, TASKS = range(9)
+APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(10)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -46,7 +46,12 @@ def open_app(vm: Desktop, index: int, name: str) -> tuple[int, int]:
 
 
 def close(vm: Desktop, name: str) -> None:
-    x, y = vm.window()
+    # Outra janela pode estar mesmo a fechar-se: espera que a da frente seja sempre a mesma.
+    place = None
+    while place is None or corner(vm) != place:
+        place = corner(vm)
+        time.sleep(0.15)
+    x, y = place
     vm.click(x + 18, y - 16)
     eventually(f"fecha {name}", lambda: name not in vm.run("tasks"))
 
@@ -396,10 +401,35 @@ def crashes(qemu: str, image: str, folder: str) -> None:
             eventually(f"crash {kind}: o ecrã diz o que aconteceu", lambda: vm.picture().count(0x3A1B2B, (100, 400, 100, 100)) == 10_000)
 
 
+def preferences(vm: Desktop) -> None:
+    far = (2, 400)
+    night = vm.picture().at(*far)
+    x, y = open_app(vm, SETTINGS, "Definições")
+    vm.click(x + 16 + 2 * 90 + 40, y + 60)
+    eventually("muda o fundo", lambda: vm.picture().at(*far) != night)
+    vm.click(x + 150 + 120 + 50, y + 220)
+    vm.click(x + 200, y + 260)
+    saved = lambda: vm.run("cat definicoes.txt")
+    eventually("guarda as escolhas", lambda: all(line in saved() for line in ("fundo = Poente", "teclado = us", "hora = Açores")), 5)
+    vm.click(x + 150 + 50, y + 220)
+    eventually("e volta a mudá-las", lambda: "teclado = pt" in saved())
+    before = vm.run("permissions")
+    check("há uma autorização guardada", before.startswith("/perguntas/ver.vibe"), before)
+    vm.click(x + 564 - 60, y + 354 + 10)
+    eventually("esquece uma autorização", lambda: vm.run("permissions") == "")
+    vm.click(x + 200, y + 140)
+    vm.type("desenho.bmp\n")
+    eventually("uma imagem também serve de fundo", lambda: vm.picture().at(*far) == 0xFFFFFF)
+    close(vm, "Definições")
+    check("e um nome errado não estraga nada", "nao existe" in vm.run("wallpaper nada.png") and vm.picture().at(*far) == 0xFFFFFF)
+    vm.run("wallpaper noite")
+    eventually("wallpaper faz o mesmo", lambda: vm.picture().at(*far) == night)
+
+
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
-    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Desenho", "Música", "Cobra", "Tarefas"]):
+    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Desenho", "Música", "Cobra", "Tarefas", "Definições"]):
         open_app(vm, index, name)
         close(vm, name)
     check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)
@@ -456,6 +486,7 @@ def main() -> None:
         music(vm)
         photograph(vm)
         snake(vm)
+        preferences(vm)
         memory(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

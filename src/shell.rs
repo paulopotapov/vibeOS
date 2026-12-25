@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::Rights;
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, show, sound};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, show, sound, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -63,6 +63,7 @@ Sistema
   open <app ou ficheiro> abre uma janela, se houver ecra
   profile                onde gastou o tempo o ultimo programa .vibe
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
+  wallpaper <imagem>     muda o fundo; ou noite, mar, poente, floresta, grafite, aurora
   keyboard <pt ou us>    lingua do teclado das janelas
   log                    ultimos acontecimentos
   sleep <ms>, echo <texto>, ticks
@@ -277,6 +278,10 @@ impl Shell {
                 let layout = Layout::from_name(argument).ok_or_else(|| invalid("usa keyboard pt ou keyboard us"))?;
                 settings::set("teclado", argument)?;
                 desktop::set_layout(layout);
+            }
+            "wallpaper" => {
+                let name = if wallpaper::is_scene(argument) { argument.into() } else { self.path(argument) };
+                desktop::set_wallpaper(&name).map_err(invalid)?;
             }
             "examples" => files::with(files::add_examples)?,
             "net" if argument.is_empty() => show_network()?,

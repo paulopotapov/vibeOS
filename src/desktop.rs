@@ -20,6 +20,7 @@ use crate::keys::Key;
 use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
+use crate::wallpaper::{self, SCENES};
 use crate::{clock, files, fs, memory, picture_writer, settings, sound, virtio};
 
 /// As cores de tudo o que o sistema desenha.
@@ -200,7 +201,7 @@ pub fn photograph() -> Option<Canvas> {
 /// Tira uma fotografia ao ecrã e guarda-a. Devolve o nome do ficheiro.
 pub fn save_photograph(path: Option<&str>) -> Result<String, fs::Error> {
     let photo = photograph().ok_or(fs::Error::NotFound)?;
-    let path = path.map_or_else(|| alloc::format!("/capturas/{}.png", Date(clock::date()).stamp()), String::from);
+    let path = path.map_or_else(|| alloc::format!("/capturas/{}.png", Date(clock::local()).stamp()), String::from);
     let picture = picture_writer::png(photo.bounds().w as usize, photo.pixels(), false);
     files::with(|fs| {
         if path.starts_with("/capturas/") && fs.stat("/capturas").is_err() {
@@ -269,6 +270,23 @@ pub fn is_wanted(id: WindowId, anything: bool) -> bool {
 
 pub fn set_layout(layout: Layout) {
     with(|desktop| desktop.keyboard.layout = layout);
+}
+
+pub fn layout() -> Layout {
+    with(|desktop| desktop.keyboard.layout).unwrap_or(Layout::Portuguese)
+}
+
+/// À espera de a tarefa do ecrã o ir buscar.
+static NEW_WALLPAPER: Mutex<Option<Canvas>> = Mutex::new(None);
+
+/// Muda o fundo e guarda a escolha: um nome de `wallpaper::SCENES`, ou uma imagem.
+pub fn set_wallpaper(name: &str) -> Result<(), &'static str> {
+    let bounds = with(|desktop| desktop.bounds).ok_or("esta máquina não tem ecrã")?;
+    let canvas = wallpaper::make(name, bounds)?;
+    *NEW_WALLPAPER.lock() = Some(canvas);
+    with(|desktop| desktop.damage(desktop.bounds));
+    signal();
+    wallpaper::choose(name).map_err(files::explain)
 }
 
 /// Arranca o ambiente de trabalho, se a VM tiver ecrã.
@@ -352,7 +370,10 @@ extern "C" fn run(parts: usize) {
         virtio::acknowledge(base);
         signal();
     });
-    let wallpaper = wallpaper(front.bounds());
+    // Uma imagem que já não exista não pode deixar o ecrã sem fundo.
+    let bounds = front.bounds();
+    let first = wallpaper::make(&wallpaper::chosen(), bounds).or_else(|_| wallpaper::make(SCENES[0].name, bounds));
+    let mut wallpaper = first.unwrap_or_else(|_| Canvas::new(bounds.w, bounds.h));
     let mut letters = Glyphs::new();
     let mut last_second = 0;
     loop {
@@ -368,6 +389,9 @@ extern "C" fn run(parts: usize) {
         let launches: Vec<usize> = events.into_iter().filter_map(|event| with(|desktop| desktop.handle(event))?).collect();
         for app in launches {
             apps::launch(app);
+        }
+        if let Some(new) = NEW_WALLPAPER.lock().take() {
+            wallpaper = new;
         }
         let second = clock::date();
         let shown = with(|desktop| {
@@ -398,37 +422,6 @@ extern "C" fn run(parts: usize) {
             screen.show(area);
         }
     }
-}
-
-/// O fundo: um gradiente com três luzes suaves. As contas têm mais finura do que
-/// as cores do ecrã, e a sobra espalha-se pelos pontos vizinhos: assim não se
-/// veem degraus entre uma cor e a seguinte.
-fn wallpaper(bounds: Rect) -> Canvas {
-    const SPREAD: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    let lights = [
-        (bounds.w / 5, bounds.h / 4, bounds.h * 2 / 3, 0x5a3fd6, 105),
-        (bounds.w * 4 / 5, bounds.h * 3 / 4, bounds.h * 3 / 4, 0x0f7fa8, 95),
-        (bounds.w * 3 / 5, bounds.h / 6, bounds.h / 2, 0xb8407f, 60),
-    ];
-    let channels = |color: u32| [color >> 16 & 255, color >> 8 & 255, color & 255].map(|value| value << 8);
-    let mix = |from: [u32; 3], to: [u32; 3], share: u32| {
-        [0, 1, 2].map(|index| (from[index] * (65_536 - share) >> 16) + (to[index] * share >> 16))
-    };
-    let mut canvas = Canvas::new(bounds.w, bounds.h);
-    canvas.paint(bounds, |x, y| {
-        let mut color = mix(channels(0x151726), channels(0x1d1b33), (y * 65_535 / bounds.h) as u32);
-        for (light_x, light_y, radius, light, strength) in lights {
-            let limit = i64::from(radius * radius);
-            let distance = i64::from((x - light_x) * (x - light_x) + (y - light_y) * (y - light_y));
-            let near = (limit - distance).max(0) * 256 / limit;
-            if near > 0 {
-                color = mix(color, channels(light), (near * near * strength >> 8) as u32);
-            }
-        }
-        let extra = SPREAD[y as usize % 4][x as usize % 4] * 16;
-        color.into_iter().fold(0, |all, value| all << 8 | (value + extra >> 8).min(255))
-    });
-    canvas
 }
 
 impl Desktop {
@@ -839,7 +832,7 @@ impl Desktop {
             front.text(glyphs, x + 18, 6, &title, Style::new(16, theme::DIM));
         }
         let usage = memory::usage();
-        let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::date()));
+        let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::local()));
         front.text(glyphs, self.bounds.w - style.width(&right) - 14, 6, &right, style);
         self.draw_volume(front, glyphs);
     }

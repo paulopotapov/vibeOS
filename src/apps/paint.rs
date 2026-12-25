@@ -83,6 +83,13 @@ fn decode(data: &[u8]) -> Option<(Canvas, bool)> {
     Some((Canvas::from_pixels(width as i32, height as i32, picture.scaled(width, height, PAPER)), cut))
 }
 
+/// Lê uma imagem do disco. A cor do papel aparece onde ela for transparente, e o segundo
+/// valor diz se tinha partes dessas.
+pub fn read_picture(path: &str) -> Result<(Canvas, bool), &'static str> {
+    let data = files::with(|fs| fs.read(path)).map_err(files::explain)?;
+    decode(&data).ok_or("não consigo ler esta imagem")
+}
+
 fn between(a: (i32, i32), b: (i32, i32)) -> Rect {
     Rect::new(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs() + 1, (a.1 - b.1).abs() + 1)
 }
@@ -125,14 +132,13 @@ impl State {
     }
 
     fn open(&mut self, path: String) {
-        match files::with(|fs| fs.read(&path)).map(|data| decode(&data)) {
-            Ok(Some((image, cut))) => {
+        match read_picture(&path) {
+            Ok((image, cut)) => {
                 (self.image, self.cut, self.path, self.changed, self.pan) = (image, cut, Some(path), false, (0, 0));
                 self.undo.clear();
                 self.redo.clear();
             }
-            Ok(None) => self.complain("Não consigo ler esta imagem."),
-            Err(error) => self.complain(files::explain(error)),
+            Err(reason) => self.complain(reason),
         }
     }
 
