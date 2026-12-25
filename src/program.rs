@@ -8,6 +8,7 @@ use alloc::sync::Arc;
 use core::cell::Cell;
 use core::fmt::Write;
 use core::mem::ManuallyDrop;
+use core::ops::Range;
 
 use crate::arch::IrqGuard;
 use crate::desktop::Window;
@@ -15,6 +16,7 @@ use crate::elf;
 use crate::line::History;
 use crate::network::{Line, Server};
 use crate::paging::{Access, Pages, Space, PAGE, PROGRAMS};
+use crate::profile::Watch;
 use crate::rights::Rights;
 use crate::scheduler::{self, Id};
 use crate::text::Text;
@@ -38,6 +40,13 @@ pub struct Frame {
     /// Onde ia.
     pub elr: u64,
     spsr: u64,
+}
+
+impl Frame {
+    /// Onde ia o programa, se foi ele que se interrompeu e não o kernel.
+    pub fn interrupted_program(&self) -> Option<u64> {
+        (self.spsr & 0xf == 0).then_some(self.elr)
+    }
 }
 
 const _: () = assert!(size_of::<Frame>() == 800);
@@ -94,6 +103,8 @@ pub struct Program {
     pub history: History,
     /// Acabaram de carregar em Ctrl+V na janela dele.
     pub can_paste: bool,
+    /// Para saber onde gasta o tempo.
+    pub watch: Option<Watch>,
     entry: usize,
     heap_end: usize,
     code_end: usize,
@@ -145,6 +156,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         rights,
         history: History::EMPTY,
         can_paste: false,
+        watch: None,
         entry: program.entry,
         heap_end: HEAP,
         code_end: CODE,
@@ -183,6 +195,11 @@ impl Program {
         self.code_end += size;
         self.rights.stop_compiling();
         Some(start)
+    }
+
+    /// O código que começa em `start` e que o programa escreveu.
+    pub fn code_from(&self, start: u64) -> Option<Range<u64>> {
+        (CODE as u64..self.code_end as u64).contains(&start).then_some(start..self.code_end as u64)
     }
 
     /// Mais memória para o programa. Devolve onde começa.

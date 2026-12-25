@@ -6,10 +6,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::abi::LINE_BITS;
 use super::lexer::{self, mistake, Mistake};
 use super::parser::{self, Program, StatementKind};
 
-const LINE_BITS: u32 = 20;
 const MAX_FILES: usize = 200;
 
 /// Os ficheiros já lidos, pela ordem dos números.

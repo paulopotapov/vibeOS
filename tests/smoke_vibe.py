@@ -119,6 +119,17 @@ def language(qemu: str, image: str) -> None:
         vm.send("exit()\r")
         vm.until("vibeOS> ")
 
+        # O relógio vai vendo em que linha o programa está; a dormir não conta.
+        vm.save("lento.vibe", "fn pouco() { sleep(300) }\nlet soma = 0\nfor i in 0..20000000 {\nsoma += i % 7\n}\npouco()\nprint(1 / 0)")
+        vm.run("lento.vibe")
+        shown = vm.run("profile")
+        busy, total = (float(part.replace(",", ".")) for part in re.search(r"/lento.vibe: (\S+) s a trabalhar em (\S+) s", shown).groups())
+        shares = {int(line): int(share) for share, line in re.findall(r"(\d+)%  linha (\d+)", shown)}
+        check("profile diz onde se gastou o tempo", shares.get(3, 0) + shares.get(4, 0) >= 90 and min(shares.get(3, 0), shares.get(4, 0)) > 5, shown)
+        check("e não conta o que se dormiu", total - busy > 0.2, shown)
+        vm.run("append lento.vibe print(2)")
+        check("se o programa mudar, já não serve", "mudou entretanto" in vm.run("profile"))
+
         for source, line, reason in MISTAKES:
             vm.save("mau.vibe", source)
             shown = vm.run("mau.vibe")

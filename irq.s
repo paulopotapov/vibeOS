@@ -104,6 +104,7 @@
 
 irq_current_spx:
     save_frame
+    mov x0, sp                      // O bloco que se acabou de guardar.
     bl irq_dispatch
     restore_frame_and_return
 

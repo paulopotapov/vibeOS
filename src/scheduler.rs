@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::{self, wait_for_interrupt, IrqGuard};
 use crate::paging::Active;
-use crate::program::Program;
+use crate::program::{Frame, Program};
 use crate::text::Text;
 use crate::{clock, cpus, interrupts, paging, terminal};
 
@@ -292,6 +292,19 @@ pub fn spawn_program(name: &str, entry: extern "C" fn(usize), program: Box<Progr
 /// O programa da tarefa atual. Só a própria tarefa lhe pode mexer.
 pub fn program() -> Option<&'static mut Program> {
     unsafe { with(|scheduler| scheduler.task().program).as_mut() }
+}
+
+/// Toma nota de onde ia o programa que o relógio interrompeu neste CPU, se o seguirem.
+pub fn watch(frame: &Frame) {
+    let program = with(|scheduler| scheduler.task().program);
+    // O kernel pode estar a meio de mexer no programa: só se olha para este campo, que
+    // só muda com as IRQs bloqueadas.
+    if program.is_null() {
+        return;
+    }
+    if let Some(watch) = unsafe { &(*program).watch } {
+        watch.tick(frame.interrupted_program().unwrap_or(0));
+    }
 }
 
 fn start(slot: usize, name: &str, entry: extern "C" fn(usize), argument: usize) -> Option<Id> {

@@ -75,6 +75,13 @@ pub const SOUND_LEFT: u64 = 28;
 /// sound_stop(): cala o que este programa ainda tinha para tocar.
 pub const SOUND_STOP: u64 = 29;
 
+/// watch(nomes, tamanho, sítios, quantos, código, linha): conta o tempo gasto em cada
+/// linha. Os nomes são os ficheiros do programa, um por linha; os sítios são pares de 32
+/// bits, a instrução em que começa cada linha e o número dela, com o do ficheiro acima de
+/// `LINE_BITS`; `linha` é onde está sempre escrita a linha em que se vai.
+pub const WATCH: u64 = 32;
+pub const LINE_BITS: u32 = 20;
+
 /// report(texto, tamanho): deixa um recado a quem pôs o programa a correr.
 pub const REPORT: u64 = 30;
 

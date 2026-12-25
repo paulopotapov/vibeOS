@@ -5,6 +5,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::{self, IrqGuard};
+use crate::program::Frame;
 use crate::scheduler;
 
 const DIST: usize = 0x0800_0000;
@@ -18,6 +19,9 @@ const FIRST_SHARED: u32 = 32;
 const MAX_IRQ: usize = 128;
 
 static PERIOD: AtomicU32 = AtomicU32::new(0);
+/// De quanto em quanto o relógio interrompe cada CPU.
+pub const TICK_MS: u64 = 10;
+
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static UNEXPECTED: AtomicU64 = AtomicU64::new(0);
 
@@ -51,7 +55,7 @@ pub fn stop_timer() {
 }
 
 pub fn init(counter_frequency: u64) -> bool {
-    let period = counter_frequency / 100;
+    let period = counter_frequency * TICK_MS / 1000;
     if period == 0 || period > i32::MAX as u64 {
         return false;
     }
@@ -118,7 +122,7 @@ pub fn unexpected() -> u64 {
 /// Chamado por `irq.s`, na pilha da tarefa interrompida. Pode só voltar muito
 /// depois: se o relógio der a vez a outra, esta fica aqui à espera da sua.
 #[no_mangle]
-pub extern "C" fn irq_dispatch() {
+pub extern "C" fn irq_dispatch(frame: &Frame) {
     let acknowledge = read(CPU + 0x0c); // GICC_IAR
     let irq = acknowledge & 0x3ff;
     if irq == 1023 {
@@ -132,6 +136,7 @@ pub extern "C" fn irq_dispatch() {
     let guard = IrqGuard::new();
     if irq == TIMER_IRQ {
         arm_timer();
+        scheduler::watch(frame);
         // Só um CPU conta o tempo e acorda quem dorme.
         if arch::cpu() == 0 {
             TICKS.fetch_add(1, Ordering::Relaxed);

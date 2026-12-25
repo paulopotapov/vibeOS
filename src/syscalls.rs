@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
 
 use crate::abi::*;
+use crate::arch::IrqGuard;
 use crate::canvas::{Canvas, Rect, Style};
 use crate::desktop::{self, Event, Window};
 use crate::fs;
@@ -14,6 +15,7 @@ use crate::keys::Key;
 use crate::net;
 use crate::network::{Line, Server};
 use crate::permissions;
+use crate::profile::Watch;
 use crate::program::{self, Frame, Program};
 use crate::rights::Wish;
 use crate::terminal::{self, Keyboard};
@@ -162,13 +164,17 @@ pub fn answer(frame: &mut Frame) -> i64 {
             Ok(0)
         }
         REPORT => program.text(a, b).map(|text| {
-            program.report(text);
+            match &program.watch {
+                Some(watch) => watch.profile.fail(&text),
+                None => program.report(text),
+            }
             0
         }),
         GIVEN => match terminal::given_part((b as usize).min(MAX_TEXT)) {
             Some(text) => program.give(&text, a, b),
             None => Err(NOT_FOUND),
         },
+        WATCH => watch(program, (a, b), (c, d), e, f),
         DATE => Ok(clock::date() as i64),
         WINDOW_TITLE => program.text(a, b).and_then(|title| {
             program.window()?.set_title(&clean_title(&title));
@@ -258,6 +264,28 @@ fn read_line(program: &mut Program, address: u64, room: u64, prompt: (u64, u64))
         Some(line) => program.give(line.as_bytes(), address, room),
         None => Err(INTERRUPTED),
     }
+}
+
+fn watch(program: &mut Program, names: (u64, u64), places: (u64, u64), code: u64, line: u64) -> Answer {
+    if program.watch.is_some() || places.1 > MAX_FILE as u64 {
+        return Err(REFUSED);
+    }
+    let names = program.text(names.0, names.1)?;
+    let names = names.lines().map(|name| fs::clean(&if name.starts_with('/') { String::from(name) } else { alloc::format!("{}/{name}", program.directory) }));
+    let places = program.copy(places.0, places.1 * 8, MAX_FILE)?;
+    let (places, _) = places.as_chunks::<8>();
+    let places = places.iter().map(|&[a, b, c, d, e, f, g, h]| (u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h])));
+    let code = program.code_from(code).ok_or(BAD_ARGUMENT)?;
+    let mut address = core::ptr::null();
+    if line % 8 != 0 {
+        return Err(BAD_ARGUMENT);
+    }
+    program.space.read(line as usize, 8, |part| address = part.as_ptr().cast::<u64>()).ok_or(BAD_ARGUMENT)?;
+    // A memória de um programa nunca muda de sítio e só se devolve quando ele acaba.
+    let watch = unsafe { Watch::new(names.collect(), code, places.collect(), address) };
+    let _guard = IrqGuard::new();
+    program.watch = Some(watch);
+    Ok(0)
 }
 
 /// Faz algo que espera pela rede, com a impaciência que o programa pediu.

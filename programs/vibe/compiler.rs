@@ -54,6 +54,8 @@ pub struct Compiled {
     /// Onde pôr na mesa o endereço de cada função, contado em instruções. Só quando se
     /// escreve linha a linha.
     pub functions: Vec<(usize, usize)>,
+    /// Em que instrução começa cada linha.
+    pub lines: Vec<[u32; 2]>,
 }
 
 type Result<T> = core::result::Result<T, Mistake>;
@@ -125,6 +127,7 @@ pub struct Compiler {
     loops: Vec<Loop>,
     /// Saltos para quando algo corre mal: onde, porquê e em que linha.
     failures: Vec<(usize, u32, u32)>,
+    lines: Vec<[u32; 2]>,
     result: Type,
     in_main: bool,
 }
@@ -168,6 +171,7 @@ impl Compiler {
             most_locals: 0,
             loops: Vec::new(),
             failures: Vec::new(),
+            lines: Vec::new(),
             result: Type::Nothing,
             in_main: true,
         }
@@ -206,6 +210,7 @@ impl Compiler {
             types: self.types.clone(),
             structures: self.structures.clone(),
             functions: addresses,
+            lines: core::mem::take(&mut self.lines),
         })
     }
 }
@@ -452,6 +457,7 @@ impl Compiler {
         let parameters = parameters.into_iter().enumerate();
         let variables = parameters.map(|(index, (name, kind))| Variable { name, kind, place: Place::Parameter(count - 1 - index) });
         self.scopes = alloc::vec![variables.collect()];
+        self.mark(line);
         self.emit(ENTER[0]);
         self.emit(ENTER[1]);
         // Só no fim se sabe quantas variáveis tem.
@@ -526,9 +532,15 @@ impl Compiler {
 
     // ---- Instruções ----
 
+    /// O que se escrever a seguir é desta linha.
+    fn mark(&mut self, line: u32) {
+        self.lines.push([self.code.len() as u32, line]);
+    }
+
     fn block(&mut self, block: &Block) -> Result<bool> {
         let mut ends = false;
         for statement in block {
+            self.mark(statement.line);
             ends |= self.statement(statement)?;
         }
         Ok(ends)
@@ -581,6 +593,7 @@ impl Compiler {
                 let start = self.code.len();
                 self.maybe_collect(line)?;
                 let state = self.repeat(block)?;
+                self.mark(line);
                 state.continues.iter().try_for_each(|at| self.aim(*at, start, line))?;
                 self.back_to(start);
                 self.land(&state.breaks, line)?;
@@ -592,6 +605,7 @@ impl Compiler {
                 self.condition(condition)?;
                 let end = self.hole(cbz(0, 0));
                 let state = self.repeat(block)?;
+                self.mark(line);
                 state.continues.iter().try_for_each(|at| self.aim(*at, start, line))?;
                 self.back_to(start);
                 self.land(&[end], line)?;
@@ -739,6 +753,7 @@ impl Compiler {
         }
         let state = self.repeat(block)?;
         self.scopes.pop();
+        self.mark(line);
         self.land(&state.continues, line)?;
         self.load(0, counter);
         self.emit(add_number(0, 0, 1));

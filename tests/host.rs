@@ -55,6 +55,7 @@ mod vibe {
     pub mod parser;
     #[path = "../../programs/vibe/sources.rs"]
     pub mod sources;
+    use crate::abi;
 
     pub fn compile(source: &str) -> Result<compiler::Compiled, lexer::Mistake> {
         let mut read = |name: &str| Err(format!("{name}?"));

@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::Rights;
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, scheduler, settings, show, sound};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, permissions, pipes, profile, scheduler, settings, show, sound};
 
 const HELP: &str = "\
 Ficheiros
@@ -61,6 +61,7 @@ Sistema
   permissions allow <programa>, permissions forget <programa>   tudo; volta a perguntar
   tasks, kill <id>       tarefas; acaba com uma
   open <app ou ficheiro> abre uma janela, se houver ecra
+  profile                onde gastou o tempo o ultimo programa .vibe
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
   keyboard <pt ou us>    lingua do teclado das janelas
   log                    ultimos acontecimentos
@@ -313,6 +314,7 @@ impl Shell {
                 _ => return Err(invalid("usa volume <0 a 100>")),
             },
             "permissions" => self.permissions(argument)?,
+            "profile" if argument.is_empty() => show_profile()?,
             "screenshot" => {
                 let path = (!argument.is_empty()).then(|| self.path(&first_word(argument).0));
                 if !desktop::is_running() {
@@ -764,4 +766,22 @@ extern "C" fn stuck(_: usize) {
     loop {
         spin_loop();
     }
+}
+
+/// As linhas em que o último programa mais trabalhou.
+fn show_profile() -> Result<(), Failure> {
+    const SHOWN: usize = 10;
+    let nothing = || invalid("ainda nao correu nenhum programa .vibe, ou mudou entretanto");
+    let profile = profile::last().ok_or_else(nothing)?;
+    let path = profile.name();
+    let (text, node) = files::with(|fs| Ok((fs.read(path)?, fs.stat(path)?)))?;
+    let text = String::from_utf8_lossy(&text);
+    let mut heat = profile.heat(path, Some(node)).ok_or_else(nothing)?;
+    let seconds = |time: u64| alloc::format!("{},{}", time / 1000, time / 100 % 10);
+    show!("{path}: {} s a trabalhar em {} s\n", seconds(heat.busy), seconds(heat.elapsed));
+    heat.lines.sort_by_key(|(line, time)| (core::cmp::Reverse(*time), *line));
+    for (line, time) in heat.lines.iter().copied().take(SHOWN) {
+        show!("{:>4}%  linha {:<4} {}\n", heat.percent(time), line + 1, text.lines().nth(line).unwrap_or_default().trim());
+    }
+    Ok(())
 }

@@ -44,6 +44,7 @@ mod nic;
 mod paging;
 mod permissions;
 mod pipes;
+mod profile;
 mod program;
 mod random;
 mod rights;

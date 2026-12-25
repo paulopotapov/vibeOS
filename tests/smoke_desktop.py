@@ -217,6 +217,25 @@ def mistakes(vm: Desktop) -> None:
     close(vm, "Terminal")
     close(vm, "Editor")
 
+    vm.save("para.vibe", 'let a = [1]\nlet n = 0\nwhile not exists("/ja.txt") { n += 1 }\nn = 3\nprint(a[n])')
+    x, y = opening(vm, "Editor", lambda: vm.run("open para.vibe"))
+    hot = lambda line: vm.picture().at(x + 700, y + 48 + line * 19 + 9)
+    cold = hot(2)
+    vm.keys("ctrl-t")
+    vm.keys("ctrl-r")
+    eventually("vê-se onde um programa gasta o tempo enquanto corre", lambda: hot(2) not in (cold, 0x1B1E2A) and hot(3) == cold)
+    check("e ainda não há erro nenhum", not red(4))
+    vm.run("write /ja.txt x")
+    eventually("um programa que para mostra a linha onde foi", lambda: red(4))
+    vm.keys("alt-f4")
+    eventually("fecha Terminal", lambda: "Terminal" not in vm.run("tasks"))
+    vm.type("a")
+    eventually("ao mudar o texto, tudo isso desaparece", lambda: not red(4) and hot(2) == cold)
+    vm.keys("backspace")
+    vm.keys("ctrl-s")
+    close(vm, "Editor")
+    vm.run("rm ja.txt")
+
 
 def guesses(vm: Desktop) -> None:
     vm.save("adivinha.vibe", "let largura = 5\n")

@@ -204,6 +204,11 @@ pub fn run_part(names: Vec<String>, program: Compiled) {
         let object = new_text(text);
         runtime().table[slot] = object as u64;
     }
+    if !runtime().live {
+        let (names, table) = (runtime().names.join("\n"), &runtime().table);
+        let line = &raw const table[builtins::LINE] as u64;
+        system::call(abi::WATCH, [names.as_ptr() as u64, names.len() as u64, program.lines.as_ptr() as u64, program.lines.len() as u64, code as u64, line]);
+    }
     unsafe { enter_code(code as usize, runtime().table.as_mut_ptr(), &raw mut BACK as *mut u64) };
 }
 
@@ -224,6 +229,8 @@ fn fail_line(line: u64, reason: &str) -> ! {
     if runtime().live {
         unsafe { leave_code(&raw const BACK as *const u64) };
     }
+    // O Editor mostra-o na linha em que foi.
+    system::report(&alloc::format!("{line}\n{reason}"));
     system::exit(1)
 }
 

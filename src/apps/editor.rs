@@ -1,6 +1,7 @@
 //! O editor em janela.
 
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::checker::Checker;
@@ -12,11 +13,16 @@ use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::{Error, Node};
 use crate::keys::Key;
 use crate::completion::{self, Suggestion};
-use crate::{clipboard, files, scheduler};
+use crate::profile::{self, Profile};
+use crate::{clipboard, clock, files, scheduler};
 
-const BUTTONS: [&str; 7] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
+const BUTTONS: [&str; 8] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar", "Tempo"];
 const LETTER: i32 = 8;
 const LINE: i32 = 19;
+/// De quanto em quanto se vê como vai o programa que se pôs a correr, em milissegundos, e
+/// quanto se espera que ele comece.
+const GLANCE: u64 = 300;
+const START: u64 = 4000;
 
 enum Asking {
     SaveAs,
@@ -40,6 +46,11 @@ struct State {
     /// O que se pode estar a querer escrever, e qual está escolhido.
     suggestions: Vec<Suggestion>,
     chosen: usize,
+    /// Mostra-se quanto tempo gastou cada linha da última vez que o programa correu.
+    timing: bool,
+    /// Até quando se espera por um programa acabado de lançar, e o que o fez parar.
+    launched: u64,
+    failure: Option<(usize, String)>,
     /// Fecha-se a janela assim que ficar guardado.
     closing: bool,
 }
@@ -75,6 +86,9 @@ impl State {
             checker: Checker::default(),
             suggestions: Vec::new(),
             chosen: 0,
+            timing: false,
+            launched: 0,
+            failure: None,
             closing: false,
         };
         if let Some(path) = path {
@@ -110,8 +124,32 @@ impl State {
         (self.editor.lines().len().ilog10().max(1) as i32 + 1) * LETTER + 24
     }
 
+    /// O que se sabe da última vez que isto correu, se o texto ainda é o mesmo.
+    fn profile(&self) -> Option<Arc<Profile>> {
+        (!self.editor.is_changed()).then(|| profile::of(self.path.as_deref()?)).flatten()
+    }
+
+    /// Vê se o programa que se lançou já parou com um erro, e vai ter com ele.
+    fn glance(&mut self) {
+        let failure = self.profile().and_then(|profile| profile.failure(self.path.as_deref()?, self.known));
+        if failure != self.failure {
+            if let Some((line, _)) = &failure {
+                self.editor.point(*line, 0, false);
+                self.launched = 0;
+            }
+            self.failure = failure;
+        }
+    }
+
+    /// Quanto se pode dormir sem perder nada do que o programa faz.
+    fn pause(&self) -> Option<u64> {
+        let busy = clock::milliseconds() < self.launched || self.profile().is_some_and(|profile| profile.is_running());
+        self.checker.pause().into_iter().chain(busy.then_some(GLANCE)).min()
+    }
+
     fn draw(&mut self, window: &mut Window) {
         window.set_title(&self.title());
+        let heat = self.profile().filter(|_| self.timing).and_then(|profile| profile.heat(self.path.as_deref()?, self.known));
         let bounds = window.canvas.bounds();
         let (columns, rows) = self.view(bounds);
         let gutter = self.gutter();
@@ -128,7 +166,15 @@ impl State {
                 if index == cursor.line {
                     canvas.fill(Rect::new(0, y, bounds.w, LINE), 0x1b1e2a);
                 }
-                let is_wrong = mistake.is_some_and(|mistake| mistake.line == Some(index));
+                if let Some((heat, time)) = heat.as_ref().and_then(|heat| Some((heat, heat.lines.iter().find(|(line, _)| *line == index)?.1))) {
+                    // Quanto mais demora, mais a linha aquece.
+                    let share = heat.percent(time) as i32;
+                    canvas.rounded(Rect::new(gutter - 4, y, bounds.w - gutter - 8, LINE), 4, 0xf76b15, (20 + share * 2).min(150) as u32);
+                    let label = alloc::format!("{share}%");
+                    let style = Style::new(16, theme::WARNING);
+                    canvas.text(&mut glyphs, bounds.w - 18 - style.width(&label), y + 1, &label, style);
+                }
+                let is_wrong = mistake.is_some_and(|mistake| mistake.line == Some(index)) || self.failure.as_ref().is_some_and(|(line, _)| *line == index);
                 if is_wrong {
                     canvas.fill(Rect::new(0, y, bounds.w, LINE), 0x3a1f2b);
                     canvas.fill(Rect::new(0, y, 4, LINE), theme::BAD);
@@ -179,6 +225,18 @@ impl State {
                         None => mistake.text.clone(),
                     });
                     draw_status(canvas, &mut glyphs, &text, &place, theme::BAD);
+                }
+                (None, None) if self.failure.is_some() => {
+                    let text = self.failure.as_ref().map_or_else(String::new, |(line, reason)| alloc::format!("Parou na linha {}: {reason}", line + 1));
+                    draw_status(canvas, &mut glyphs, &text, &place, theme::BAD);
+                }
+                (None, None) if self.timing => {
+                    let seconds = |time: u64| alloc::format!("{},{} s", time / 1000, time / 100 % 10);
+                    let text = heat.as_ref().map_or_else(
+                        || "Ctrl+R corre o programa e mostra onde ele gasta o tempo.".to_string(),
+                        |heat| alloc::format!("A trabalhar {} em {}. Ctrl+T esconde.", seconds(heat.busy), seconds(heat.elapsed)),
+                    );
+                    draw_status(canvas, &mut glyphs, &text, &place, theme::WARNING);
                 }
                 (None, None) if reminder.is_some() => {
                     draw_status(canvas, &mut glyphs, reminder.as_deref().unwrap_or_default(), &place, theme::ACCENT);
@@ -288,6 +346,7 @@ impl State {
             return;
         }
         if let Some(path) = self.path.as_deref() {
+            self.launched = clock::milliseconds() + START;
             super::run_program(path);
         }
     }
@@ -350,6 +409,7 @@ impl State {
             Key::Ctrl('g') => self.find(),
             Key::Ctrl('r') => self.run(),
             Key::Ctrl('e') => drop(self.go_to_mistake()),
+            Key::Ctrl('t') => self.timing = !self.timing,
             Key::Ctrl('n') => super::launch(super::EDITOR),
             key => {
                 self.warned = false;
@@ -373,6 +433,7 @@ impl State {
             "Guardar como" => self.key(Key::Ctrl('s'), true, rows),
             "Desfazer" => self.key(Key::Ctrl('z'), false, rows),
             "Refazer" => self.key(Key::Ctrl('y'), false, rows),
+            "Tempo" => self.key(Key::Ctrl('t'), false, rows),
             _ => self.key(Key::Ctrl('f'), false, rows),
         }
     }
@@ -425,9 +486,10 @@ pub extern "C" fn run(argument: usize) {
     let mut clicks = Clicks::default();
     loop {
         state.check();
+        state.glance();
         state.draw(&mut window);
         let (columns, rows) = state.view(window.canvas.bounds());
-        match window.wait(state.checker.pause()) {
+        match window.wait(state.pause()) {
             // Só passou o tempo: pode já haver resposta sobre o programa.
             None => continue,
             Some(Event::Close) => {
