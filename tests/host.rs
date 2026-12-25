@@ -311,6 +311,9 @@ fn dtb_never_panics_on_garbage() {
 mod calc;
 #[path = "../src/maths.rs"]
 mod maths;
+#[path = "../programs/navegador/js/mod.rs"]
+#[allow(dead_code)]
+mod js;
 extern crate alloc;
 
 #[test]
@@ -2056,4 +2059,52 @@ fn the_editor_guesses() {
     assert_eq!(inside("rect(1, abs(3), \"a)").unwrap(), "rect(x, y, largura, altura, cor)");
     assert_eq!(inside("rect(1, 2)"), None);
     assert_eq!(inside("nada("), None);
+}
+
+/// Corre um programa em JavaScript. `every` é de quantos em quantos objetos se deita o lixo fora.
+fn javascript(name: &str, every: usize) -> String {
+    thread_local!(static SAID: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    let source = std::fs::read_to_string(format!("tests/js/{name}.js")).unwrap();
+    let run = move |name: String| {
+        let here = 0u8;
+        let mut machine = js::library::new(&raw const here as usize - (24 << 20));
+        assert!(machine.complaints.is_empty(), "{:?}", machine.complaints);
+        machine.heap.limit = every;
+        let global = machine.global;
+        machine.set_methods(global, &[("print", 1, |machine, call| {
+            let mut words = Vec::new();
+            for value in machine.arguments(call) {
+                words.push(match value {
+                    js::value::Value::Symbol(_) => machine.preview(&value),
+                    _ => machine.to_text(&value)?.show(),
+                });
+            }
+            SAID.with_borrow_mut(|said| *said += &(words.join(" ") + "\n"));
+            Ok(js::value::Value::Undefined)
+        })]);
+        if let Err(thrown) = machine.eval(&name, &source) {
+            machine.complain(&thrown);
+        }
+        machine.run_jobs();
+        assert!(machine.complaints.is_empty(), "{:?}", machine.complaints);
+        SAID.take()
+    };
+    let name = name.to_string();
+    std::thread::Builder::new().stack_size(32 << 20).spawn(move || run(name)).unwrap().join().unwrap()
+}
+
+/// Os `.txt` são o que o Node respondeu aos mesmos programas.
+#[test]
+fn javascript_answers_like_node() {
+    for name in ["linguagem", "biblioteca", "esperas"] {
+        let right = std::fs::read_to_string(format!("tests/js/{name}.txt")).unwrap();
+        // Com o lixo a passar a toda a hora, nada do que faz falta pode desaparecer.
+        for every in [10, 100_000] {
+            let said = javascript(name, every);
+            for (line, (said, right)) in said.lines().zip(right.lines()).enumerate() {
+                assert_eq!(said, right, "{name}, linha {} da resposta", line + 1);
+            }
+            assert_eq!(said, right);
+        }
+    }
 }

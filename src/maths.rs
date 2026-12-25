@@ -1,7 +1,7 @@
 //! Funções matemáticas feitas só com contas básicas. O Rust sem sistema
 //! operativo por baixo não traz nenhuma.
 
-use core::f64::consts::{FRAC_PI_2, LN_2, SQRT_2};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_2, SQRT_2};
 
 /// Divide `x` em mantissa entre 1 e 2 e expoente. `x` tem de ser positivo.
 fn split(x: f64) -> (f64, i32) {
@@ -72,7 +72,22 @@ pub fn sqrt(x: f64) -> f64 {
     for _ in 0..6 {
         guess = 0.5 * (guess + mantissa / guess);
     }
-    scale(guess, exponent / 2)
+    // O que ainda falta, com as casas todas, acerta a última.
+    let (square, error) = product(guess, guess);
+    scale(guess + (mantissa - square - error) / (2.0 * guess), exponent / 2)
+}
+
+/// a · b, e o que o arredondamento deixou de fora.
+fn product(a: f64, b: f64) -> (f64, f64) {
+    // Cada número em duas metades, que se multiplicam sem arredondar.
+    let halves = |x: f64| {
+        let far = x * 134_217_729.0;
+        let high = far - (far - x);
+        (high, x - high)
+    };
+    let whole = a * b;
+    let ((a, a_low), (b, b_low)) = (halves(a), halves(b));
+    (whole, ((a * b - whole) + a * b_low + a_low * b) + a_low * b_low)
 }
 
 /// e^x: tira as potências de 2 e soma a série do que sobra.
@@ -164,34 +179,60 @@ pub fn atan(x: f64) -> f64 {
     if x < 0.0 {
         return -atan(-x);
     }
-    if x > 1.0 {
-        return FRAC_PI_2 - atan(1.0 / x);
-    }
-    // Reduzir o ângulo a metade duas vezes deixa a série curta.
-    let half = |x: f64| x / (1.0 + sqrt(1.0 + x * x));
-    let small = half(half(x));
+    // Tirar um ângulo conhecido deixa um pequeno, e a série curta.
+    let (known, rest, small) = if x < 0.4375 {
+        (0.0, 0.0, x)
+    } else if x < 0.6875 {
+        (0.463_647_609_000_806_1, 2.269_877_745_296_168_7e-17, (2.0 * x - 1.0) / (2.0 + x))
+    } else if x < 1.1875 {
+        (FRAC_PI_4, 3.061_616_997_868_383e-17, (x - 1.0) / (x + 1.0))
+    } else if x < 2.4375 {
+        (0.982_793_723_247_329_1, 1.390_331_103_123_099_8e-17, (x - 1.5) / (1.0 + 1.5 * x))
+    } else {
+        (FRAC_PI_2, 6.123_233_995_736_766e-17, -1.0 / x)
+    };
     let square = small * small;
     let mut sum = 0.0;
-    for n in (0..14).rev() {
+    for n in (1..24).rev() {
         sum = 1.0 / f64::from(2 * n + 1) - square * sum;
     }
-    4.0 * small * sum
+    known - ((small * square * sum - rest) - small)
 }
 
 pub fn pow(base: f64, exponent: f64) -> f64 {
     if exponent == floor(exponent) && exponent.abs() <= 1024.0 {
         // Expoente inteiro: multiplicar é exato até onde os números deixam.
-        let mut result = 1.0;
-        let mut square = base;
+        // O que o arredondamento deixa de fora vai atrás, para acertar a última casa.
+        let times = |(a, a_low): (f64, f64), (b, b_low): (f64, f64)| {
+            let (whole, error) = product(a, b);
+            if !whole.is_finite() || !error.is_finite() || whole.abs() < 1e-280 {
+                return (whole, 0.0);
+            }
+            let rest = error + a * b_low + a_low * b;
+            (whole + rest, whole - (whole + rest) + rest)
+        };
+        let mut result = (1.0, 0.0);
+        let mut square = (base, 0.0);
         let mut left = exponent.abs() as u32;
         while left != 0 {
             if left & 1 != 0 {
-                result *= square;
+                result = times(result, square);
             }
-            square *= square;
             left >>= 1;
+            if left != 0 {
+                square = times(square, square);
+            }
         }
-        return if exponent < 0.0 { 1.0 / result } else { result };
+        if exponent >= 0.0 {
+            return result.0;
+        }
+        let guess = 1.0 / result.0;
+        let (back, error) = product(guess, result.0);
+        let better = guess + guess * (1.0 - back - error - guess * result.1);
+        return if better.is_finite() && result.0.is_finite() { better } else { guess };
+    }
+    if exponent == 0.5 {
+        return sqrt(base);
     }
     if base == 0.0 {
         return if exponent > 0.0 { 0.0 } else { f64::INFINITY };
