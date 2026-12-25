@@ -11,7 +11,7 @@ from pathlib import Path
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
-APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(11)
+APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, NOTES, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(12)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -439,6 +439,51 @@ def sheet(vm: Desktop) -> None:
     close(vm, "Folha")
 
 
+def notes(vm: Desktop) -> None:
+    left, buttons = 216 + 30, ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Título", "Lista", "Tarefa", "Negrito", "Código"]
+    place = lambda name: 10 + sum(len(other) * 8 + 32 for other in buttons[: buttons.index(name)]) + 14
+    file = lambda name: vm.run(f'cat "notas/{name}.md"')
+    x, y = open_app(vm, NOTES, "Notas")
+    # Na faixa do fundo está o nome da nota aberta.
+    name = lambda: crop(vm.picture(), (x, y + 572, 400, 28))
+    check("a primeira vez traz uma nota", "- [ ] Carregar nesta caixa" in file("Bem-vindo"))
+    vm.click(x + left + 8, y + 272)
+    eventually("um clique na caixa marca a tarefa", lambda: "- [x] Carregar nesta caixa" in file("Bem-vindo"))
+    # O texto que se escreve guarda-se sozinho, e Enter continua a lista.
+    vm.click(x + place("Nova"), y + 20)
+    vm.type("compras\n")
+    vm.click(x + place("Tarefa"), y + 20)
+    vm.type("ovos\nsal\n\n")
+    eventually("escreve uma lista", lambda: file("compras") == "# compras\n\n- [ ] ovos\n- [ ] sal\n")
+    shopping = name()
+    vm.save("notas/Casa.md", "ver [[Compras]]\n```vibe\nfor i in 0..3 { print(i * 111) }\nprint(1 / 0)\n```")
+    time.sleep(1.3)  # Vai espreitando o disco de segundo a segundo.
+    vm.click(x + 60, y + 129)
+    eventually("a coluna da esquerda muda de nota", lambda: name() != shopping)
+    house = name()
+    vm.click(x + left + 5 * 8, y + 68)
+    eventually("uma ligação abre a outra nota", lambda: name() == shopping)
+    vm.click(x + place("Mudar nome"), y + 20)
+    vm.type(" de hoje\n")
+    eventually("mudar o nome acerta as ligações", lambda: "[[compras de hoje]]" in file("Casa"))
+    vm.click(x + place("←"), y + 20)
+    eventually("a seta volta atrás", lambda: name() == house)
+    # Correr mostra por baixo três linhas e o erro.
+    bad = lambda: vm.picture().count(0xFF6B6B, (x + left - 12, y + 160, 600, 200))
+    check("ainda não correu nada", bad() == 0)
+    vm.click(x + left + 620, y + 90)
+    eventually("o código corre dentro da nota", lambda: bad() > 100)
+    check("e fica guardado ao lado", vm.run("ls notas/codigo").strip().endswith("Casa.vibe"))
+    vm.click(x + place("Apagar"), y + 20)
+    eventually("apagar", lambda: "Casa.md" not in vm.run("ls notas"))
+    vm.keys("ctrl-f")
+    vm.type("ovos\n")
+    eventually("procura em todas as notas", lambda: vm.picture().count(0x3F3A78, (x + left, y + 60, 600, 100)) > 100)
+    vm.type("x")
+    close(vm, "Notas")
+    check("fechar também guarda", "- [ ] x" in file("compras de hoje"))
+
+
 def shared(qemu: str, image: str, folder: str) -> None:
     """A pasta partilhada com o computador, na janela dos Ficheiros."""
     outside = Path(folder) / "partilha"
@@ -492,7 +537,7 @@ def preferences(vm: Desktop) -> None:
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
-    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Folha", "Desenho", "Música", "Cobra", "Tarefas", "Definições"]):
+    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Folha", "Notas", "Desenho", "Música", "Cobra", "Tarefas", "Definições"]):
         open_app(vm, index, name)
         close(vm, name)
     check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)
@@ -550,6 +595,7 @@ def main() -> None:
         music(vm)
         photograph(vm)
         sheet(vm)
+        notes(vm)
         snake(vm)
         preferences(vm)
         memory(vm)

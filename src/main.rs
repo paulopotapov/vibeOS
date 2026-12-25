@@ -41,6 +41,7 @@ mod memory;
 mod net;
 mod network;
 mod nic;
+mod notes;
 mod paging;
 mod permissions;
 mod pipes;

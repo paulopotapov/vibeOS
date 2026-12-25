@@ -135,6 +135,27 @@ pub fn run(program: Option<String>) -> ! {
     }
 }
 
+/// Corre um programa .vibe sem haver terminal à vista. Devolve o que ele mostrou, e se
+/// correu bem. Se tentar ler do teclado, não há nada.
+pub fn run_quietly(path: &str) -> (String, bool) {
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut shell = Shell { directory: fs::clean(directory) };
+    terminal::join_up(Some(String::new()), true);
+    let result = shell.execute(&alloc::format!("vibe \"{name}\""), 0);
+    terminal::set_command(None);
+    let mut text = terminal::take_capture().unwrap_or_else(|| String::from("mostrou texto a mais"));
+    terminal::join_up(None, false);
+    if let Err(failure) = &result {
+        // Quando o programa não diz porque parou, diz-se aqui.
+        if matches!(failure.error, Error::Interrupted) {
+            text.push_str("alguém o parou a meio");
+        } else if text.is_empty() {
+            text.push_str(&failure.reason);
+        }
+    }
+    (text, result.is_ok())
+}
+
 /// Corre um comando e regista-o: primeiro que começou, depois como acabou.
 fn record(what: &str, action: impl FnOnce() -> Result<(), Failure>) {
     let event = log::begin(format_args!("{what}"));
