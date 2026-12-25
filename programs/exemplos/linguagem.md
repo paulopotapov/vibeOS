@@ -7,6 +7,15 @@ vermelho a linha onde há um erro, e Ctrl+E leva até lá. Também sugere nomes:
 uma sugestão, as setas escolhem outra. Ctrl+T mostra quanto tempo gasta cada linha, mesmo
 com o programa a correr; no terminal, profile diz o mesmo do último que correu.
 
+Um programa que para com um erro diz a linha, quanto valia cada variável dela e que funções
+estavam a meio:
+
+    jogo.vibe, linha 8: não se pode dividir por zero
+        return soma / len(notas)
+        soma = 0, notas = []
+      media foi chamada em jogo.vibe, linha 12:
+        print(media([]))
+
 ## Valores
 
     let pontos = 10             # int, um número inteiro

@@ -48,6 +48,49 @@ MISTAKES = [
 ]
 
 
+AUTOPSIES = [
+    (
+        """let nomes = ["Ana", "Rui"]
+struct P { x: int, nome: text }
+fn media(v: [int], p: P) -> int {
+let soma = 0
+for n in v { soma += n }
+if soma == 0 { let n = "de dentro" }
+return soma / len(v) + p.x
+}
+fn mostra(nome: text) {
+let p = P { x: 1, nome: nome }
+print(nome, media([], p))
+}
+for i, nome in nomes { mostra(nome.upper()) }
+let fim = 3""",
+        """7: não se pode dividir por zero
+    return soma / len(v) + p.x
+    soma = 0, v = [], p = P { x: 1, nome: "ANA" }
+  media foi chamada em morto.vibe, linha 11:
+    print(nome, media([], p))
+    nome = "ANA", p = P { x: 1, nome: "ANA" }
+  mostra foi chamada em morto.vibe, linha 13:
+    for i, nome in nomes { mostra(nome.upper()) }
+    i = 0, nome = "Ana", nomes = ["Ana", "Rui"]
+""",
+    ),
+    (
+        "fn f(n: int) -> int {\nif n == 9 { return 1 / fim }\nreturn f(n + 1)\n}\nprint(f(0))\nlet fim = 0",
+        """2: não se pode dividir por zero
+    if n == 9 { return 1 / fim }
+    n = 9
+"""
+        + "".join(f"  f foi chamada em morto.vibe, linha 3:\n    return f(n + 1)\n    n = {n}\n" for n in (8, 7))
+        + "  ... e mais 6 chamadas pelo meio\n  f foi chamada em morto.vibe, linha 3:\n    return f(n + 1)\n    n = 0\n  f foi chamada em morto.vibe, linha 5:\n    print(f(0))\n",
+    ),
+    ('let d = ["x": 1.5]\nlet nomes = fill(50, "ana")\nprint(d["y"], nomes)', """3: não há "y" neste dicionário; get(dicionário, chave, valor) dá outro valor quando falta
+    print(d["y"], nomes)
+    d = ["x": 1.5], nomes = ["ana", "ana", "ana", "ana", "ana", "ana", "ana", "ana", "an...
+"""),
+]
+
+
 LIVE = [
     ("2 + 3 * 4", "14\n"),
     ("let x = 5", ""),
@@ -134,6 +177,12 @@ def language(qemu: str, image: str) -> None:
             vm.save("mau.vibe", source)
             shown = vm.run("mau.vibe")
             check(reason, f"mau.vibe, linha {line}: {reason}\n" in shown and "codigo 1\n" in shown, shown)
+
+        # Um erro mostra a linha, o que lá valia cada variável, e quem chamou.
+        for source, wanted in AUTOPSIES:
+            vm.save("morto.vibe", source)
+            shown = vm.run("morto.vibe")
+            check(f"explica: {wanted.splitlines()[1].strip()}", shown.startswith("morto.vibe, linha " + wanted + "ERRO"), shown)
 
         vm.save("ficheiros.vibe", 'save("/a b.txt", "um\\ndois")\nprint(read("/a b.txt"), exists("/a b.txt"), exists("/c"))\nprint(args())')
         check("ficheiros e argumentos", vm.run("ficheiros.vibe x y") == 'um\ndois true false\n["x", "y"]\n')

@@ -9,6 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
 use super::arm::*;
 use super::builtins::{self, Builtin, Kind, BUILTINS, COLORS};
@@ -54,8 +55,52 @@ pub struct Compiled {
     /// Onde pôr na mesa o endereço de cada função, contado em instruções. Só quando se
     /// escreve linha a linha.
     pub functions: Vec<(usize, usize)>,
-    /// Em que instrução começa cada linha.
+    pub notes: Notes,
+}
+
+/// O que se guarda sobre o código para depois o explicar. Conta-se tudo em instruções.
+#[derive(Clone, Default)]
+pub struct Notes {
+    /// Onde começa cada linha, e o número dela.
     pub lines: Vec<[u32; 2]>,
+    /// Onde começa cada função. A primeira é o que está fora de todas, e não tem nome.
+    pub functions: Vec<(u32, String)>,
+    pub variables: Vec<Known>,
+    /// Quando algo corre mal salta-se para o fim da função: de onde para onde.
+    detours: Vec<(u32, u32)>,
+}
+
+/// Uma variável e a parte do código em que ela existe.
+#[derive(Clone)]
+pub struct Known {
+    pub name: String,
+    pub kind: usize,
+    pub is_object: bool,
+    pub place: Place,
+    pub range: Range<u32>,
+}
+
+impl Notes {
+    /// A instrução que interessa quando se está em `at`.
+    pub fn origin(&self, at: u32) -> u32 {
+        let next = self.detours.partition_point(|(stub, _)| *stub <= at);
+        let detour = next.checked_sub(1).map(|index| self.detours[index]);
+        // Depois do último desvio de uma função começa a seguinte.
+        detour.filter(|(stub, _)| self.function_number(*stub) == self.function_number(at)).map_or(at, |(_, from)| from)
+    }
+
+    pub fn line(&self, at: u32) -> u32 {
+        let next = self.lines.partition_point(|[start, _]| *start <= at);
+        next.checked_sub(1).map_or(1, |index| self.lines[index][1])
+    }
+
+    fn function_number(&self, at: u32) -> usize {
+        self.functions.partition_point(|(start, _)| *start <= at).saturating_sub(1)
+    }
+
+    pub fn function(&self, at: u32) -> &str {
+        self.functions.get(self.function_number(at)).map_or("", |(_, name)| name)
+    }
 }
 
 type Result<T> = core::result::Result<T, Mistake>;
@@ -79,7 +124,7 @@ struct Signature {
 }
 
 #[derive(Clone, Copy)]
-enum Place {
+pub enum Place {
     /// Abaixo da moldura da função.
     Local(usize),
     /// Empilhado por quem chamou; conta a partir do último.
@@ -127,7 +172,7 @@ pub struct Compiler {
     loops: Vec<Loop>,
     /// Saltos para quando algo corre mal: onde, porquê e em que linha.
     failures: Vec<(usize, u32, u32)>,
-    lines: Vec<[u32; 2]>,
+    notes: Notes,
     result: Type,
     in_main: bool,
 }
@@ -171,7 +216,7 @@ impl Compiler {
             most_locals: 0,
             loops: Vec::new(),
             failures: Vec::new(),
-            lines: Vec::new(),
+            notes: Notes::default(),
             result: Type::Nothing,
             in_main: true,
         }
@@ -186,11 +231,13 @@ impl Compiler {
         for instruction in [push(30), push(TABLE), mov(TABLE, 0), bl(4), pop(TABLE), pop(30), RET] {
             self.emit(instruction);
         }
+        self.notes.functions.push((self.code.len() as u32, String::new()));
         self.function(Vec::new(), &program.main, 1)?;
         self.in_main = false;
         let mut addresses = Vec::new();
         for (number, function) in numbers.into_iter().zip(&program.functions) {
             addresses.push((self.functions[number].slot, self.code.len()));
+            self.notes.functions.push((self.code.len() as u32, function.name.clone()));
             self.result = self.functions[number].result.clone();
             let names = function.parameters.iter().map(|(name, _)| name.clone());
             let parameters = names.zip(self.functions[number].parameters.iter().cloned()).collect();
@@ -210,7 +257,7 @@ impl Compiler {
             types: self.types.clone(),
             structures: self.structures.clone(),
             functions: addresses,
-            lines: core::mem::take(&mut self.lines),
+            notes: core::mem::take(&mut self.notes),
         })
     }
 }
@@ -456,7 +503,11 @@ impl Compiler {
         let count = parameters.len();
         let parameters = parameters.into_iter().enumerate();
         let variables = parameters.map(|(index, (name, kind))| Variable { name, kind, place: Place::Parameter(count - 1 - index) });
+        let known = self.notes.variables.len();
         self.scopes = alloc::vec![variables.collect()];
+        for Variable { name, kind, place } in self.scopes[0].clone() {
+            self.know(name, &kind, place);
+        }
         self.mark(line);
         self.emit(ENTER[0]);
         self.emit(ENTER[1]);
@@ -472,13 +523,28 @@ impl Compiler {
         LEAVE.into_iter().for_each(|instruction| self.emit(instruction));
         // A pilha anda sempre de 16 em 16.
         self.code[size] = movz(TEMP, (self.most_locals * 8).next_multiple_of(16) as u32, 0);
+        self.forget(known);
         for (at, reason, line) in core::mem::take(&mut self.failures) {
+            self.notes.detours.push((self.code.len() as u32, at as u32));
             self.land(&[at], line)?;
             self.number(0, reason.into());
             self.number(1, line.into());
             self.call("@fail", line);
         }
         Ok(ends)
+    }
+
+    /// Daqui para a frente existe esta variável.
+    fn know(&mut self, name: String, kind: &Type, place: Place) {
+        let start = self.code.len() as u32;
+        let known = Known { name, kind: self.type_number(kind), is_object: kind.is_object(), place, range: start..u32::MAX };
+        self.notes.variables.push(known);
+    }
+
+    /// Todas as que apareceram desde `from` deixam de existir.
+    fn forget(&mut self, from: usize) {
+        let now = self.code.len() as u32;
+        self.notes.variables[from..].iter_mut().for_each(|known| known.range.end = known.range.end.min(now));
     }
 
     fn new_local(&mut self, line: u32) -> Result<Place> {
@@ -507,10 +573,12 @@ impl Compiler {
                 }
             }
             let place = Place::Table(self.new_slot(), false);
+            self.know(name.clone(), &kind, place);
             self.globals.push(Variable { name, kind, place });
             return Ok(place);
         }
         let place = self.new_local(line)?;
+        self.know(name.clone(), &kind, place);
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(Variable { name, kind, place });
         }
@@ -534,7 +602,7 @@ impl Compiler {
 
     /// O que se escrever a seguir é desta linha.
     fn mark(&mut self, line: u32) {
-        self.lines.push([self.code.len() as u32, line]);
+        self.notes.lines.push([self.code.len() as u32, line]);
     }
 
     fn block(&mut self, block: &Block) -> Result<bool> {
@@ -548,10 +616,11 @@ impl Compiler {
 
     /// Um bloco com variáveis só dele.
     fn inner_block(&mut self, block: &Block) -> Result<bool> {
-        let locals = self.locals;
+        let (locals, known) = (self.locals, self.notes.variables.len());
         self.scopes.push(Vec::new());
         let ends = self.block(block);
         self.scopes.pop();
+        self.forget(known);
         self.locals = locals;
         ends
     }
@@ -745,6 +814,7 @@ impl Compiler {
         let start = self.code.len();
         self.maybe_collect(line)?;
         let end = next(self);
+        let known = self.notes.variables.len();
         self.scopes.push(Vec::new());
         for (index, (name, kind)) in names.iter().enumerate() {
             value(self, index);
@@ -753,6 +823,7 @@ impl Compiler {
         }
         let state = self.repeat(block)?;
         self.scopes.pop();
+        self.forget(known);
         self.mark(line);
         self.land(&state.continues, line)?;
         self.load(0, counter);

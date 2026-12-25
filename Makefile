@@ -48,7 +48,7 @@ PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/syst
 
 build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/navegador/*.rs src/picture/*.rs) src/abi.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
 	mkdir -p build/programs
-	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
+	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C force-frame-pointers=yes -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
 build/libvibeos.a: $(RUST_SOURCES) $(PROGRAMS) | build
 	$(RUSTC) $(RUST_FLAGS) -o $@ src/main.rs

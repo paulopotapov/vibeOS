@@ -9,7 +9,8 @@ use core::mem::ManuallyDrop;
 use core::ptr::null_mut;
 
 use super::builtins::{self, all_builtins};
-use super::compiler::{Compiled, Structure, Type};
+use super::autopsy::Scene;
+use super::compiler::{Compiled, Notes, Structure, Type};
 use super::http::{self, Url};
 use super::picture::Picture;
 use super::sprites::Sprites;
@@ -42,6 +43,7 @@ const SLAB: usize = 1000;
 const COLLECT_AFTER: usize = 2 << 20;
 /// O que se guarda da pilha para o Rust, quando o programa já a encheu.
 const STACK_RESERVE: usize = 48 << 10;
+const NO_MEMORY: &str = "acabou-se a memória";
 const MAX_KEYS: usize = 64;
 
 #[derive(Default)]
@@ -59,6 +61,11 @@ struct Runtime {
     types: Vec<Type>,
     structures: Vec<Structure>,
     table: Vec<u64>,
+    /// Onde ficou o código, e o que se sabe dele.
+    code: core::ops::Range<usize>,
+    notes: Notes,
+    /// Já se está a explicar um erro.
+    failing: bool,
     stack_base: usize,
     /// Por ordem de endereço.
     slabs: Vec<*mut Object>,
@@ -159,6 +166,9 @@ pub fn prepare(arguments: Vec<String>) {
         types: Vec::new(),
         structures: Vec::new(),
         table: Vec::with_capacity(LIVE_SLOTS),
+        code: 0..0,
+        notes: Notes::default(),
+        failing: false,
         stack_base: 0,
         slabs: Vec::new(),
         free: null_mut(),
@@ -205,9 +215,11 @@ pub fn run_part(names: Vec<String>, program: Compiled) {
         runtime().table[slot] = object as u64;
     }
     if !runtime().live {
-        let (names, table) = (runtime().names.join("\n"), &runtime().table);
+        let state = runtime();
+        (state.code, state.notes) = (code as usize..code as usize + bytes.len(), program.notes);
+        let (names, table, notes) = (state.names.join("\n"), &state.table, &state.notes);
         let line = &raw const table[builtins::LINE] as u64;
-        system::call(abi::WATCH, [names.as_ptr() as u64, names.len() as u64, program.lines.as_ptr() as u64, program.lines.len() as u64, code as u64, line]);
+        system::call(abi::WATCH, [names.as_ptr() as u64, names.len() as u64, notes.lines.as_ptr() as u64, notes.lines.len() as u64, code as u64, line]);
     }
     unsafe { enter_code(code as usize, runtime().table.as_mut_ptr(), &raw mut BACK as *mut u64) };
 }
@@ -229,8 +241,22 @@ fn fail_line(line: u64, reason: &str) -> ! {
     if runtime().live {
         unsafe { leave_code(&raw const BACK as *const u64) };
     }
+    let state = runtime();
+    // Sem memória, ou se o erro já é daqui, não há mais nada a dizer.
+    let mut values = String::new();
+    if reason != NO_MEMORY && !core::mem::replace(&mut state.failing, true) {
+        let frame: usize;
+        unsafe { core::arch::asm!("mov {}, x29", out(reg) frame, options(nomem, nostack)) };
+        let scene = Scene { names: &state.names, notes: &state.notes, code: state.code.clone(), stack: system::stack_limit()..state.stack_base, table: &state.table };
+        values = scene.show(frame, line as u32, &|value, kind| {
+            let mut out = String::new();
+            describe(&mut out, value, &runtime().types[kind], 1);
+            out
+        });
+    }
     // O Editor mostra-o na linha em que foi.
-    system::report(&alloc::format!("{line}\n{reason}"));
+    let gap = if values.is_empty() { "" } else { "   " };
+    system::report(&alloc::format!("{line}\n{reason}{gap}{values}"));
     system::exit(1)
 }
 
@@ -253,7 +279,7 @@ fn new_object(kind: Kind, links: bool, data: *mut u8, len: usize, capacity: usiz
     if state.free.is_null() {
         let mut slab: Vec<Object> = Vec::new();
         if slab.try_reserve_exact(SLAB).is_err() {
-            fail("acabou-se a memória");
+            fail(NO_MEMORY);
         }
         for _ in 0..SLAB {
             slab.push(Object { data: null_mut(), len: 0, capacity: 0, kind: Kind::Free, links: false, marked: false });
@@ -307,14 +333,14 @@ fn new_texts(texts: impl Iterator<Item = String>) -> *mut Object {
 /// Garante que cabem mais `count`, ou acaba com uma mensagem que se perceba.
 fn room<T>(values: &mut Vec<T>, count: usize) {
     if values.try_reserve(count).is_err() {
-        fail("acabou-se a memória");
+        fail(NO_MEMORY);
     }
 }
 
 fn text_room(size: usize) -> String {
     let mut text = String::new();
     if text.try_reserve_exact(size).is_err() {
-        fail("acabou-se a memória");
+        fail(NO_MEMORY);
     }
     text
 }

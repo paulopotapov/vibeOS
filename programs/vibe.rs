@@ -9,6 +9,8 @@ extern crate alloc;
 mod system;
 #[path = "vibe/arm.rs"]
 mod arm;
+#[path = "vibe/autopsy.rs"]
+mod autopsy;
 #[path = "vibe/builtins.rs"]
 mod builtins;
 #[path = "vibe/compiler.rs"]
