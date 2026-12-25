@@ -11,6 +11,7 @@ mod monitor;
 mod music;
 mod notes;
 mod paint;
+pub mod pinned;
 mod preferences;
 pub mod question;
 mod search;
@@ -19,6 +20,7 @@ mod snake;
 mod terminal;
 
 pub use paint::read_picture;
+pub use pinned::Pin;
 
 use alloc::boxed::Box;
 use alloc::string::String;

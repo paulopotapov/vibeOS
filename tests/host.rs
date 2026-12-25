@@ -42,6 +42,8 @@ mod completion;
 mod ninep;
 #[path = "../src/search.rs"]
 mod search;
+#[path = "../src/pins.rs"]
+mod pins;
 #[path = "../src/notes.rs"]
 mod notes;
 #[path = "../src/sheet.rs"]

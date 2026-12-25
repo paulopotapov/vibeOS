@@ -64,6 +64,7 @@ Sistema
   permissions allow <programa>, permissions forget <programa>   tudo; volta a perguntar
   tasks, kill <id>       tarefas; acaba com uma
   open <app ou ficheiro> abre uma janela, se houver ecra
+  pin <ficheiro.vibe>    poe um programa teu na barra de baixo; unpin tira-o
   profile                onde gastou o tempo o ultimo programa .vibe
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
   wallpaper <imagem>     muda o fundo; ou noite, mar, poente, floresta, grafite, aurora
@@ -307,6 +308,13 @@ impl Shell {
                 let name = if wallpaper::is_scene(argument) { argument.into() } else { self.path(argument) };
                 desktop::set_wallpaper(&name).map_err(invalid)?;
             }
+            "pin" | "unpin" if !argument.is_empty() => {
+                if !desktop::is_running() {
+                    return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
+                }
+                let path = self.path(&first_word(argument).0);
+                if name == "pin" { apps::pinned::pin(&path) } else { apps::pinned::unpin(&path) }.map_err(invalid)?;
+            }
             "examples" => files::with(files::add_examples)?,
             "net" if argument.is_empty() => show_network()?,
             "dns" => {
@@ -434,10 +442,15 @@ impl Shell {
                 fs.ensure_version(&alloc::format!("antes de rm -r {path}"))?;
                 fs.remove(&self.path(path), true)
             })?,
-            ("mv", [from, to]) => files::with(|fs| {
-                let to = inside(fs, self.path(to), from);
-                fs.rename(&self.path(from), &to)
-            })?,
+            ("mv", [from, to]) => {
+                let old = self.path(from);
+                let new = files::with(|fs| {
+                    let to = inside(fs, self.path(to), from);
+                    fs.rename(&old, &to)?;
+                    Ok(to)
+                })?;
+                apps::pinned::renamed(&old, &new);
+            }
             ("cp", [from, to]) => files::with(|fs| {
                 let data = fs.read(&self.path(from))?;
                 let to = inside(fs, self.path(to), from);

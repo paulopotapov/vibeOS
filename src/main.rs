@@ -58,6 +58,7 @@ mod sheet;
 mod shell;
 mod sound;
 mod picture;
+mod pins;
 #[path = "picture/write.rs"]
 mod picture_writer;
 mod sync;

@@ -585,6 +585,25 @@ def widgets(vm: Desktop) -> None:
     end_program(vm)
 
 
+def pinned(vm: Desktop) -> None:
+    """Um programa .vibe na barra de baixo, como se fosse uma app."""
+    vm.save("meu.vibe", 'let a = [1]\nwindow("Meu", 300, 200)\nwhile frame(16) {\nif button("Rebenta") { print(a[5]) }\n}')
+    x, y = open_app(vm, 0, "Ficheiros")
+    vm.type("m")
+    vm.click(x + 10 + sum(len(name) * 8 + 32 for name in ("↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões")) + 20, y + 20)
+    eventually("os Ficheiros põem-no na barra", lambda: "barra = /meu.vibe" in vm.run("cat definicoes.txt"))
+    close(vm, "Ficheiros")
+    vm.run("mv meu.vibe exemplos/teu.vibe")
+    check("se mudar de sítio a barra vai atrás", "barra = /exemplos/teu.vibe" in vm.run("cat definicoes.txt"))
+    # Com mais um ícone e o risco, a barra cresceu para os dois lados.
+    x, y = opening(vm, "vibe", lambda: vm.click(1280 // 2 + len(APPS) * 60 // 2 + 6, 756))
+    check("abre sem terminal", "Terminal" not in vm.run("tasks"))
+    vm.click(x + 40, y + 30)
+    eventually("um erro fecha-o", lambda: "programa da barra" not in vm.run("tasks"))
+    vm.run("unpin exemplos/teu.vibe")
+    check("e sai da barra", vm.run("cat definicoes.txt").endswith("barra = \n"))
+
+
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
@@ -642,6 +661,7 @@ def main() -> None:
         paint(vm)
         sprites(vm)
         widgets(vm)
+        pinned(vm)
         invaders(vm)
         maze(vm)
         music(vm)

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::editor::draw_scroll_bar;
 use super::field::{Answer, Field};
-use super::{draw_status, draw_toolbar, open_file, toolbar_hit, Clicks, STATUS, TOOLBAR};
+use super::{draw_status, draw_toolbar, open_file, pinned, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
@@ -19,6 +19,9 @@ const BUTTONS: [&str; 6] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", 
 const SHARING_BUTTONS: [&str; 7] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Computador"];
 const COMPUTER_BUTTONS: [&str; 4] = ["Ficheiros", "↑", "Trazer", "Mandar"];
 const VERSION_BUTTONS: [&str; 3] = ["Ficheiros", "Guardar agora", "Voltar a esta"];
+/// Só aparecem com um programa escolhido.
+const PIN: &str = "Pôr na barra";
+const UNPIN: &str = "Tirar da barra";
 const ROW: i32 = 28;
 
 /// O que se está a ver.
@@ -99,13 +102,32 @@ impl State {
         }
     }
 
-    fn buttons(&self) -> &'static [&'static str] {
-        match self.place {
-            Place::Files if self.sharing => &SHARING_BUTTONS,
-            Place::Files => &BUTTONS,
-            Place::Versions => &VERSION_BUTTONS,
-            Place::Computer => &COMPUTER_BUTTONS,
+    fn buttons(&self) -> Vec<&'static str> {
+        let mut buttons = match self.place {
+            Place::Files if self.sharing => SHARING_BUTTONS.to_vec(),
+            Place::Files => BUTTONS.to_vec(),
+            Place::Versions => VERSION_BUTTONS.to_vec(),
+            Place::Computer => COMPUTER_BUTTONS.to_vec(),
+        };
+        if let Some(path) = self.program() {
+            buttons.push(if pinned::is_pinned(&path) { UNPIN } else { PIN });
         }
+        buttons
+    }
+
+    /// O caminho do que está escolhido, se for um programa.
+    fn program(&self) -> Option<String> {
+        self.name().map(|name| self.path(&name)).filter(|path| path.ends_with(".vibe"))
+    }
+
+    fn pin(&mut self, wanted: bool) {
+        let Some(path) = self.program() else { return };
+        let done = if wanted { pinned::pin(&path) } else { pinned::unpin(&path) };
+        self.message = Some(match done {
+            Ok(()) if wanted => ("Já está na barra de baixo, ao pé das apps.".to_string(), false),
+            Ok(()) => ("Tirei-o da barra. O ficheiro continua aqui.".to_string(), false),
+            Err(reason) => (reason.to_string(), true),
+        });
     }
 
     fn say(&mut self, text: &str) {
@@ -280,6 +302,8 @@ impl State {
                 }
                 None => self.say("Escolhe primeiro o que queres apagar."),
             },
+            PIN => self.pin(true),
+            UNPIN => self.pin(false),
             "Versões" => self.show(Place::Versions),
             "Ficheiros" => self.show(Place::Files),
             "Computador" => self.show(Place::Computer),
@@ -325,7 +349,11 @@ impl State {
             Asking::Rename(old) if old == text => true,
             Asking::Rename(old) => {
                 let old = self.path(&old);
-                self.change(|| files::with(|fs| fs.rename(&old, &path)))
+                let done = self.change(|| files::with(|fs| fs.rename(&old, &path)));
+                if done {
+                    pinned::renamed(&old, &path);
+                }
+                done
             }
             Asking::SaveVersion => true,
         };
@@ -410,7 +438,7 @@ impl State {
                 canvas.centered(&mut glyphs, middle, "Não há nada nesta pasta.", Style::new(16, theme::DIM));
             }
             draw_scroll_bar(canvas, self.top, rows, self.count());
-            draw_toolbar(canvas, &mut glyphs, self.buttons());
+            draw_toolbar(canvas, &mut glyphs, &self.buttons());
             let space = files::with(|fs| Ok(fs.usage())).map_or(String::new(), |(used, total)| alloc::format!("{} livres", size(total - used)));
             match (&self.asking, &self.message) {
                 (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
@@ -454,7 +482,9 @@ fn draw_version(canvas: &mut Canvas, glyphs: &mut Glyphs, version: &Version, y: 
 /// Pode vir com a pasta por onde começar.
 pub extern "C" fn run(argument: usize) {
     let directory = super::take_path(argument).unwrap_or_else(|| "/".to_string());
-    let Some(mut window) = Window::open("Ficheiros", 700, 460) else { return };
+    // Cabem os botões todos, também o que aparece com um programa escolhido.
+    let width = if share::is_open() { 850 } else { 730 };
+    let Some(mut window) = Window::open("Ficheiros", width, 460) else { return };
     let mut state = State {
         directory,
         entries: Vec::new(),
@@ -487,7 +517,7 @@ pub extern "C" fn run(argument: usize) {
             None => state.reload(),
             Some(Event::Key(key, _)) => state.key(key, rows(bounds)),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
-                if let Some(label) = toolbar_hit(state.buttons(), x, y) {
+                if let Some(label) = toolbar_hit(&state.buttons(), x, y) {
                     state.button(label);
                 }
             }

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::abi::{WAVE_NOISE, WAVE_SINE};
-use crate::apps::{self, APPS};
+use crate::apps::{self, Pin, APPS};
 use crate::arch::IrqGuard;
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
@@ -45,6 +45,8 @@ const TITLE_HEIGHT: i32 = 32;
 const SHADOW: i32 = 22;
 const ICON: i32 = 48;
 const DOCK_GAP: i32 = 12;
+/// Altura do nome por cima de um ícone da barra.
+const LABEL: i32 = 28;
 const MIN_WIDTH: i32 = 220;
 const MIN_HEIGHT: i32 = 140;
 /// Canto onde se agarra para mudar o tamanho.
@@ -91,6 +93,8 @@ struct WindowState {
 /// O que o rato ou o teclado pedem e que não é para uma janela.
 enum Order {
     App(usize),
+    /// Um programa da barra, pelo caminho.
+    Pin(String),
     Search,
 }
 
@@ -174,6 +178,8 @@ struct Desktop {
     posing: bool,
     /// O aviso à vista e até quando.
     notice: Option<(Text<120>, u64)>,
+    /// Os programas do utilizador na barra de baixo.
+    pins: Vec<Pin>,
 }
 
 static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
@@ -295,6 +301,47 @@ pub fn layout() -> Layout {
     with(|desktop| desktop.keyboard.layout).unwrap_or(Layout::Portuguese)
 }
 
+/// Os caminhos dos programas que estão na barra de baixo.
+pub fn pins() -> Vec<String> {
+    with(|desktop| desktop.pins.iter().map(|pin| pin.path.clone()).collect()).unwrap_or_default()
+}
+
+/// Troca os programas da barra. Os que já lá estavam continuam a saber que estão abertos.
+pub fn set_pins(mut new: Vec<Pin>) {
+    with(|desktop| {
+        desktop.damage(desktop.dock_and_label());
+        for pin in &mut new {
+            if let Some(old) = desktop.pins.iter_mut().find(|old| old.path == pin.path) {
+                pin.tasks = core::mem::take(&mut old.tasks);
+            }
+        }
+        desktop.pins = new;
+        desktop.damage(desktop.dock_and_label());
+    });
+    signal();
+}
+
+/// Esta tarefa está a correr um programa da barra.
+pub fn pin_started(path: &str, task: Id) {
+    with(|desktop| {
+        if let Some(pin) = desktop.pins.iter_mut().find(|pin| pin.path == path) {
+            pin.tasks.retain(|task| scheduler::is_alive(*task));
+            pin.tasks.push(task);
+        }
+        desktop.damage(desktop.dock());
+    });
+    signal();
+}
+
+/// E já acabou.
+pub fn pin_ended(task: Id) {
+    with(|desktop| {
+        desktop.pins.iter_mut().for_each(|pin| pin.tasks.retain(|other| *other != task));
+        desktop.damage(desktop.dock());
+    });
+    signal();
+}
+
 /// À espera de a tarefa do ecrã o ir buscar.
 static NEW_WALLPAPER: Mutex<Option<Canvas>> = Mutex::new(None);
 
@@ -331,6 +378,7 @@ pub fn init() -> bool {
         last_click: (0, 0),
         posing: false,
         notice: None,
+        pins: Vec::new(),
     });
     front.fill(bounds, 0);
     // A placa lê estes pontos para sempre: nunca podem ser libertados.
@@ -393,6 +441,7 @@ extern "C" fn run(parts: usize) {
     let bounds = front.bounds();
     let first = wallpaper::make(&wallpaper::chosen(), bounds).or_else(|_| wallpaper::make(SCENES[0].name, bounds));
     let mut wallpaper = first.unwrap_or_else(|_| Canvas::new(bounds.w, bounds.h));
+    apps::pinned::load();
     let mut letters = Glyphs::new();
     let mut last_second = 0;
     loop {
@@ -409,6 +458,7 @@ extern "C" fn run(parts: usize) {
         for order in orders {
             match order {
                 Order::App(index) => apps::launch(index),
+                Order::Pin(path) => apps::pinned::launch(&path),
                 Order::Search => apps::search(),
             }
         }
@@ -466,13 +516,31 @@ impl Desktop {
     }
 
     fn dock(&self) -> Rect {
-        let width = APPS.len() as i32 * (ICON + DOCK_GAP) + DOCK_GAP;
+        let mut width = (APPS.len() + self.pins.len()) as i32 * (ICON + DOCK_GAP) + DOCK_GAP;
+        if !self.pins.is_empty() {
+            width += DOCK_GAP;
+        }
         Rect::new((self.bounds.w - width) / 2, self.bounds.h - ICON - 2 * DOCK_GAP - 8, width, ICON + 2 * DOCK_GAP)
     }
 
+    /// A barra e o sítio por cima dela onde aparece o nome de cada ícone.
+    fn dock_and_label(&self) -> Rect {
+        let dock = self.dock();
+        Rect { y: dock.y - LABEL - 8, h: dock.h + LABEL + 8, ..dock }.grow(SHADOW)
+    }
+
+    /// Primeiro as apps, e depois de um risco os programas do utilizador.
     fn dock_icon(&self, index: usize) -> Rect {
         let dock = self.dock();
-        Rect::new(dock.x + DOCK_GAP + index as i32 * (ICON + DOCK_GAP), dock.y + DOCK_GAP, ICON, ICON)
+        let line = if index < APPS.len() { 0 } else { DOCK_GAP };
+        Rect::new(dock.x + DOCK_GAP + line + index as i32 * (ICON + DOCK_GAP), dock.y + DOCK_GAP, ICON, ICON)
+    }
+
+    /// O ícone da barra por baixo do rato.
+    fn pointed_icon(&self) -> Option<usize> {
+        let (x, y) = self.pointer;
+        let count = APPS.len() + self.pins.len();
+        (0..count).find(|index| self.dock().contains(x, y) && self.dock_icon(*index).grow(DOCK_GAP / 2).contains(x, y))
     }
 
     /// Onde as janelas podem estar.
@@ -635,7 +703,7 @@ impl Desktop {
         let dock = self.dock();
         if dock.contains(x, y) || self.hover {
             self.hover = dock.contains(x, y);
-            self.damage(dock);
+            self.damage(self.dock_and_label());
         }
         let (x, y) = place;
         match self.grab {
@@ -714,7 +782,8 @@ impl Desktop {
             return None;
         }
         if self.dock().contains(x, y) {
-            return (0..APPS.len()).find(|index| self.dock_icon(*index).grow(DOCK_GAP / 2).contains(x, y)).map(Order::App);
+            let index = self.pointed_icon()?;
+            return Some(index.checked_sub(APPS.len()).map_or(Order::App(index), |pin| Order::Pin(self.pins[pin].path.clone())));
         }
         let hit = |window: &WindowState| window.frame().contains(x, y) || window.grip().contains(x, y);
         let index = self.windows.iter().rposition(hit)?;
@@ -893,15 +962,30 @@ impl Desktop {
         let dock = self.dock();
         front.shadow(dock, 14, 70);
         front.rounded(dock, 18, 0x2b2f42, 215);
-        let (x, y) = self.pointer;
         for (index, app) in APPS.iter().enumerate() {
+            app.draw_icon(front, glyphs, self.dock_icon(index));
+        }
+        for (index, pin) in self.pins.iter().enumerate() {
+            pin.draw_icon(front, glyphs, self.dock_icon(APPS.len() + index));
+        }
+        if !self.pins.is_empty() {
+            let x = self.dock_icon(APPS.len()).x - DOCK_GAP;
+            front.fill(Rect::new(x, dock.y + DOCK_GAP + 4, 1, ICON - 8), 0x555b72);
+        }
+        let apps = APPS.iter().map(|app| (app.name, self.windows.iter().any(|window| window.title.starts_with(app.name))));
+        let pins = self.pins.iter().map(|pin| (pin.name.as_str(), pin.is_running()));
+        for (index, (name, is_open)) in apps.chain(pins).enumerate() {
             let icon = self.dock_icon(index);
-            app.draw_icon(front, glyphs, icon);
-            if icon.grow(DOCK_GAP / 2).contains(x, y) && dock.contains(x, y) {
-                front.rounded(icon, 12, 0xffffff, 35);
-            }
-            if self.windows.iter().any(|window| window.title.starts_with(app.name)) {
+            if is_open {
                 front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, theme::TEXT);
+            }
+            if self.pointed_icon() == Some(index) && !self.posing {
+                front.rounded(icon, 12, 0xffffff, 35);
+                let style = Style::new(16, theme::TEXT);
+                let width = style.width(name) + 20;
+                let label = Rect::new(icon.x + (ICON - width) / 2, dock.y - LABEL - 8, width, LABEL);
+                front.rounded(label, 8, 0x2b2f42, 240);
+                front.centered(glyphs, label, name, style);
             }
         }
     }
