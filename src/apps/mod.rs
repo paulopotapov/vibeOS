@@ -5,6 +5,7 @@ mod browser;
 mod calculator;
 mod editor;
 mod field;
+mod internet;
 mod monitor;
 mod paint;
 mod snake;
@@ -34,8 +35,9 @@ pub struct App {
     symbol: Symbol,
 }
 
-pub const APPS: [App; 7] = [
+pub const APPS: [App; 8] = [
     App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
+    App { name: "Navegador", run: internet::run, colors: (0x63d8e8, 0x1f7fc4), symbol: Symbol::Drawing(internet::draw_icon) },
     App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
     App { name: "Terminal", run: terminal::run, colors: (0x454b66, 0x1c1f2d), symbol: Symbol::Letters(">_") },
     App { name: "Calculadora", run: calculator::run, colors: (0xffab5c, 0xe5632b), symbol: Symbol::Letters("+=") },
@@ -43,9 +45,10 @@ pub const APPS: [App; 7] = [
     App { name: "Cobra", run: snake::run, colors: (0x3aa66c, 0x14532f), symbol: Symbol::Drawing(snake::draw_icon) },
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
 ];
-const EDITOR: usize = 1;
-const TERMINAL: usize = 2;
-const PAINT: usize = 4;
+const INTERNET: usize = 1;
+const EDITOR: usize = 2;
+const TERMINAL: usize = 3;
+const PAINT: usize = 5;
 
 impl App {
     pub fn draw_icon(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect) {
@@ -73,8 +76,18 @@ pub fn launch_named(name: &str) -> bool {
 
 /// Abre um ficheiro na app que o entende.
 pub fn open_file(path: &str) {
-    let is_picture = path.to_lowercase().ends_with(".bmp");
-    start(if is_picture { PAINT } else { EDITOR }, Some(path));
+    let name = path.to_lowercase();
+    let app = match name.rsplit_once('.') {
+        Some((_, "bmp")) => PAINT,
+        Some((_, "html" | "htm")) => INTERNET,
+        _ => EDITOR,
+    };
+    start(app, Some(path));
+}
+
+/// Abre um endereço no navegador.
+pub fn open_address(url: &str) {
+    start(INTERNET, Some(url));
 }
 
 /// Corre um programa .vibe num terminal novo.

@@ -1,0 +1,752 @@
+//! Decide onde fica cada coisa de uma página: parte o texto em linhas, faz as listas,
+//! as tabelas e os formulários. Não sabe desenhar.
+
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::html::{is_block, Document};
+
+pub mod colors {
+    pub const PAPER: u32 = 0xfbfbfd;
+    pub const TEXT: u32 = 0x23262f;
+    pub const DIM: u32 = 0x6d7385;
+    pub const LINK: u32 = 0x4a3fd0;
+    pub const CODE: u32 = 0x8a3b62;
+    pub const BOX: u32 = 0xeef0f5;
+    pub const LINE: u32 = 0xd3d7e2;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Text { text: String, size: i32, bold: bool, color: u32, struck: bool },
+    /// Um retângulo de uma cor.
+    Fill(u32),
+    Dot,
+    /// Um campo de um formulário.
+    Field,
+    /// Um sítio com nome, para onde uma ligação pode saltar.
+    Anchor,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// O nó da ligação, do campo ou do sítio com nome.
+    pub node: Option<usize>,
+    pub kind: Kind,
+}
+
+#[derive(Default)]
+pub struct Layout {
+    pub items: Vec<Item>,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// O que um campo tem escrito, e se está marcado.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Value {
+    pub text: String,
+    pub on: bool,
+}
+
+pub type Values = BTreeMap<usize, Value>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Field {
+    Text,
+    Secret,
+    Area,
+    Check,
+    Radio,
+    Choice,
+    /// Manda o formulário.
+    Submit,
+    /// Um botão que só fazia algo com JavaScript.
+    Button,
+    Hidden,
+}
+
+/// Que campo é este nó, se for algum.
+pub fn field(document: &Document, node: usize) -> Option<Field> {
+    let node = &document.nodes[node];
+    Some(match &node.name[..] {
+        "input" => match &node.attribute("type").unwrap_or("text").to_ascii_lowercase()[..] {
+            "hidden" => Field::Hidden,
+            "password" => Field::Secret,
+            "checkbox" => Field::Check,
+            "radio" => Field::Radio,
+            "submit" | "image" => Field::Submit,
+            "button" | "reset" | "file" => Field::Button,
+            _ => Field::Text,
+        },
+        "textarea" => Field::Area,
+        "select" => Field::Choice,
+        "button" => match node.attribute("type") {
+            Some(kind) if !kind.eq_ignore_ascii_case("submit") => Field::Button,
+            _ => Field::Submit,
+        },
+        _ => return None,
+    })
+}
+
+/// As opções de um `select`: o que se vê e o que se manda.
+pub fn options(document: &Document, node: usize) -> Vec<(String, String)> {
+    let options = document.inside(node).into_iter().filter(|index| document.nodes[*index].name == "option");
+    options
+        .map(|index| {
+            let label = document.text(index);
+            let value = document.nodes[index].attribute("value").map_or_else(|| label.clone(), ToString::to_string);
+            (label, value)
+        })
+        .collect()
+}
+
+/// Os campos tal como a página os manda no início.
+pub fn first_values(document: &Document) -> Values {
+    let mut values = Values::new();
+    for index in 0..document.nodes.len() {
+        let node = &document.nodes[index];
+        let text = match field(document, index) {
+            None => continue,
+            Some(Field::Area) => node.children.iter().map(|child| &document.nodes[*child].text[..]).collect(),
+            Some(Field::Choice) => {
+                let is_chosen = |option: &usize| document.nodes[*option].attribute("selected").is_some();
+                let all: Vec<usize> = document.inside(index).into_iter().filter(|option| document.nodes[*option].name == "option").collect();
+                let chosen = all.iter().position(is_chosen).unwrap_or(0);
+                options(document, index).into_iter().nth(chosen).map_or(String::new(), |(_, value)| value)
+            }
+            Some(Field::Check | Field::Radio) => node.attribute("value").unwrap_or("on").to_string(),
+            Some(_) => node.attribute("value").unwrap_or("").to_string(),
+        };
+        values.insert(index, Value { text, on: node.attribute("checked").is_some() });
+    }
+    values
+}
+
+/// O que se manda ao servidor, no formato dos endereços. `pressed` é o botão usado.
+pub fn encode_form(document: &Document, values: &Values, form: usize, pressed: Option<usize>) -> String {
+    let mut out = String::new();
+    for (index, value) in values {
+        let node = &document.nodes[*index];
+        let counts = match field(document, *index) {
+            Some(Field::Check | Field::Radio) => value.on,
+            Some(Field::Submit) => pressed == Some(*index),
+            Some(Field::Button) | None => false,
+            Some(_) => true,
+        };
+        let Some(name) = node.attribute("name").filter(|name| !name.is_empty()) else { continue };
+        if node.form == Some(form) && counts && node.attribute("disabled").is_none() {
+            if !out.is_empty() {
+                out.push('&');
+            }
+            encode(name, &mut out);
+            out.push('=');
+            encode(&value.text, &mut out);
+        }
+    }
+    out
+}
+
+pub fn encode(text: &str, out: &mut String) {
+    for byte in text.bytes() {
+        match byte {
+            b' ' => out.push('+'),
+            b'-' | b'.' | b'_' | b'*' => out.push(byte.into()),
+            _ if byte.is_ascii_alphanumeric() => out.push(byte.into()),
+            _ => out.push_str(&alloc::format!("%{byte:02X}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    size: i32,
+    bold: bool,
+    color: u32,
+    struck: bool,
+    /// O nó da ligação onde isto está.
+    link: Option<usize>,
+    /// Os espaços e as linhas contam como estão escritos.
+    exact: bool,
+    centered: bool,
+}
+
+/// Um bocado da linha que se está a encher.
+struct Piece {
+    x: i32,
+    w: i32,
+    h: i32,
+    node: Option<usize>,
+    kind: Kind,
+}
+
+/// Cada letra tem metade da altura de largura.
+fn width(text: &str, size: i32) -> i32 {
+    text.chars().count() as i32 * (size / 2)
+}
+
+struct Flow<'a> {
+    document: &'a Document,
+    items: Vec<Item>,
+    left: i32,
+    right: i32,
+    y: i32,
+    line: Vec<Piece>,
+    x: i32,
+    /// Há um espaço por pôr antes da próxima palavra.
+    space: bool,
+    /// O espaço que tem de ficar antes da próxima linha.
+    gap: i32,
+    /// Onde começa a caixa em que se está.
+    top: i32,
+    style: Style,
+    /// Quantas listas estão à volta.
+    lists: usize,
+    /// O texto normal desta página.
+    base: i32,
+    /// Quantas tabelas estão à volta desta.
+    tables: usize,
+    /// O mais à direita que algo chegou.
+    widest: i32,
+}
+
+const MARGIN: i32 = 20;
+/// As linhas muito compridas cansam a vista.
+const MAX_WIDTH: i32 = 860;
+
+/// Arruma a página numa folha desta largura, com letras deste tamanho.
+pub fn arrange(document: &Document, page_width: i32, base: i32) -> Layout {
+    let room = (page_width - 2 * MARGIN).clamp(60, MAX_WIDTH);
+    let left = (page_width - room) / 2;
+    let style = Style { size: base, bold: false, color: colors::TEXT, struck: false, link: None, exact: false, centered: false };
+    let mut flow = Flow {
+        document,
+        items: Vec::new(),
+        left,
+        right: left + room,
+        y: MARGIN,
+        top: MARGIN,
+        lists: 0,
+        line: Vec::new(),
+        x: left,
+        space: false,
+        gap: 0,
+        style,
+        base,
+        tables: 0,
+        widest: 0,
+    };
+    flow.node(0);
+    flow.finish_line();
+    Layout { items: flow.items, width: page_width, height: flow.y + 2 * MARGIN }
+}
+
+impl Flow<'_> {
+    fn children(&mut self, node: usize) {
+        let document = self.document;
+        document.nodes[node].children.iter().for_each(|child| self.node(*child));
+    }
+
+    /// Garante pelo menos este espaço antes do que vier a seguir.
+    fn space_out(&mut self, gap: i32) {
+        self.finish_line();
+        // O primeiro parágrafo de uma caixa não precisa de se afastar do cimo dela.
+        if self.y != self.top {
+            self.gap = self.gap.max(gap);
+        }
+    }
+
+    /// O que vem a seguir é o princípio de uma caixa.
+    fn begin_here(&mut self) {
+        self.start_line();
+        self.top = self.y;
+    }
+
+    /// Um bloco com espaço à volta e afastado da margem.
+    fn block(&mut self, node: usize, gap: i32, indent: i32) {
+        self.space_out(gap);
+        let before = (self.left, self.right);
+        // Nunca se aperta tanto que não caiba nada.
+        self.left = (self.left + indent).min((self.right - 8 * self.base).max(self.left));
+        self.x = self.left;
+        self.children(node);
+        self.space_out(gap);
+        (self.left, self.right) = before;
+        self.x = self.left;
+    }
+
+    fn node(&mut self, index: usize) {
+        let document = self.document;
+        let node = &document.nodes[index];
+        if node.name.is_empty() {
+            if index != 0 {
+                return self.text(&node.text);
+            }
+            return self.children(index);
+        }
+        let before = self.style;
+        let base = self.base;
+        if !self.enter(index) {
+            return;
+        }
+        match &node.name[..] {
+            "head" | "script" | "style" | "template" | "svg" | "math" | "iframe" | "object" | "video" | "audio" | "canvas" | "map" | "title"
+            | "meta" | "link" | "datalist" | "noembed" | "noframes" => {}
+            "br" => self.new_line(),
+            "wbr" => {}
+            "hr" => {
+                self.space_out(base / 2);
+                self.start_line();
+                self.items.push(Item { x: self.left, y: self.y, w: self.right - self.left, h: 1, node: None, kind: Kind::Fill(colors::LINE) });
+                self.y += 1;
+                self.gap = base / 2;
+            }
+            "a" => {
+                if node.attribute("href").is_some() {
+                    self.style.link = Some(index);
+                    self.style.color = colors::LINK;
+                }
+                self.children(index);
+            }
+            "b" | "strong" => {
+                self.style.bold = true;
+                self.children(index);
+            }
+            // Não há letras inclinadas: ficam de outra cor.
+            "i" | "em" | "cite" | "var" | "dfn" => {
+                if self.style.link.is_none() {
+                    self.style.color = 0x3f4560;
+                }
+                self.children(index);
+            }
+            "code" | "kbd" | "samp" | "tt" => {
+                if self.style.link.is_none() && !self.style.exact {
+                    self.style.color = colors::CODE;
+                }
+                self.children(index);
+            }
+            "small" | "sub" | "sup" => {
+                self.style.size = (self.style.size - 3).max(10);
+                self.children(index);
+            }
+            "big" => {
+                self.style.size += 3;
+                self.children(index);
+            }
+            "s" | "del" | "strike" => {
+                self.style.struck = true;
+                self.children(index);
+            }
+            "q" => {
+                self.text("“");
+                self.children(index);
+                self.text("”");
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                let level = i32::from(node.name.as_bytes()[1] - b'0');
+                self.style.size = [base * 2, base * 13 / 8, base * 5 / 4, base + 2, base, base][level as usize - 1];
+                self.style.bold = true;
+                self.block(index, base * 7 / 8, 0);
+            }
+            "p" | "dl" | "figure" | "fieldset" | "address" => self.block(index, base * 3 / 4, 0),
+            "ul" | "ol" | "menu" => {
+                self.style.centered = false;
+                let gap = if self.lists > 0 { 0 } else { base / 2 };
+                self.lists += 1;
+                self.list(index, gap);
+                self.lists -= 1;
+            }
+            // Um item perdido, fora de qualquer lista.
+            "li" => self.item(index, None),
+            "dt" => {
+                self.style.bold = true;
+                self.block(index, 0, 0);
+            }
+            "dd" => self.block(index, 0, 2 * base),
+            "blockquote" => {
+                self.space_out(base * 3 / 4);
+                self.begin_here();
+                let (first, top, left) = (self.items.len(), self.y, self.left);
+                self.block(index, 0, base * 5 / 4);
+                let bar = Item { x: left, y: top, w: 3, h: self.y - top, node: None, kind: Kind::Fill(colors::LINE) };
+                self.items.insert(first, bar);
+                self.gap = base * 3 / 4;
+            }
+            "pre" | "xmp" => {
+                self.style.exact = true;
+                self.style.centered = false;
+                self.space_out(base * 3 / 4);
+                self.start_line();
+                let (first, top) = (self.items.len(), self.y);
+                let (left, right) = (self.left, self.right);
+                (self.left, self.right, self.x) = (left + 10, right - 10, left + 10);
+                self.y += 8;
+                self.children(index);
+                // A última linha costuma vir com um Enter a mais.
+                self.finish_line();
+                self.y += 8;
+                (self.left, self.right, self.x) = (left, right, left);
+                let area = Item { x: left, y: top, w: right - left, h: self.y - top, node: None, kind: Kind::Fill(colors::BOX) };
+                self.items.insert(first, area);
+                self.gap = base * 3 / 4;
+            }
+            "center" => {
+                self.style.centered = true;
+                self.block(index, 0, 0);
+            }
+            "figcaption" | "caption" => {
+                self.style.size = (base - 2).max(10);
+                self.style.color = colors::DIM;
+                self.block(index, 2, 0);
+            }
+            "table" => self.table(index),
+            "img" => {
+                // Ainda não se veem imagens: fica o que dizem ser.
+                let text = node.attribute("alt").unwrap_or("").trim();
+                if !text.is_empty() {
+                    if self.style.link.is_none() {
+                        self.style.color = colors::DIM;
+                    }
+                    self.text(&alloc::format!("[{text}]"));
+                }
+            }
+            "input" | "textarea" | "select" | "button" => self.field(index),
+            name if is_block(name) => self.block(index, 0, 0),
+            _ => self.children(index),
+        }
+        self.style = before;
+    }
+
+    /// O que qualquer etiqueta pode pedir. Falso se for para não se ver.
+    fn enter(&mut self, index: usize) -> bool {
+        let node = &self.document.nodes[index];
+        let css = node.attribute("style").unwrap_or("").to_ascii_lowercase().replace(' ', "");
+        if node.attribute("hidden").is_some() || css.contains("display:none") || css.contains("visibility:hidden") {
+            return false;
+        }
+        if node.attribute("id").is_some() || node.name == "a" && node.attribute("name").is_some() {
+            let y = self.y + self.gap;
+            self.items.push(Item { x: 0, y, w: 0, h: 0, node: Some(index), kind: Kind::Anchor });
+        }
+        match (css.split_once("text-align:"), node.attribute("align")) {
+            (Some((_, align)), _) => self.style.centered = align.starts_with("center"),
+            (None, Some(align)) => self.style.centered = align.eq_ignore_ascii_case("center"),
+            _ => {}
+        }
+        true
+    }
+
+    fn list(&mut self, index: usize, gap: i32) {
+        let node = &self.document.nodes[index];
+        let mut number = (node.name == "ol").then(|| node.attribute("start").and_then(|start| start.trim().parse().ok()).unwrap_or(1i32));
+        self.space_out(gap);
+        for child in &node.children {
+            if self.document.nodes[*child].name != "li" {
+                self.node(*child);
+                continue;
+            }
+            self.item(*child, number);
+            number = number.map(|number| number.saturating_add(1));
+        }
+        self.space_out(gap);
+    }
+
+    fn item(&mut self, index: usize, number: Option<i32>) {
+        let document = self.document;
+        // Muitos menus são listas de itens vazios ou escondidos.
+        let before = self.style;
+        if document.nodes[index].children.is_empty() || !self.enter(index) {
+            return;
+        }
+        let base = self.base;
+        self.space_out(base / 8);
+        self.begin_here();
+        let first = self.items.len();
+        let (left, top) = (self.left, self.y);
+        self.block(index, base / 8, base * 3 / 2);
+        self.style = before;
+        // Só leva marca se tiver lá dentro alguma coisa que se veja.
+        let Some(line) = self.items[first..].iter().find(|item| item.kind != Kind::Anchor && item.y >= top) else { return };
+        let (y, h) = (line.y, line.h);
+        let mark = match number {
+            None => Item { x: left + base * 3 / 4, y: y + h * 9 / 16, w: 2, h: 0, node: None, kind: Kind::Dot },
+            Some(number) => {
+                let text = alloc::format!("{number}.");
+                let w = width(&text, base);
+                let kind = Kind::Text { text, size: base, bold: false, color: colors::DIM, struck: false };
+                Item { x: (left + base * 5 / 4 - w).max(0), y: y + (h - base).max(0) * 3 / 4, w, h: base, node: None, kind }
+            }
+        };
+        self.items.insert(first, mark);
+    }
+
+    /// Põe na página o espaço que estava combinado.
+    fn start_line(&mut self) {
+        self.y += core::mem::take(&mut self.gap);
+    }
+
+    /// Passa a linha para a página, com tudo assente à mesma altura.
+    fn finish_line(&mut self) {
+        self.space = false;
+        self.x = self.left;
+        if self.line.is_empty() {
+            return;
+        }
+        self.start_line();
+        let line = core::mem::take(&mut self.line);
+        let end = line.last().map_or(0, |piece| piece.x + piece.w);
+        self.widest = self.widest.max(end);
+        let shift = if self.style.centered { ((self.right - end) / 2).max(0) } else { 0 };
+        let tallest = line.iter().map(|piece| piece.h).max().unwrap_or(0);
+        let height = tallest * if self.style.exact { 5 } else { 11 } / if self.style.exact { 4 } else { 8 };
+        // As letras assentam a três quartos da altura delas, e as dos campos a meio.
+        let has_field = line.iter().any(|piece| piece.kind == Kind::Field);
+        for piece in line {
+            let y = self.y + (height - tallest) / 2 + (tallest - piece.h) * if has_field { 2 } else { 3 } / 4;
+            self.items.push(Item { x: piece.x + shift, y, w: piece.w, h: piece.h, node: piece.node, kind: piece.kind });
+        }
+        self.y += height;
+    }
+
+    /// Muda de linha, mesmo que ela esteja vazia.
+    fn new_line(&mut self) {
+        if self.line.is_empty() {
+            self.start_line();
+            self.y += self.style.size * 5 / 4;
+            self.space = false;
+        } else {
+            self.finish_line();
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        if self.style.exact {
+            for (number, line) in text.split('\n').enumerate() {
+                if number > 0 {
+                    self.new_line();
+                }
+                let line = line.trim_end_matches('\r').replace('\t', "    ");
+                self.word(&line);
+            }
+            return;
+        }
+        let is_space = |letter: char| matches!(letter, ' ' | '\n' | '\t' | '\r' | '\u{c}');
+        self.space |= text.starts_with(is_space);
+        for word in text.split(is_space).filter(|word| !word.is_empty()) {
+            self.word(word);
+            self.space = true;
+        }
+        if !text.ends_with(is_space) && !text.is_empty() {
+            self.space = false;
+        }
+    }
+
+    /// Junta uma palavra à linha, ou começa outra se já não couber.
+    fn word(&mut self, word: &str) {
+        let style = self.style;
+        let step = style.size / 2;
+        let mut rest = word;
+        while !rest.is_empty() {
+            let space = if self.space && !self.line.is_empty() { step } else { 0 };
+            let room = (self.right - self.x - space) / step;
+            let count = rest.chars().count() as i32;
+            if count > room && !self.line.is_empty() && !style.exact {
+                self.finish_line();
+                continue;
+            }
+            // Uma palavra maior do que a linha parte-se onde for preciso.
+            let taken = count.min(room.max(1)) as usize;
+            let end = rest.char_indices().nth(taken).map_or(rest.len(), |(at, _)| at);
+            self.add_text(&rest[..end], space > 0);
+            rest = &rest[end..];
+            if !rest.is_empty() {
+                self.finish_line();
+            }
+        }
+    }
+
+    fn add_text(&mut self, new: &str, spaced: bool) {
+        let style = self.style;
+        let gap = if spaced { style.size / 2 } else { 0 };
+        let w = width(new, style.size);
+        self.space = false;
+        // Se for igual ao que está antes, é o mesmo texto que continua.
+        if let Some(Piece { x, w: before, node, kind: Kind::Text { text, size, bold, color, struck }, .. }) = self.line.last_mut() {
+            if (*node, *size, *bold, *color, *struck) == (style.link, style.size, style.bold, style.color, style.struck) && *x + *before == self.x {
+                if spaced {
+                    text.push(' ');
+                }
+                text.push_str(new);
+                *before += gap + w;
+                self.x += gap + w;
+                return;
+            }
+        }
+        let kind = Kind::Text { text: new.to_string(), size: style.size, bold: style.bold, color: style.color, struck: style.struck };
+        self.line.push(Piece { x: self.x + gap, w, h: style.size, node: style.link, kind });
+        self.x += gap + w;
+    }
+
+    fn field(&mut self, index: usize) {
+        let document = self.document;
+        let node = &document.nodes[index];
+        let letter = self.base / 2;
+        let number = |name: &str| node.attribute(name).and_then(|value| value.trim().parse::<i32>().ok());
+        let (w, h) = match field(document, index) {
+            None | Some(Field::Hidden) => return,
+            Some(Field::Text | Field::Secret) => (number("size").unwrap_or(24).clamp(2, 60) * letter + 16, self.base + 12),
+            Some(Field::Area) => {
+                (number("cols").unwrap_or(40).clamp(10, 100) * letter + 16, number("rows").unwrap_or(3).clamp(1, 20) * (self.base + 4) + 12)
+            }
+            Some(Field::Check | Field::Radio) => (self.base, self.base),
+            Some(Field::Choice) => {
+                let longest = options(document, index).iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
+                (longest.clamp(2, 40) as i32 * letter + 40, self.base + 12)
+            }
+            Some(Field::Submit | Field::Button) => {
+                let label = button_label(document, index);
+                if label.is_empty() {
+                    return;
+                }
+                (width(&label, self.base) + 28, self.base + 12)
+            }
+        };
+        let w = w.min(self.right - self.left);
+        let space = if self.space && !self.line.is_empty() { letter } else { 0 };
+        if self.x + space + w > self.right && !self.line.is_empty() {
+            self.finish_line();
+        } else {
+            self.x += space;
+        }
+        self.space = false;
+        self.line.push(Piece { x: self.x, w, h, node: Some(index), kind: Kind::Field });
+        self.x += w;
+    }
+
+    fn table(&mut self, index: usize) {
+        let rows = self.rows(index);
+        let columns = rows.iter().map(|row| row.iter().map(|(_, span)| span).sum::<usize>()).max().unwrap_or(0);
+        // Tabelas dentro de tabelas dentro de tabelas: dá demasiado trabalho.
+        if columns <= 1 || columns > 50 || self.tables >= 3 {
+            return self.block(index, 0, 0);
+        }
+        self.space_out(self.base / 4);
+        for child in &self.document.nodes[index].children {
+            if self.document.nodes[*child].name == "caption" {
+                self.node(*child);
+            }
+        }
+        self.finish_line();
+        self.start_line();
+        let gap = self.base;
+        let total = self.right - self.left - gap * (columns as i32 - 1);
+        let widths = self.column_widths(&rows, columns, total.max(columns as i32 * 8));
+        for row in &rows {
+            let (mut x, mut column, mut height) = (self.left, 0, 0);
+            for (cell, span) in row {
+                let last = (column + span).min(columns);
+                let w = widths[column..last].iter().sum::<i32>() + gap * (last - column).saturating_sub(1) as i32;
+                let (items, h, _) = self.cell(*cell, w);
+                let y = self.y;
+                self.items.extend(items.into_iter().map(|item| Item { x: item.x + x, y: item.y + y, ..item }));
+                self.widest = self.widest.max(x + w);
+                height = height.max(h);
+                x += w + gap;
+                column = last;
+            }
+            self.y += height + self.base / 4;
+        }
+        self.gap = self.base / 4;
+    }
+
+    /// As linhas de uma tabela: as células, e quantas colunas ocupa cada uma.
+    fn rows(&self, table: usize) -> Vec<Vec<(usize, usize)>> {
+        let nodes = &self.document.nodes;
+        let mut rows = Vec::new();
+        let mut waiting: Vec<usize> = nodes[table].children.iter().rev().copied().collect();
+        while let Some(index) = waiting.pop() {
+            match &nodes[index].name[..] {
+                "tbody" | "thead" | "tfoot" | "form" => waiting.extend(nodes[index].children.iter().rev()),
+                "tr" => {
+                    let cells = nodes[index].children.iter().filter(|cell| matches!(&nodes[**cell].name[..], "td" | "th"));
+                    let span = |cell: usize| nodes[cell].attribute("colspan").and_then(|span| span.trim().parse().ok()).unwrap_or(1usize).clamp(1, 50);
+                    rows.push(cells.map(|cell| (*cell, span(*cell))).collect());
+                }
+                _ => {}
+            }
+        }
+        rows
+    }
+
+    /// Cada coluna leva o que precisa. Se não chegar para todas, as mais largas cedem.
+    fn column_widths(&mut self, rows: &[Vec<(usize, usize)>], columns: usize, total: i32) -> Vec<i32> {
+        let (mut wanted, mut least) = (alloc::vec![0; columns], alloc::vec![0; columns]);
+        for row in rows {
+            let mut column = 0;
+            for (cell, span) in row {
+                if *span == 1 && column < columns {
+                    let (_, _, w) = self.cell(*cell, 4000);
+                    wanted[column] = wanted[column].max(w);
+                    let longest = self.document.text(*cell).split(' ').map(|word| width(word, self.base)).max().unwrap_or(0);
+                    least[column] = least[column].max(longest.min(w).min(total / 2));
+                }
+                column += span;
+            }
+        }
+        let sum: i32 = wanted.iter().sum();
+        if sum <= total {
+            return wanted;
+        }
+        let least_sum: i32 = least.iter().sum();
+        if least_sum >= total {
+            return least.iter().map(|w| (w * total / least_sum.max(1)).max(8)).collect();
+        }
+        // O que sobra do mínimo reparte-se conforme o que cada uma ainda queria.
+        let (spare, missing) = (i64::from(total - least_sum), i64::from(sum - least_sum).max(1));
+        wanted.iter().zip(&least).map(|(wanted, least)| least + (i64::from((wanted - least).max(0)) * spare / missing) as i32).collect()
+    }
+
+    /// Arruma uma célula à parte. Devolve também a altura e a largura que ocupou.
+    fn cell(&mut self, index: usize, w: i32) -> (Vec<Item>, i32, i32) {
+        let mut style = Style { centered: false, ..self.style };
+        if self.document.nodes[index].name == "th" {
+            style.bold = true;
+        }
+        let mut inside = Flow {
+            document: self.document,
+            items: Vec::new(),
+            left: 0,
+            right: w.max(8),
+            y: 0,
+            line: Vec::new(),
+            x: 0,
+            space: false,
+            gap: 0,
+            top: 0,
+            lists: 0,
+            style,
+            base: self.base,
+            tables: self.tables + 1,
+            widest: 0,
+        };
+        if inside.enter(index) {
+            inside.children(index);
+        }
+        inside.finish_line();
+        (inside.items, inside.y, inside.widest)
+    }
+}
+
+pub fn button_label(document: &Document, index: usize) -> String {
+    let node = &document.nodes[index];
+    if node.name == "button" {
+        return document.text(index);
+    }
+    let usual = if field(document, index) == Some(Field::Submit) { "Enviar" } else { "" };
+    node.attribute("value").or(node.attribute("alt")).unwrap_or(usual).trim().to_string()
+}

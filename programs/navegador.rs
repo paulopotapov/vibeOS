@@ -1,0 +1,905 @@
+//! O navegador. É um programa como os outros: uma página com más intenções só lhe
+//! pode estragar a memória a ele.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+#[macro_use]
+mod system;
+#[path = "navegador/html.rs"]
+mod html;
+#[path = "../src/http.rs"]
+#[allow(dead_code)]
+mod http;
+#[path = "../src/keys.rs"]
+#[allow(dead_code)]
+mod keys;
+#[path = "../src/line.rs"]
+#[allow(dead_code)]
+mod line;
+#[path = "navegador/page.rs"]
+mod page;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use html::Document;
+use http::{Cookies, Response, Stream, Url};
+use keys::Key;
+use line::Line;
+use page::{colors, Field, Item, Kind, Layout, Value, Values};
+use system::{abi, Connection, Window};
+
+const TITLE: &str = "Navegador";
+const BAR: i32 = 46;
+const SCROLL: i32 = 12;
+const STEP: i32 = 60;
+/// Quantas páginas para trás ficam guardadas.
+const MAX_BACK: usize = 20;
+/// Para onde vai o que não se sabe mostrar.
+const DOWNLOADS: &str = "/transferencias";
+
+/// As cores da barra, iguais às do resto do sistema.
+const PANEL: u32 = 0x282c3a;
+const BUTTON: u32 = 0x363b4e;
+const DARK: u32 = 0x14161f;
+const LIGHT: u32 = 0xe6e8f0;
+const DIM: u32 = 0x8b91a7;
+const ACCENT: u32 = 0x7c6cff;
+const GOOD: u32 = 0x4fd18b;
+const WARNING: u32 = 0xf2b84b;
+
+const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h1>
+<p>Escreve um endereço lá em cima, ou palavras para procurar na internet.</p></center>
+<h3>Para começar</h3><ul>
+<li><a href='https://pt.wikipedia.org/wiki/Sistema_operativo'>Wikipédia</a>
+<li><a href='https://news.ycombinator.com/'>Hacker News</a>
+<li><a href='https://lite.cnn.com/'>Notícias da CNN só em texto</a>
+<li><a href='https://templeos.org/'>TempleOS</a>
+<li><a href='https://example.com/'>Uma página pequenina</a></ul>
+<h3>Teclas</h3><table>
+<tr><td><code>Ctrl+L</code><td>escrever um endereço
+<tr><td><code>Ctrl+R</code><td>pedir a página outra vez
+<tr><td><code>Backspace</code><td>voltar atrás
+<tr><td><code>Tab</code><td>saltar de campo em campo
+<tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
+<tr><td><code>Escape</code><td>desistir de uma página que não chega</table>
+<p><small>Não corre JavaScript nem mostra imagens, por isso há sites que não funcionam aqui.</small></p>";
+
+#[derive(Clone, PartialEq)]
+enum Place {
+    Home,
+    /// Um ficheiro do disco. Só se chega lá pela barra ou a partir de outro ficheiro.
+    File(String),
+    Web(Url),
+}
+
+impl Place {
+    fn show(&self) -> String {
+        match self {
+            Place::Home => String::new(),
+            Place::File(path) => path.clone(),
+            Place::Web(url) => url.show(),
+        }
+    }
+
+    /// Onde vai dar uma ligação que está nesta página.
+    fn join(&self, link: &str) -> Option<Self> {
+        match self {
+            Place::Web(url) => url.join(link).map(Place::Web),
+            _ if link.contains("://") => Url::parse(link).map(Place::Web),
+            Place::File(path) => {
+                // As contas com `..` são as mesmas dos endereços.
+                let url = Url { secure: false, host: "disco".into(), port: 80, path: path.clone() };
+                url.join(link).filter(|url| url.host == "disco").map(|url| Place::File(url.path))
+            }
+            Place::Home => None,
+        }
+    }
+}
+
+struct Page {
+    place: Place,
+    document: Document,
+    values: Values,
+    layout: Layout,
+    scroll: i32,
+    title: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    Page,
+    Address,
+    /// O nó do campo onde se está a escrever.
+    Field(usize),
+}
+
+struct Browser {
+    window: Window,
+    page: Page,
+    back: Vec<Page>,
+    forward: Vec<Page>,
+    cookies: Cookies,
+    focus: Focus,
+    /// O que se está a escrever, na barra ou num campo.
+    line: Line<'static>,
+    /// Tamanho das letras.
+    size: i32,
+    /// O que aparece em baixo, até se fazer outra coisa.
+    status: String,
+    /// A que altura da barra se agarrou, enquanto se puxa por ela.
+    dragging: Option<i32>,
+    closed: bool,
+}
+
+/// O que fazer a seguir a um clique ou a uma tecla.
+enum Next {
+    Nothing,
+    Draw,
+    Go(Place, Option<String>),
+}
+
+/// Uma ligação que, entre bocados, vê se a pessoa já desistiu.
+struct Watched<'a, 'b> {
+    connection: Connection,
+    window: &'a RefCell<&'b mut Window>,
+    received: usize,
+    shown: u64,
+}
+
+/// Desistiram a meio.
+const GAVE_UP: i64 = abi::INTERRUPTED;
+/// Fecharam a janela.
+const CLOSED: i64 = -100;
+
+impl Watched<'_, '_> {
+    fn look(&mut self) -> Result<(), i64> {
+        let mut window = self.window.borrow_mut();
+        while let Some((kind, a, _)) = window.wait(0) {
+            match kind {
+                abi::EVENT_CLOSE => return Err(CLOSED),
+                abi::EVENT_KEY if a as u32 == abi::KEY_ESCAPE => return Err(GAVE_UP),
+                _ => {}
+            }
+        }
+        let now = system::time();
+        if now > self.shown + 200 && self.received > 0 {
+            self.shown = now;
+            draw_status(&window, &format!("A receber: {} KiB. Escape para desistir.", self.received >> 10));
+            window.show();
+        }
+        Ok(())
+    }
+}
+
+impl Stream for Watched<'_, '_> {
+    type Error = i64;
+
+    fn read(&mut self, data: &mut [u8]) -> Result<usize, i64> {
+        self.look()?;
+        let count = self.connection.read(data)?;
+        self.received += count;
+        Ok(count)
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), i64> {
+        self.connection.write(data)
+    }
+}
+
+fn explain(error: http::Error<i64>) -> &'static str {
+    match error {
+        http::Error::BadUrl => "Esse endereço não está bem escrito.",
+        http::Error::BadAnswer => "O servidor respondeu algo que não se percebe.",
+        http::Error::TooBig => "A página é grande demais.",
+        http::Error::Lost => "A página anda às voltas de um sítio para outro.",
+        http::Error::Network(error) => match error {
+            abi::NO_NETWORK => "Não há rede.",
+            abi::NO_SUCH_NAME => "Esse site não existe.",
+            abi::NO_ANSWER => "O site não respondeu.",
+            abi::NOBODY_THERE => "Ninguém atende nesse endereço.",
+            abi::CUT => "A ligação foi cortada a meio.",
+            abi::NOT_SECURE => "Não foi possível fazer uma ligação segura: o site não sabe a mesma forma de cifrar.",
+            abi::DAMAGED => "Algo estragou a ligação segura pelo caminho.",
+            abi::UNTRUSTED => "Ninguém de confiança garante que este site é mesmo quem diz ser. Pode ser alguém a fingir.",
+            abi::WRONG_NAME => "Quem respondeu foi outro site. Pode ser alguém a fingir.",
+            abi::EXPIRED => "O certificado do site está fora do prazo, ou o relógio deste computador está errado.",
+            GAVE_UP => "Desististe desta página.",
+            _ => "Não foi possível abrir a ligação.",
+        },
+    }
+}
+
+/// O que não pode ir para dentro de uma página como está.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+fn message(title: &str, text: &str) -> String {
+    format!("<title>{title}</title><br><h2>{title}</h2><p>{}", escape(text))
+}
+
+fn draw_status(window: &Window, text: &str) {
+    let room = (window.width / 8 - 4).max(0) as usize;
+    let shown: String = text.chars().take(room).collect();
+    let width = shown.chars().count() as i32 * 8 + 20;
+    window.fill(0, window.height - 26, width, 26, PANEL);
+    window.text(10, window.height - 21, 16, LIGHT, &shown);
+}
+
+/// O que a pessoa quis dizer com o que escreveu na barra.
+fn understand(text: &str) -> Option<Place> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(Place::Home);
+    }
+    if text.starts_with('/') {
+        return Some(Place::File(text.to_string()));
+    }
+    let start = text.split(['/', '?', '#']).next().unwrap_or("");
+    let looks_like_address = text.contains("://") || !text.contains(' ') && (start.contains('.') || start.contains(':') || start == "localhost");
+    if !looks_like_address {
+        let mut words = String::new();
+        page::encode(text, &mut words);
+        return Url::parse(&format!("https://html.duckduckgo.com/html/?q={words}")).map(Place::Web);
+    }
+    let url = if text.contains("://") || start.contains(':') { Url::parse(text) } else { Url::parse(&format!("https://{text}")) };
+    url.map(Place::Web)
+}
+
+/// Desenha o que se vê desta página, já com o que a pessoa escreveu nos campos.
+struct Painter<'a> {
+    window: &'a Window,
+    page: &'a Page,
+    focus: Focus,
+    line: &'a Line<'static>,
+    size: i32,
+}
+
+impl Painter<'_> {
+    fn page(&self) {
+        let window = self.window;
+        window.fill(0, BAR, window.width, window.height - BAR, colors::PAPER);
+        for item in &self.page.layout.items {
+            let y = item.y - self.page.scroll + BAR;
+            if y + item.h.max(4) < BAR || y > window.height {
+                continue;
+            }
+            match &item.kind {
+                Kind::Text { text, size, bold, color, struck } => {
+                    window.styled(item.x, y, *size, *color, *bold, text);
+                    if item.node.is_some() {
+                        window.fill(item.x, y + size * 17 / 20 + 1, item.w, 1, 0xb9b3ee);
+                    }
+                    if *struck {
+                        window.fill(item.x, y + size * 11 / 20, item.w, 1, *color);
+                    }
+                }
+                Kind::Fill(color) => window.fill(item.x, y, item.w, item.h, *color),
+                Kind::Dot => window.circle(item.x, y, item.w, colors::DIM),
+                Kind::Field => self.field(item, y),
+                Kind::Anchor => {}
+            }
+        }
+        if let Some((top, height)) = thumb(window, self.page) {
+            window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
+        }
+    }
+
+    fn field(&self, item: &Item, y: i32) {
+        let (window, size) = (self.window, self.size);
+        let Some(index) = item.node else { return };
+        let document = &self.page.document;
+        let value = self.page.values.get(&index).cloned().unwrap_or_default();
+        let kind = page::field(document, index).unwrap_or(Field::Button);
+        let focused = self.focus == Focus::Field(index);
+        let border = if focused { ACCENT } else { 0xa9afc2 };
+        let (x, w, h) = (item.x, item.w, item.h);
+        if matches!(kind, Field::Submit | Field::Button) {
+            window.rounded(x, y, w, h, if kind == Field::Submit { ACCENT } else { 0xb4b9c9 });
+            window.text(x + 14, y + 6, size, 0xffffff, &page::button_label(document, index));
+            return;
+        }
+        window.fill(x, y, w, h, border);
+        window.fill(x + 1, y + 1, w - 2, h - 2, 0xffffff);
+        let room = ((w - 16) / (size / 2)).max(1) as usize;
+        match kind {
+            Field::Check | Field::Radio => {
+                if value.on {
+                    window.fill(x + 4, y + 4, w - 8, h - 8, ACCENT);
+                }
+            }
+            Field::Choice => {
+                let label = page::options(document, index).into_iter().find(|(_, other)| *other == value.text).map_or(value.text, |(label, _)| label);
+                window.text(x + 8, y + 6, size, colors::TEXT, &label.chars().take(room.saturating_sub(3)).collect::<String>());
+                window.text(x + w - size / 2 - 8, y + 6, size, colors::DIM, "↓");
+            }
+            Field::Area => {
+                let rows = ((h - 12) / (size + 4)).max(1) as usize;
+                // A escrever, vê-se o fim; senão, o princípio.
+                let lines: Vec<&str> = value.text.split('\n').collect();
+                let skip = if focused { lines.len().saturating_sub(rows) } else { 0 };
+                for (row, line) in lines.iter().skip(skip).take(rows).enumerate() {
+                    let count = line.chars().count();
+                    let shown: String = line.chars().skip(if focused { count.saturating_sub(room) } else { 0 }).take(room).collect();
+                    let top = y + 6 + row as i32 * (size + 4);
+                    window.text(x + 8, top, size, colors::TEXT, &shown);
+                    if focused && skip + row + 1 == lines.len() {
+                        window.fill(x + 8 + shown.chars().count() as i32 * (size / 2), top, 2, size, ACCENT);
+                    }
+                }
+            }
+            _ => {
+                let hidden = kind == Field::Secret;
+                let text = if focused { self.line.text() } else { &value.text };
+                if text.is_empty() && !focused {
+                    let hint = document.nodes[index].attribute("placeholder").unwrap_or("");
+                    window.text(x + 8, y + 6, size, 0xa9afc2, &hint.chars().take(room).collect::<String>());
+                } else {
+                    let text = if hidden { "•".repeat(text.chars().count()) } else { text.to_string() };
+                    let cursor = focused.then(|| self.line.after_cursor());
+                    draw_line(window, (x + 8, y + 6), room, size, colors::TEXT, &text, cursor);
+                }
+            }
+        }
+    }
+}
+
+/// Uma linha de texto que se pode estar a escrever: mostra a parte onde está o cursor,
+/// que se conta a partir do fim.
+fn draw_line(window: &Window, (x, y): (i32, i32), room: usize, size: i32, color: u32, text: &str, after_cursor: Option<usize>) {
+    let count = text.chars().count();
+    let cursor = after_cursor.map(|after| count - after);
+    let skip = cursor.map_or(0, |cursor| cursor.saturating_sub(room.saturating_sub(1)));
+    window.text(x, y, size, color, &text.chars().skip(skip).take(room).collect::<String>());
+    if let Some(cursor) = cursor {
+        window.fill(x + (cursor - skip) as i32 * (size / 2), y, 2, size, ACCENT);
+    }
+}
+
+/// Onde está o puxador da barra de deslizar, se a página não couber toda.
+fn thumb(window: &Window, page: &Page) -> Option<(i32, i32)> {
+    let view = window.height - BAR;
+    if page.layout.height <= view || view < 40 {
+        return None;
+    }
+    let height = (i64::from(view) * i64::from(view) / i64::from(page.layout.height)).max(30) as i32;
+    let top = i64::from(view - height) * i64::from(page.scroll) / i64::from(page.layout.height - view);
+    Some((BAR + top as i32, height))
+}
+
+/// Os botões da barra: para trás, para a frente, outra vez e início.
+const BUTTONS: [&str; 4] = ["←", "→", "R", "^"];
+
+fn button_x(index: usize) -> i32 {
+    8 + index as i32 * 36
+}
+
+const FIELD_X: i32 = 8 + 4 * 36 + 4;
+
+impl Browser {
+    fn new(window: Window) -> Self {
+        let mut browser = Self {
+            window,
+            page: Page {
+                place: Place::Home,
+                document: Document::parse(""),
+                values: Values::new(),
+                layout: Layout::default(),
+                scroll: 0,
+                title: String::new(),
+            },
+            back: Vec::new(),
+            forward: Vec::new(),
+            cookies: Cookies::default(),
+            focus: Focus::Address,
+            line: Line::with_text(""),
+            size: 16,
+            status: String::new(),
+            dragging: None,
+            closed: false,
+        };
+        browser.page = browser.build(Place::Home, HOME);
+        browser
+    }
+
+    fn build(&self, place: Place, source: &str) -> Page {
+        let document = Document::parse(source);
+        let values = page::first_values(&document);
+        let layout = page::arrange(&document, self.window.width - SCROLL, self.size);
+        let title = document.title().unwrap_or_else(|| place.show());
+        Page { place, document, values, layout, scroll: 0, title }
+    }
+
+    fn arrange(&mut self) {
+        let old = self.page.layout.height.max(1);
+        self.page.layout = page::arrange(&self.page.document, self.window.width - SCROLL, self.size);
+        // Continua-se mais ou menos no mesmo sítio da página.
+        self.page.scroll = (i64::from(self.page.scroll) * i64::from(self.page.layout.height) / i64::from(old)) as i32;
+        self.scroll_by(0);
+    }
+
+    fn scroll_by(&mut self, amount: i32) {
+        let last = (self.page.layout.height - (self.window.height - BAR)).max(0);
+        self.page.scroll = self.page.scroll.saturating_add(amount).clamp(0, last);
+    }
+
+    fn draw(&self) {
+        let window = &self.window;
+        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size }.page();
+        window.fill(0, 0, window.width, BAR, PANEL);
+        for (index, label) in BUTTONS.iter().enumerate() {
+            let usable = match index {
+                0 => !self.back.is_empty(),
+                1 => !self.forward.is_empty(),
+                _ => true,
+            };
+            window.rounded(button_x(index), 8, 30, 30, BUTTON);
+            window.text(button_x(index) + 11, 15, 16, if usable { LIGHT } else { 0x5a6078 }, label);
+        }
+        let width = window.width - FIELD_X - 8;
+        window.rounded(FIELD_X, 8, width, 30, DARK);
+        let room = ((width - 32) / 8).max(1) as usize;
+        if self.focus == Focus::Address {
+            draw_line(window, (FIELD_X + 12, 15), room, 16, LIGHT, self.line.text(), Some(self.line.after_cursor()));
+        } else {
+            let text = self.page.place.show();
+            let color = match &self.page.place {
+                Place::Web(url) if url.secure => GOOD,
+                Place::Web(_) => WARNING,
+                _ => DIM,
+            };
+            // O "https" vai a verde e o "http" a amarelo, para se reparar.
+            let scheme = text.find("://").unwrap_or(0);
+            let shown: String = text.chars().take(room).collect();
+            window.text(FIELD_X + 12, 15, 16, LIGHT, &shown);
+            if scheme > 0 && scheme <= shown.len() {
+                window.fill(FIELD_X + 12, 15, scheme as i32 * 8, 17, DARK);
+                window.text(FIELD_X + 12, 15, 16, color, &text[..scheme]);
+            }
+        }
+        if !self.status.is_empty() {
+            draw_status(window, &self.status);
+        }
+        window.show();
+    }
+
+    fn focus_on(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.line = Line::with_text(&match focus {
+            Focus::Address => self.page.place.show(),
+            Focus::Field(node) => self.page.values.get(&node).map_or(String::new(), |value| value.text.clone()),
+            Focus::Page => String::new(),
+        });
+    }
+
+    /// Vai buscar e mostra uma página nova, a partir do sítio com este nome.
+    fn open(&mut self, place: Place, form: Option<String>, fragment: &str) {
+        self.focus = Focus::Page;
+        self.status = match &place {
+            Place::Web(url) => format!("A abrir {}. Escape para desistir.", url.host),
+            _ => String::new(),
+        };
+        self.draw();
+        let page = match place {
+            Place::Home => self.build(Place::Home, HOME),
+            Place::File(path) => {
+                let source = match system::read_file(&path) {
+                    Ok(data) => source_of(&path, "", &Response { status: 200, headers: Vec::new(), body: data }),
+                    Err(_) => message("Não há nada aqui", &format!("{path} não existe, ou é uma pasta.")),
+                };
+                self.build(Place::File(path), &source)
+            }
+            Place::Web(url) => match self.load(url.clone(), form.as_deref()) {
+                Ok((url, response)) => {
+                    let kind = response.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
+                    let source = source_of(&url.path, &kind, &response);
+                    self.build(Place::Web(url), &source)
+                }
+                Err(http::Error::Network(CLOSED)) => {
+                    self.closed = true;
+                    return;
+                }
+                Err(http::Error::Network(GAVE_UP)) => {
+                    self.status = explain(http::Error::Network(GAVE_UP)).to_string();
+                    return;
+                }
+                Err(error) => self.build(Place::Web(url), &message("Não deu", explain(error))),
+            },
+        };
+        self.status.clear();
+        let old = core::mem::replace(&mut self.page, page);
+        // Pedir a mesma página outra vez não conta como andar para a frente.
+        if old.place == self.page.place {
+            self.page.scroll = old.scroll;
+        } else {
+            self.back.push(old);
+            if self.back.len() > MAX_BACK {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.window.set_title(&title_of(&self.page));
+        if !fragment.is_empty() {
+            self.jump(fragment);
+        }
+        self.scroll_by(0);
+    }
+
+    fn load(&mut self, mut url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {
+        let window = RefCell::new(&mut self.window);
+        let mut ask = |url: Url| {
+            http::send(url, form, &mut self.cookies, |url| {
+                let connection = Connection::open(&url.host, url.port, url.secure)?;
+                let mut watched = Watched { connection, window: &window, received: 0, shown: system::time() };
+                watched.look()?;
+                Ok(watched)
+            })
+        };
+        let result = ask(url.clone());
+        // Há sites pequenos que só têm http. Isso vê-se depois na barra.
+        if matches!(result, Err(http::Error::Network(abi::NOBODY_THERE))) && url.secure && url.port == 443 && form.is_none() {
+            (url.secure, url.port) = (false, 80);
+            return ask(url);
+        }
+        result
+    }
+
+    /// Anda na lista das páginas já vistas.
+    fn travel(&mut self, backwards: bool) {
+        let (from, to) = if backwards { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
+        let Some(page) = from.pop() else { return };
+        to.push(core::mem::replace(&mut self.page, page));
+        self.focus = Focus::Page;
+        self.status.clear();
+        self.window.set_title(&title_of(&self.page));
+        // A janela pode ter mudado de tamanho entretanto.
+        if self.page.layout.width != self.window.width - SCROLL {
+            self.arrange();
+        }
+    }
+
+    fn reload(&mut self) -> Next {
+        Next::Go(self.page.place.clone(), None)
+    }
+
+    /// Salta para o sítio da página com este nome.
+    fn jump(&mut self, name: &str) {
+        let nodes = &self.page.document.nodes;
+        let is_it = |node: usize| nodes[node].attribute("id") == Some(name) || nodes[node].name == "a" && nodes[node].attribute("name") == Some(name);
+        let found = self.page.layout.items.iter().find(|item| item.kind == Kind::Anchor && item.node.is_some_and(is_it)).map(|item| item.y);
+        if let Some(y) = found.or((name == "top" || name.is_empty()).then_some(0)) {
+            self.page.scroll = y;
+            self.scroll_by(0);
+        }
+    }
+
+    fn follow(&mut self, node: usize) -> Next {
+        let Some(link) = self.page.document.nodes[node].attribute("href").map(|link| link.trim().to_string()) else { return Next::Nothing };
+        if let Some(name) = link.strip_prefix('#') {
+            self.jump(name);
+            return Next::Draw;
+        }
+        match self.page.place.join(&link) {
+            Some(place) => {
+                let (_, name) = link.split_once('#').unwrap_or((&link, ""));
+                if place == self.page.place && !name.is_empty() {
+                    self.jump(name);
+                    return Next::Draw;
+                }
+                self.open(place, None, name);
+            }
+            None => self.status = String::from("Essa ligação precisa de algo que o navegador não tem."),
+        }
+        Next::Draw
+    }
+
+    fn submit(&mut self, field: usize, pressed: Option<usize>) -> Next {
+        let document = &self.page.document;
+        let Some(form) = document.nodes[field].form else { return Next::Nothing };
+        // Com Enter, conta como se se tivesse carregado no primeiro botão.
+        let first = |node: &usize| document.nodes[*node].form == Some(form) && page::field(document, *node) == Some(Field::Submit);
+        let pressed = pressed.or_else(|| (0..document.nodes.len()).find(first));
+        let data = page::encode_form(document, &self.page.values, form, pressed);
+        let action = document.nodes[form].attribute("action").unwrap_or("");
+        let is_post = document.nodes[form].attribute("method").is_some_and(|method| method.eq_ignore_ascii_case("post"));
+        match self.page.place.join(action) {
+            Some(place) if is_post => Next::Go(place, Some(data)),
+            Some(Place::Web(mut url)) => {
+                url.path = format!("{}?{data}", url.path.split('?').next().unwrap_or("/"));
+                Next::Go(Place::Web(url), None)
+            }
+            _ => {
+                self.status = String::from("Este formulário não diz para onde vai.");
+                Next::Draw
+            }
+        }
+    }
+
+    fn press_field(&mut self, node: usize) -> Next {
+        let document = &self.page.document;
+        let Some(kind) = page::field(document, node) else { return Next::Nothing };
+        match kind {
+            Field::Text | Field::Secret | Field::Area => self.focus_on(Focus::Field(node)),
+            Field::Check => {
+                if let Some(value) = self.page.values.get_mut(&node) {
+                    value.on = !value.on;
+                }
+            }
+            Field::Radio => {
+                let of = |node: usize| (document.nodes[node].form, document.nodes[node].attribute("name"));
+                for (other, value) in &mut self.page.values {
+                    if page::field(document, *other) == Some(Field::Radio) && of(*other) == of(node) {
+                        value.on = *other == node;
+                    }
+                }
+            }
+            Field::Choice => {
+                // Cada clique passa à opção seguinte.
+                let options = page::options(document, node);
+                let value = self.page.values.entry(node).or_default();
+                let now = options.iter().position(|(_, other)| *other == value.text).unwrap_or(0);
+                if let Some((_, next)) = options.get((now + 1) % options.len().max(1)) {
+                    value.text = next.clone();
+                }
+            }
+            Field::Submit => return self.submit(node, Some(node)),
+            Field::Button => self.status = String::from("Este botão precisa de JavaScript."),
+            Field::Hidden => {}
+        }
+        Next::Draw
+    }
+
+    /// O próximo campo onde se pode escrever.
+    fn next_field(&mut self) {
+        let writable = |node: &usize| matches!(page::field(&self.page.document, *node), Some(Field::Text | Field::Secret | Field::Area));
+        let fields: Vec<(usize, i32)> = self.page.layout.items.iter().filter_map(|item| Some((item.node?, item.y))).filter(|(node, _)| writable(node)).collect();
+        let now = match self.focus {
+            Focus::Field(node) => fields.iter().position(|(other, _)| *other == node).map_or(0, |at| at + 1),
+            _ => 0,
+        };
+        match fields.get(now) {
+            Some((node, y)) => {
+                let (node, y) = (*node, *y);
+                self.focus_on(Focus::Field(node));
+                let view = self.window.height - BAR;
+                if !(self.page.scroll..self.page.scroll + view - 40).contains(&y) {
+                    self.page.scroll = y - view / 3;
+                    self.scroll_by(0);
+                }
+            }
+            None => self.focus_on(Focus::Address),
+        }
+    }
+
+    fn click(&mut self, x: i32, y: i32) -> Next {
+        self.status.clear();
+        if y < BAR {
+            match (0..BUTTONS.len()).find(|index| (button_x(*index)..button_x(*index) + 32).contains(&x)) {
+                Some(0) => self.travel(true),
+                Some(1) => self.travel(false),
+                Some(2) => return self.reload(),
+                Some(_) => return Next::Go(Place::Home, None),
+                None if x >= FIELD_X => self.focus_on(Focus::Address),
+                None => {}
+            }
+            return Next::Draw;
+        }
+        if x >= self.window.width - SCROLL {
+            if let Some((top, height)) = thumb(&self.window, &self.page) {
+                self.dragging = Some(if (top..top + height).contains(&y) { y - top } else { height / 2 });
+                return self.drag(y);
+            }
+        }
+        let at = y - BAR + self.page.scroll;
+        let hit = |item: &&Item| (item.x..item.x + item.w).contains(&x) && (item.y - 3..item.y + item.h + 3).contains(&at);
+        let found = self.page.layout.items.iter().filter(|item| item.node.is_some() && item.kind != Kind::Anchor).find(hit);
+        self.focus = Focus::Page;
+        match found.map(|item| (item.node.unwrap_or(0), item.kind == Kind::Field)) {
+            Some((node, true)) => self.press_field(node),
+            Some((node, false)) => self.follow(node),
+            None => Next::Draw,
+        }
+    }
+
+    fn drag(&mut self, y: i32) -> Next {
+        let (Some(grip), Some((_, height))) = (self.dragging, thumb(&self.window, &self.page)) else { return Next::Nothing };
+        let view = self.window.height - BAR;
+        let place = i64::from((y - grip - BAR).clamp(0, view - height));
+        self.page.scroll = (place * i64::from(self.page.layout.height - view) / i64::from((view - height).max(1))) as i32;
+        self.scroll_by(0);
+        Next::Draw
+    }
+
+    fn key(&mut self, key: Key) -> Next {
+        let view = self.window.height - BAR;
+        match key {
+            Key::Ctrl('l') => self.focus_on(Focus::Address),
+            Key::Ctrl('r') => return self.reload(),
+            Key::Tab => self.next_field(),
+            Key::Escape => {
+                self.focus = Focus::Page;
+                self.status.clear();
+            }
+            Key::Ctrl('v') if self.focus != Focus::Page => {
+                let text = system::clipboard();
+                for letter in text.chars() {
+                    if letter == '\n' && self.is_area() {
+                        self.write(Key::Enter);
+                    } else if !letter.is_control() {
+                        self.write(Key::Char(letter));
+                    }
+                }
+            }
+            Key::Enter if self.focus == Focus::Address => {
+                return understand(self.line.text()).map_or(Next::Nothing, |place| Next::Go(place, None));
+            }
+            Key::Enter if !self.is_area() => {
+                let Focus::Field(node) = self.focus else { return Next::Nothing };
+                return self.submit(node, None);
+            }
+            key if self.focus != Focus::Page => self.write(key),
+            Key::Backspace => self.travel(true),
+            Key::Up => self.scroll_by(-STEP),
+            Key::Down => self.scroll_by(STEP),
+            Key::PageUp => self.scroll_by(STEP - view),
+            Key::PageDown | Key::Char(' ') => self.scroll_by(view - STEP),
+            Key::Home => self.scroll_by(i32::MIN / 2),
+            Key::End => self.scroll_by(i32::MAX / 2),
+            Key::Char('+') | Key::Char('=') if self.size < 28 => {
+                self.size += 2;
+                self.arrange();
+            }
+            Key::Char('-') if self.size > 12 => {
+                self.size -= 2;
+                self.arrange();
+            }
+            _ => return Next::Nothing,
+        }
+        Next::Draw
+    }
+
+    fn is_area(&self) -> bool {
+        matches!(self.focus, Focus::Field(node) if page::field(&self.page.document, node) == Some(Field::Area))
+    }
+
+    /// Escreve na barra ou no campo onde se está.
+    fn write(&mut self, key: Key) {
+        if self.is_area() {
+            // Numa caixa de texto só se escreve no fim.
+            let Focus::Field(node) = self.focus else { return };
+            let text = &mut self.page.values.entry(node).or_default().text;
+            match key {
+                Key::Char(letter) => text.push(letter),
+                Key::Enter => text.push('\n'),
+                Key::Backspace => drop(text.pop()),
+                _ => {}
+            }
+            return;
+        }
+        if matches!(key, Key::Ctrl('c')) {
+            return;
+        }
+        self.line.press(key);
+        if let Focus::Field(node) = self.focus {
+            let on = self.page.values.get(&node).is_some_and(|value| value.on);
+            self.page.values.insert(node, Value { text: self.line.text().to_string(), on });
+        }
+    }
+
+    fn run(&mut self) {
+        let mut old = true;
+        while !self.closed {
+            // Só se desenha quando já não há nada à espera: quem escreve depressa não
+            // fica a ver as letras chegarem atrasadas.
+            let Some((kind, a, b)) = self.window.wait(if old { 0 } else { 60_000 }) else {
+                if core::mem::take(&mut old) {
+                    self.draw();
+                }
+                continue;
+            };
+            let next = match kind {
+                abi::EVENT_CLOSE => return,
+                abi::EVENT_KEY => key_of(a as u32).map_or(Next::Nothing, |key| self.key(key)),
+                abi::EVENT_PRESS => self.click(a, b),
+                abi::EVENT_DRAG => self.drag(b),
+                abi::EVENT_RELEASE => {
+                    self.dragging = None;
+                    Next::Nothing
+                }
+                abi::EVENT_WHEEL => {
+                    self.scroll_by(-a * STEP);
+                    Next::Draw
+                }
+                abi::EVENT_RESIZED => {
+                    self.arrange();
+                    Next::Draw
+                }
+                _ => Next::Nothing,
+            };
+            match next {
+                Next::Nothing => {}
+                Next::Draw => old = true,
+                Next::Go(place, form) => {
+                    self.open(place, form, "");
+                    old = true;
+                }
+            }
+        }
+    }
+}
+
+fn title_of(page: &Page) -> String {
+    if page.title.is_empty() { TITLE.to_string() } else { format!("{} - {TITLE}", page.title) }
+}
+
+/// O HTML a mostrar para o que veio do servidor ou do disco.
+fn source_of(path: &str, kind: &str, response: &Response) -> String {
+    let name = path.split('?').next().and_then(|path| path.rsplit('/').next()).unwrap_or("");
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();
+    let is_html = kind.contains("html") || kind.contains("xml") || kind.is_empty() && matches!(&extension[..], "html" | "htm" | "xhtml");
+    if is_html {
+        return response.text();
+    }
+    let is_text = kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript");
+    if is_text || kind.is_empty() && core::str::from_utf8(&response.body).is_ok() {
+        return format!("<title>{}</title><pre>{}</pre>", escape(name), escape(&response.text()));
+    }
+    if kind.is_empty() {
+        return message("Isto não é texto", "O navegador só sabe mostrar páginas e texto.");
+    }
+    // Tudo o resto guarda-se no disco, sem estragar o que já lá estiver.
+    let clean: String = name.chars().filter(|letter| letter.is_alphanumeric() || "._-".contains(*letter)).take(60).collect();
+    let clean = if clean.trim_matches('.').is_empty() { String::from("ficheiro") } else { clean };
+    // Sempre na mesma pasta: um site não pode escolher onde escreve.
+    let _ = system::make_folder(DOWNLOADS);
+    let names = core::iter::once(format!("{DOWNLOADS}/{clean}")).chain((2..100).map(|number| format!("{DOWNLOADS}/{number}-{clean}")));
+    for path in names {
+        if system::read_file(&path).is_ok() {
+            continue;
+        }
+        return match system::write_file(&path, &response.body) {
+            Ok(()) => message("Guardado", &format!("Isto não é uma página. Ficou no disco em {path}, com {} KiB.", response.body.len().div_ceil(1024))),
+            Err(_) => message("Não deu", "O ficheiro não cabe no disco."),
+        };
+    }
+    message("Não deu", "Já há ficheiros a mais com este nome.")
+}
+
+fn key_of(code: u32) -> Option<Key> {
+    Some(match code {
+        abi::KEY_ENTER => Key::Enter,
+        abi::KEY_TAB => Key::Tab,
+        abi::KEY_BACKSPACE => Key::Backspace,
+        abi::KEY_DELETE => Key::Delete,
+        abi::KEY_ESCAPE => Key::Escape,
+        abi::KEY_UP => Key::Up,
+        abi::KEY_DOWN => Key::Down,
+        abi::KEY_LEFT => Key::Left,
+        abi::KEY_RIGHT => Key::Right,
+        abi::KEY_HOME => Key::Home,
+        abi::KEY_END => Key::End,
+        abi::KEY_PAGE_UP => Key::PageUp,
+        abi::KEY_PAGE_DOWN => Key::PageDown,
+        code if code >= abi::KEY_CTRL => Key::Ctrl(char::from_u32(code - abi::KEY_CTRL)?),
+        code => Key::Char(char::from_u32(code)?),
+    })
+}
+
+#[no_mangle]
+fn main() {
+    let Ok(window) = Window::open(TITLE, 960, 620) else {
+        println!("O navegador precisa do ambiente de trabalho.");
+        return;
+    };
+    let mut browser = Browser::new(window);
+    let argument = system::arguments();
+    if let Some(place) = understand(&argument).filter(|place| *place != Place::Home) {
+        browser.open(place, None, "");
+    }
+    browser.run();
+}

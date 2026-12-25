@@ -1,0 +1,155 @@
+"""O navegador numa janela, contra um site a correr aqui: vê-se o que ele pede ao
+servidor e o que aparece no ecrã."""
+
+import http.server
+import pathlib
+import ssl
+import sys
+import tempfile
+import threading
+import time
+
+from certificates import AUTHORITY, P256, RSA, SITE, Certificates
+from smoke_desktop import corner, eventually
+from vm import Desktop, check
+
+LINK, GOOD, WARNING, PAPER = 0xB9B3EE, 0x4FD18B, 0xF2B84B, 0xFBFBFD
+# A ligação é a primeira coisa de cada página, para se saber onde clicar.
+INDEX = """<!doctype html><title>Início</title><a href="pasta/dois.html">Página dois</a>
+<form action=/procura><input name=q placeholder="procura"><input type=hidden name=h value="a&amp;b"></form>
+<form action=/entrar method=post><input name=nome><input type=password name=chave><button name=b value=1>Entrar</button></form>""" + "<p>linha" * 100
+PAGES = {
+    "/": ("text/html; charset=utf-8", INDEX),
+    "/pasta/dois.html": ("text/html", "<title>Dois</title><p><a href='../tres'>Três</a>"),
+    "/tres": ("text/html", "<p><a href='/ficheiro.bin'>um ficheiro</a>"),
+    "/ficheiro.bin": ("application/octet-stream", "\0\1\2dados"),
+    "/estragada": ("text/html", "<table><tr><td>" * 3000 + "</b></p><select><option>&#xffffffff;<!-- "),
+    "/raiz.pem": ("text/plain", ""),
+}
+asked: list[str] = []
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_: object) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        asked.append(self.path)
+        if self.path == "/lenta":
+            time.sleep(20)
+        kind, text = PAGES.get(self.path, ("text/html", "<p>nada"))
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Set-Cookie", "visto=sim")
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        asked.append(f"{self.path} {body} {self.headers.get('Cookie')}")
+        self.send_response(303)
+        self.send_header("Location", "/tres")
+        self.end_headers()
+
+
+def main(qemu: str, image: str) -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        run(qemu, image, folder)
+
+
+def run(qemu: str, image: str, folder: str) -> None:
+    make = Certificates(folder)
+    make.make("raiz", RSA, AUTHORITY)
+    make.make("casa", P256, SITE + "IP:10.0.2.2", "raiz")
+    PAGES["/raiz.pem"] = ("text/plain", pathlib.Path(make.path("raiz.pem")).read_text())
+    site, safe = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) for _ in range(2))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*make.chain("casa"))
+    safe.socket = context.wrap_socket(safe.socket, server_side=True)
+    for server in (site, safe):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    home, secure = f"10.0.2.2:{site.server_port}", f"10.0.2.2:{safe.server_port}"
+
+    extra = ("-netdev", "user,id=net", "-device", "virtio-net-device,netdev=net", "-device", "virtio-rng-device")
+    with Desktop(qemu, image, folder, extra=extra) as vm:
+        vm.boot()
+        check("há rede", "respondeu" in vm.run("ping 10.0.2.2", timeout=30))
+        vm.run("mkdir /certificados")
+        vm.run(f"fetch http://{home}/raiz.pem /certificados/teste.pem")
+
+        def went(what: str, path: str, action) -> None:
+            """Faz algo e espera que o servidor receba este pedido."""
+            asked.clear()
+            action()
+            eventually(what, lambda: path in asked)
+            time.sleep(0.4)
+
+        def link() -> None:
+            vm.click(*vm.picture().find(LINK))
+
+        def address(text: str) -> None:
+            vm.keys("ctrl-l", "ctrl-u")
+            for letter in text:
+                vm.keys({".": "dot", ":": "shift-dot", "/": "shift-7"}.get(letter, letter))
+                time.sleep(0.02)
+            vm.keys("ret")
+
+        went("abre um endereço", "/", lambda: vm.run(f"open http://{home}/"))
+        eventually("numa janela", lambda: corner(vm))
+        x, y = vm.window()
+        bar = (x + 150, y, 200, 46)
+        check("avisa que não é seguro", vm.picture().count(WARNING, bar) > 8)
+        went("uma ligação", "/pasta/dois.html", link)
+        went("uma ligação para outra pasta", "/tres", link)
+        vm.click(x + 20, y + 20)
+        vm.click(x + 20, y + 20)
+        time.sleep(0.3)
+        went("voltou atrás duas vezes sem pedir nada", "/pasta/dois.html", link)
+        vm.keys("backspace")
+
+        # Tab salta para o primeiro campo.
+        vm.keys("tab")
+        vm.type("vinho verde")
+        went("um formulário", "/procura?q=vinho+verde&h=a%26b", lambda: vm.keys("ret"))
+        vm.keys("backspace")
+        vm.keys("tab", "tab")
+        vm.type("rui")
+        vm.keys("tab")
+        vm.type("1234")
+        went("outro, por POST e com o cookie", "/entrar nome=rui&chave=1234&b=1 visto=sim", lambda: vm.keys("ret"))
+        check("e segue para onde o mandam", "/tres" in asked)
+
+        went("um ficheiro que não é página", "/ficheiro.bin", link)
+        check("fica guardado", "ficheiro.bin" in vm.run("ls /transferencias"), vm.run("ls /"))
+
+        before = vm.picture().count(LINK, (x, y, 960, 500))
+        went("escreve-se o endereço", "/", lambda: address(f"{home}/"))
+        check("aparece a página", vm.picture().count(LINK, (x, y, 960, 500)) != before)
+        vm.keys("end")
+        time.sleep(0.3)
+        check("desce até ao fim", vm.picture().count(LINK, (x, y, 960, 500)) == 0)
+        vm.keys("home")
+
+        went("https", "/", lambda: address(f"https://{secure}/"))
+        check("mostra que é seguro", vm.picture().count(GOOD, bar) > 8 and vm.picture().count(WARNING, bar) == 0)
+
+        asked.clear()
+        address(f"{home}/lenta")
+        eventually("uma página que não chega", lambda: "/lenta" in asked)
+        went("não encrava o resto", "/raiz.pem", lambda: vm.run(f"fetch http://{home}/raiz.pem"))
+
+        went("uma página toda estragada", "/estragada", lambda: vm.run(f"open http://{home}/estragada"))
+        time.sleep(1)
+        went("não o faz parar", "/", lambda: address(f"{home}/"))
+
+        for number in range(2):
+            x, y = vm.window()
+            vm.click(x + 18, y - 16)
+            vm.click(x + 18, y - 16)
+        eventually("fecham-se as duas janelas", lambda: "avegador" not in vm.run("tasks"))
+        time.sleep(1.2)
+        check("e as ligações", "; 0 ligacoes" in vm.run("net"), vm.run("net"))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])

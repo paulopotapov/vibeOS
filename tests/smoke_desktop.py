@@ -9,7 +9,7 @@ import time
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
-APPS = FILES, EDITOR, TERMINAL, CALCULATOR, PAINT, SNAKE, TASKS = range(7)
+APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, PAINT, SNAKE, TASKS = range(8)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -194,7 +194,7 @@ def crashes(qemu: str, image: str, folder: str) -> None:
 def memory(vm: Desktop) -> None:
     # Só agora, com tudo já usado uma vez: o disco e a cache dele também gastam RAM.
     before = used_memory(vm)
-    for index, name in enumerate(["Ficheiros", "Editor", "linha de comandos", "Calculadora", "Desenho", "Cobra", "Tarefas"]):
+    for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Desenho", "Cobra", "Tarefas"]):
         open_app(vm, index, name)
         close(vm, name)
     check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)

@@ -77,6 +77,8 @@ pub struct Program {
     /// Quem trata da rede repara que o programa acabou e fecha-as.
     pub connections: [Option<ManuallyDrop<Line>>; 8],
     pub server: Option<ManuallyDrop<Server>>,
+    /// Acabaram de carregar em Ctrl+V na janela dele.
+    pub can_paste: bool,
     entry: usize,
     heap_end: usize,
     code_end: usize,
@@ -125,6 +127,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Resu
         window: None,
         connections: [const { None }; 8],
         server: None,
+        can_paste: false,
         entry: program.entry,
         heap_end: HEAP,
         code_end: CODE,

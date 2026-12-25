@@ -144,6 +144,18 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<(), i64> {
     check(call(FILE_WRITE, arguments)).map(drop)
 }
 
+pub fn make_folder(name: &str) -> Result<(), i64> {
+    check(call(FOLDER, [name.as_ptr() as u64, name.len() as u64, 0, 0, 0, 0])).map(drop)
+}
+
+/// O que a pessoa copiou. Só se consegue logo a seguir a ela carregar em Ctrl+V.
+pub fn clipboard() -> String {
+    let mut data = alloc::vec![0; 64 << 10];
+    let len = call(PASTE, [data.as_mut_ptr() as u64, data.len() as u64, 0, 0, 0, 0]).max(0) as usize;
+    data.truncate(len);
+    String::from_utf8_lossy(&data).into_owned()
+}
+
 /// Uma ligação a outro computador.
 pub struct Connection(u64);
 
@@ -208,6 +220,10 @@ impl Window {
         (event.0 != 0).then_some(event)
     }
 
+    pub fn set_title(&self, title: &str) {
+        call(WINDOW_TITLE, [title.as_ptr() as u64, title.len() as u64, 0, 0, 0, 0]);
+    }
+
     pub fn show(&self) {
         call(WINDOW_SHOW, [0; 6]);
     }
@@ -234,7 +250,11 @@ impl Window {
 
     /// Cada letra tem metade da altura de largura.
     pub fn text(&self, x: i32, y: i32, height: i32, color: u32, text: &str) {
-        call(DRAW, [TEXT, pair(x, y), pair(0, height), color.into(), text.as_ptr() as u64, text.len() as u64]);
+        self.styled(x, y, height, color, false, text);
+    }
+
+    pub fn styled(&self, x: i32, y: i32, height: i32, color: u32, bold: bool, text: &str) {
+        call(DRAW, [TEXT, pair(x, y), pair(bold.into(), height), color.into(), text.as_ptr() as u64, text.len() as u64]);
     }
 
     /// Uma imagem inteira de uma vez, um número 0xRRGGBB por ponto.

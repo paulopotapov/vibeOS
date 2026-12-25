@@ -131,21 +131,123 @@ impl Response {
     }
 }
 
+/// O que os sites pediram para lhes lembrarmos. Só dura enquanto isto existir.
+#[derive(Default)]
+pub struct Cookies(Vec<Cookie>);
+
+struct Cookie {
+    /// De que site é, e se também vale para o que está por baixo dele.
+    host: String,
+    below: bool,
+    path: String,
+    secure: bool,
+    name: String,
+    value: String,
+}
+
+const MAX_COOKIES: usize = 300;
+
+impl Cookies {
+    /// Guarda uma linha `Set-Cookie`.
+    fn learn(&mut self, url: &Url, line: &str) {
+        let mut parts = line.split(';').map(str::trim);
+        let Some((name, value)) = parts.next().and_then(|part| part.split_once('=')) else { return };
+        let folder = url.path.split('?').next().and_then(|path| path.rsplit_once('/')).map_or("", |(folder, _)| folder);
+        let mut cookie = Cookie {
+            host: url.host.clone(),
+            below: false,
+            path: if folder.is_empty() { String::from("/") } else { folder.to_string() },
+            secure: false,
+            name: name.trim().to_string(),
+            value: value.trim().to_string(),
+        };
+        let mut gone = false;
+        for part in parts {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            match &key.trim().to_ascii_lowercase()[..] {
+                "domain" => {
+                    let domain = value.trim().trim_start_matches('.').to_ascii_lowercase();
+                    // Um site só fala por si e pelos vizinhos da mesma casa.
+                    if !is_below(&url.host, &domain) || !domain.contains('.') {
+                        return;
+                    }
+                    (cookie.host, cookie.below) = (domain, true);
+                }
+                "path" if value.starts_with('/') => cookie.path = value.to_string(),
+                "secure" => cookie.secure = true,
+                "max-age" => gone = value.trim().parse::<i64>().is_ok_and(|age| age <= 0),
+                _ => {}
+            }
+        }
+        if cookie.secure && !url.secure || cookie.name.len() + cookie.value.len() > 4096 {
+            return;
+        }
+        self.0.retain(|old| (&old.name, &old.host, &old.path) != (&cookie.name, &cookie.host, &cookie.path));
+        if !gone {
+            if self.0.len() == MAX_COOKIES {
+                self.0.remove(0);
+            }
+            self.0.push(cookie);
+        }
+    }
+
+    /// O que se manda a este site.
+    fn header(&self, url: &Url) -> String {
+        let path = url.path.split('?').next().unwrap_or("/");
+        let good = |cookie: &&Cookie| {
+            let inside = path.strip_prefix(&cookie.path[..]).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || cookie.path.ends_with('/'));
+            let here = if cookie.below { is_below(&url.host, &cookie.host) } else { url.host == cookie.host };
+            here && inside && (url.secure || !cookie.secure)
+        };
+        let all: Vec<String> = self.0.iter().filter(good).map(|cookie| alloc::format!("{}={}", cookie.name, cookie.value)).collect();
+        if all.is_empty() { String::new() } else { alloc::format!("Cookie: {}\r\n", all.join("; ")) }
+    }
+}
+
+fn is_below(host: &str, domain: &str) -> bool {
+    host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
 /// Pede uma página e segue para onde ela mandar. Devolve também onde foi parar.
-pub fn get<S: Stream>(url: &str, mut open: impl FnMut(&Url) -> Result<S, S::Error>) -> Result<(Url, Response), Error<S::Error>> {
-    let mut url = Url::parse(url).ok_or(Error::BadUrl)?;
-    for _ in 0..8 {
+pub fn get<S: Stream>(url: &str, open: impl FnMut(&Url) -> Result<S, S::Error>) -> Result<(Url, Response), Error<S::Error>> {
+    send(Url::parse(url).ok_or(Error::BadUrl)?, None, &mut Cookies::default(), open)
+}
+
+/// Igual, mas também pode mandar um formulário e lembra-se do que os sites pedem.
+pub fn send<S: Stream>(
+    mut url: Url, mut form: Option<&str>, cookies: &mut Cookies, mut open: impl FnMut(&Url) -> Result<S, S::Error>,
+) -> Result<(Url, Response), Error<S::Error>> {
+    for _ in 0..10 {
         let mut stream = open(&url).map_err(Error::Network)?;
         let usual = url.port == if url.secure { 443 } else { 80 };
         let port = if usual { String::new() } else { alloc::format!(":{}", url.port) };
+        let (method, body) = match form {
+            None => ("GET", String::new()),
+            Some(form) => {
+                ("POST", alloc::format!("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}", form.len()))
+            }
+        };
+        let end = if form.is_some() { "" } else { "\r\n" };
         let request = alloc::format!(
-            "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: vibeOS\r\nAccept: text/html, text/plain, */*\r\nConnection: close\r\n\r\n",
-            url.path, url.host,
+            "{method} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n\
+             Accept: text/html, text/plain, */*\r\nAccept-Language: pt-PT, pt, en\r\n{}Connection: close\r\n{end}{body}",
+            url.path,
+            url.host,
+            cookies.header(&url),
         );
         stream.write(request.as_bytes()).map_err(Error::Network)?;
         let response = read_response(&mut stream)?;
+        for (_, line) in response.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")) {
+            cookies.learn(&url, line);
+        }
         match (response.status, response.header("location")) {
-            (301 | 302 | 303 | 307 | 308, Some(link)) => url = url.join(link).ok_or(Error::BadUrl)?,
+            (301 | 302 | 303 | 307 | 308, Some(link)) => {
+                url = url.join(link).ok_or(Error::BadUrl)?;
+                // Só o 307 e o 308 querem o formulário outra vez.
+                if response.status <= 303 {
+                    form = None;
+                }
+            }
             _ => return Ok((url, response)),
         }
     }

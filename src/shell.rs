@@ -306,7 +306,9 @@ impl Shell {
         if name.is_empty() {
             return Err(invalid("falta dizer o que abrir"));
         }
-        if !apps::launch_named(name) {
+        if name.contains("://") {
+            apps::open_address(name);
+        } else if !apps::launch_named(name) {
             let path = self.path(&first_word(name).0);
             if files::with(|fs| fs.stat(&path))?.kind == Kind::Directory {
                 return Err(fs::Error::IsDirectory.into());

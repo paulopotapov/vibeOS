@@ -54,6 +54,14 @@ pub const NET_LISTEN: u64 = 21;
 /// net_accept(espera em milissegundos): a ligação de quem ligou.
 pub const NET_ACCEPT: u64 = 22;
 
+/// window_title(título, tamanho): muda o título da janela.
+pub const WINDOW_TITLE: u64 = 23;
+/// paste(destino, espaço): o que está copiado. Só responde uma vez, depois de um Ctrl+V:
+/// um programa não pode andar a espreitar.
+pub const PASTE: u64 = 24;
+/// folder(nome, tamanho): cria uma pasta.
+pub const FOLDER: u64 = 25;
+
 /// Formas para `DRAW`.
 pub const FILL: u64 = 0;
 /// A mesma coisa, com cantos redondos.
@@ -62,7 +70,7 @@ pub const ROUNDED: u64 = 1;
 pub const CIRCLE: u64 = 2;
 /// De (x, y) a (largura, altura).
 pub const LINE: u64 = 3;
-/// A altura é o tamanho das letras.
+/// A altura é o tamanho das letras; com 1 na largura, são mais grossas.
 pub const TEXT: u64 = 4;
 /// Uma imagem: um número 0xRRGGBB por ponto, linha a linha.
 pub const PIXELS: u64 = 5;

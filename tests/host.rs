@@ -6,6 +6,7 @@
 mod dtb;
 #[path = "../src/bitmap.rs"]
 mod bitmap;
+mod browser;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
 #[path = "../src/editor.rs"]
@@ -14,11 +15,14 @@ mod editor;
 mod elf;
 #[path = "../src/heap.rs"]
 mod heap;
+#[path = "../programs/navegador/html.rs"]
+mod html;
 #[path = "../src/http.rs"]
 mod http;
 #[path = "../src/net/mod.rs"]
 mod net;
-#[path = "secure.rs"]
+#[path = "../programs/navegador/page.rs"]
+mod page;
 mod secure;
 #[path = "../src/tls/mod.rs"]
 mod tls;
@@ -1333,6 +1337,53 @@ mod pages {
         for bad in ["", "ftp://a", "http://", "http://a b/", "a:99999", "http://é.pt"] {
             assert!(Url::parse(bad).is_none(), "{bad}");
         }
+    }
+
+    /// Um servidor que manda sempre a mesma lista de respostas e guarda o que lhe pedem.
+    struct Site<'a> {
+        answer: Script,
+        asked: &'a std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Stream for Site<'_> {
+        type Error = ();
+
+        fn read(&mut self, data: &mut [u8]) -> Result<usize, ()> {
+            self.answer.read(data)
+        }
+
+        fn write(&mut self, data: &[u8]) -> Result<(), ()> {
+            self.asked.borrow_mut().push(String::from_utf8(data.to_vec()).unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn forms_and_cookies() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut cookies = http::Cookies::default();
+        let mut ask = |url: &str, form: Option<&str>, answers: &[&str]| {
+            asked.borrow_mut().clear();
+            let mut answers = answers.iter();
+            let open = |_: &Url| Ok(Site { answer: Script(format!("HTTP/1.1 {}\r\n\r\n", answers.next().unwrap()).into(), 100), asked: &asked });
+            http::send(Url::parse(url).unwrap(), form, &mut cookies, open).unwrap();
+            asked.borrow().clone()
+        };
+        // Depois de mandar um formulário, a página para onde se vai pede-se sem ele.
+        let sent = ask("http://a.pt/x/entrar", Some("nome=rui"), &["302 Vai\r\nLocation: /x/dentro\r\nSet-Cookie: s=1; HttpOnly", "200 OK"]);
+        assert!(sent[0].starts_with("POST /x/entrar ") && sent[0].ends_with("Content-Length: 8\r\n\r\nnome=rui"));
+        assert!(sent[1].starts_with("GET /x/dentro ") && sent[1].contains("\r\nCookie: s=1\r\n") && sent[1].ends_with("\r\n\r\n"));
+        let sent = ask("http://a.pt/", Some("a=b"), &["307 Vai\r\nLocation: /y", "200 OK"]);
+        assert!(sent[1].starts_with("POST /y ") && sent[1].ends_with("a=b"));
+        // Cada site só recebe o que é dele, e só na pasta certa.
+        assert!(!ask("http://a.pt/xy", None, &["200 OK"])[0].contains("Cookie"));
+        assert!(!ask("http://b.a.pt/x/", None, &["200 OK"])[0].contains("Cookie"));
+        ask("https://b.a.pt/", None, &["200 OK\r\nSet-Cookie: d=2; Domain=.a.pt; Path=/; Secure\r\nSet-Cookie: mau=3; Domain=c.pt\r\nSet-Cookie: pt=4; Domain=pt"]);
+        assert!(ask("https://a.pt/x/y", None, &["200 OK"])[0].contains("Cookie: s=1; d=2\r\n"));
+        assert!(!ask("http://a.pt/", None, &["200 OK"])[0].contains("Cookie"));
+        assert!(!ask("https://xa.pt/", None, &["200 OK"])[0].contains("Cookie"));
+        ask("http://a.pt/x/sair", None, &["200 OK\r\nSet-Cookie: s=; Max-Age=0"]);
+        assert!(!ask("http://a.pt/x/y", None, &["200 OK"])[0].contains("Cookie"));
     }
 
     #[test]

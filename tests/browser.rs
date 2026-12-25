@@ -1,0 +1,111 @@
+//! O navegador sem a janela: ler HTML, arrumar a página e mandar formulários.
+
+use crate::html::{decode, Document};
+use crate::page::{arrange, encode_form, first_values, Item, Kind};
+
+fn items(source: &str, width: i32) -> Vec<Item> {
+    arrange(&Document::parse(source), width, 16).items
+}
+
+/// O texto tal como se lê na página, de cima para baixo e da esquerda para a direita.
+fn shown(source: &str, width: i32) -> String {
+    let mut lines: std::collections::BTreeMap<i32, Vec<(i32, String)>> = Default::default();
+    for item in items(source, width) {
+        if let Kind::Text { text, .. } = item.kind {
+            lines.entry(item.y + item.h * 3 / 4).or_default().push((item.x, text));
+        }
+    }
+    let line = |mut parts: Vec<(i32, String)>| {
+        parts.sort();
+        parts.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("|")
+    };
+    lines.into_values().map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn entities() {
+    assert_eq!(decode("a &amp; b &lt;c&gt; &eacute;&#233;&#xe9; &nada; &copy=1 &amp"), "a & b <c> ééé &nada; &copy=1 &");
+    assert_eq!(decode("&#150;&#0;&#x110000;&hellip;"), "–\u{fffd}\u{fffd}…");
+}
+
+#[test]
+fn text_becomes_lines() {
+    assert_eq!(shown("<p>Olá\n   <b>mundo</b>!</p><p>outro", 800), "Olá|mundo|!\noutro");
+    assert_eq!(shown("um dois três quatro", 20 * 2 + 9 * 8), "um dois\ntrês\nquatro");
+    assert_eq!(shown("a<br>b<br/>c</br>d", 800), "a\nb\nc\nd");
+    assert_eq!(shown("<pre>a\n  b  c\n</pre>", 800), "a\n  b  c");
+    assert_eq!(shown("abcdefghijklmnop", 100), "abcdefg\nhijklmn\nop");
+    assert_eq!(shown("<ul><li>um<li>dois<ol start=3><li>três</ol></ul>", 800), "um\ndois\n3.|três");
+    assert_eq!(shown("1 < 2 <!-- <p>não --> <script>if (a</b) '<p>x'</script>e <style>p{}</style><title>t</title>fim", 800), "1 < 2 e fim");
+    assert_eq!(shown("<div hidden>a</div><p style='display: none'>b</p>c", 800), "c");
+    assert_eq!(shown("<p>a<div>b</div>c", 800), "a\nb\nc");
+    assert_eq!(Document::parse("<title> Um\n &amp; dois </title>").title().unwrap(), "Um & dois");
+}
+
+#[test]
+fn words_never_leave_the_page() {
+    let text = "Uma frase com algumas palavras e umapalavramuitocompridaquenãocabeemladonenhumdestapáginaestreita. ".repeat(20);
+    for source in [text.clone(), format!("<ul><li>{text}<blockquote>{text}</ul>"), format!("<table><tr><td>{text}<td>curto<td>{text}</table>")] {
+        for width in [100, 200, 333, 900, 2000] {
+            let source = source.replace("umapalavramuitocomprida", if source.contains("<table") { "" } else { "umapalavramuitocomprida" });
+            for item in items(&source, width) {
+                assert!(item.x >= 0 && item.x + item.w <= width, "{width}: {item:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tables_have_columns() {
+    let source = "<table><thead><tr><th>Nome<th>Idade</thead><tr><td>Ana Maria<td>7<tr><td>Rui<td>41</table>depois";
+    assert_eq!(shown(source, 800), "Nome|Idade\nAna Maria|7\nRui|41\ndepois");
+    let ages: Vec<i32> = items(source, 800).iter().filter(|item| matches!(&item.kind, Kind::Text { text, .. } if ["Idade", "7", "41"].contains(&&text[..]))).map(|item| item.x).collect();
+    assert!(ages.len() == 3 && ages.iter().all(|x| *x == ages[0]));
+}
+
+#[test]
+fn links_and_places() {
+    let document = Document::parse("<h2 id=topo>T</h2><a href='/x?a=1&amp;b=2'>vai <b>ali</b></a> <a name=fim>f</a>");
+    let layout = arrange(&document, 800, 16);
+    let links: Vec<_> = layout.items.iter().filter_map(|item| document.nodes[item.node?].attribute("href")).collect();
+    assert_eq!(links, ["/x?a=1&b=2", "/x?a=1&b=2"]);
+    assert_eq!(layout.items.iter().filter(|item| item.kind == Kind::Anchor).count(), 2);
+}
+
+#[test]
+fn forms_are_sent_as_the_page_wants() {
+    let source = "<form action=/p><input name=q value='olá mundo'><input type=hidden name=h value='a&amp;b'><input type=checkbox name=c checked>
+        <input type=checkbox name=d><input type=radio name=r value=1><input type=radio name=r value=2 checked>
+        <select name=s><option value=x>X<option selected>Y e Z</select><textarea name=t>um
+dois</textarea><input name=off disabled><input type=submit name=ok value=Vai><button name=outro value=2>Não</button></form><input name=fora>";
+    let document = Document::parse(source);
+    let values = first_values(&document);
+    let form = document.find("form").unwrap();
+    let common = "q=ol%C3%A1+mundo&h=a%26b&c=on&r=2&s=Y+e+Z&t=um%0Adois";
+    assert_eq!(encode_form(&document, &values, form, None), common);
+    let button = document.nodes.iter().position(|node| node.attribute("name") == Some("ok"));
+    assert_eq!(encode_form(&document, &values, form, button), format!("{common}&ok=Vai"));
+}
+
+/// Nenhuma página, por mais estragada que venha, pode parar o navegador.
+#[test]
+fn any_garbage_is_a_page() {
+    let parts = [
+        "<", ">", "</", "<p>", "<table>", "<tr>", "<td colspan=9>", "</table>", "<ul>", "<li>", "</ul>", "<a href=x>", "</a>", "<b>", "</b>", "texto ",
+        "<pre>", "</pre>", "&amp;", "&#x", "<input name=a>", "<select><option>x", "</select>", "<textarea>", "</textarea>", "<!--", "-->", "\"", "'",
+        "=", "é", "\u{1F600}", "<blockquote>", "</blockquote>", "<h1 id=a>", "</h1>", "<form>", "</form>", "<title>", "<br>", "<hr>", "\n", "<center>",
+        "<script>", "</script>", "<div style='text-align:center'>", "</div>", "<ol start=99999999999>", "<td>", "<img alt=x>", "</p>", "</br>", "<",
+    ];
+    let mut random = crate::Random(3);
+    for round in 0..20_000 {
+        let source: String = (0..random.below(60)).map(|_| parts[random.below(parts.len())]).collect();
+        let document = Document::parse(&source);
+        let width = [1, 40, 300, 1200][round % 4];
+        let layout = arrange(&document, width, 16);
+        assert!(layout.items.iter().all(|item| item.h >= 0 && item.y >= 0 && item.y <= layout.height), "{source}");
+        first_values(&document);
+        assert_eq!(document.inside(0).len(), document.nodes.len());
+    }
+    let deep = "<div><table><tr><td>".repeat(50_000);
+    arrange(&Document::parse(&deep), 800, 16);
+}

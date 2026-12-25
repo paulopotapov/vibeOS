@@ -16,7 +16,7 @@ use crate::net;
 use crate::network::{Line, Server};
 use crate::program::{self, Frame, Program};
 use crate::terminal::{self, Keyboard};
-use crate::{clock, files, random, scheduler};
+use crate::{clipboard, clock, files, random, scheduler};
 
 /// O maior texto, nome ou bocado de ficheiro que se aceita de uma vez.
 const MAX_TEXT: usize = 64 << 10;
@@ -127,6 +127,20 @@ pub fn answer(frame: &mut Frame) -> i64 {
             None => Err(REFUSED),
         },
         DATE => Ok(clock::date() as i64),
+        WINDOW_TITLE => program.text(a, b).and_then(|title| {
+            program.window()?.set_title(&clean_title(&title));
+            Ok(0)
+        }),
+        PASTE if program.can_paste => {
+            program.can_paste = false;
+            let text = clipboard::get();
+            program.give(text.as_bytes(), a, b).map(|len| len.min(b as i64))
+        }
+        PASTE => Err(REFUSED),
+        FOLDER => program.path(a, b).and_then(|path| {
+            files::with(|fs| fs.make_directory(&path)).map_err(code)?;
+            Ok(0)
+        }),
         _ => Err(BAD_ARGUMENT),
     };
     result.unwrap_or_else(|error| error)
@@ -212,15 +226,21 @@ fn window_open(program: &mut Program, title: u64, len: u64, width: u64, height: 
     if !(40..=4096).contains(&width) || !(40..=4096).contains(&height) {
         return Err(BAD_ARGUMENT);
     }
-    let title: String = title.chars().filter(|letter| !letter.is_control()).take(80).collect();
-    let window = Window::open(&title, width as i32, height as i32).ok_or(REFUSED)?;
+    let window = Window::open(&clean_title(&title), width as i32, height as i32).ok_or(REFUSED)?;
     program.window = Some(ManuallyDrop::new(window));
     Ok(0)
 }
 
+fn clean_title(title: &str) -> String {
+    title.chars().filter(|letter| !letter.is_control()).take(80).collect()
+}
+
 fn window_event(program: &mut Program, timeout: u64) -> Answer {
     let window = program.window()?;
-    let event = match window.wait_unless(Some(timeout.min(1 << 40)), scheduler::is_doomed) {
+    let happened = window.wait_unless(Some(timeout.min(1 << 40)), scheduler::is_doomed);
+    program.can_paste |= matches!(happened, Some(Event::Key(Key::Ctrl('v'), _)));
+    let window = program.window()?;
+    let event = match happened {
         None => 0,
         Some(Event::Key(key, shift)) => event(EVENT_KEY, key_number(key) as i32, shift.into()),
         Some(Event::Press(x, y)) => event(EVENT_PRESS, x, y),
@@ -269,7 +289,7 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
                 return Err(BAD_ARGUMENT);
             }
             let mut glyphs = desktop::glyphs();
-            program.window()?.canvas.text(&mut glyphs, x, y, &text, Style::new(h as usize, color));
+            program.window()?.canvas.text(&mut glyphs, x, y, &text, Style { height: h as usize, bold: w & 1 == 1, color });
         }
         PIXELS => {
             if area.is_empty() || len != w as u64 * h as u64 {

@@ -19,15 +19,16 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 ## O que já faz
 
 - **Ambiente de trabalho**: janelas que se arrastam, mudam de tamanho e ocupam o ecrã, doca, `Alt+Tab`, `Alt+F4`. Teclado português ou americano (`keyboard pt`, `keyboard us`).
-- **Apps**: Ficheiros, Editor, Terminal, Calculadora, Desenho, Cobra e Tarefas.
+- **Apps**: Ficheiros, Navegador, Editor, Terminal, Calculadora, Desenho, Cobra e Tarefas.
 - **Uma linguagem própria**: escreve-se um ficheiro `.vibe` no Editor e corre-se com `Ctrl+R`. É passado a código de máquina ali mesmo, dentro do vibeOS. Há exemplos em `/exemplos`, e [linguagem.md](programs/exemplos/linguagem.md) explica-a.
 - **Programas isolados**: correm em EL0, cada um com a sua memória. Um programa que faça asneira acaba só ele, e o terminal diz porquê.
 - **Rede**: endereço automático, `ping`, nomes, e páginas http e https com `fetch`. Um programa `.vibe` também pode servir páginas: com `/exemplos/servidor.vibe` a correr, abre `http://localhost:8000` no teu computador.
+- **Navegador**: páginas de texto da internet ou do disco, com ligações, tabelas, formulários e procura. Ainda não mostra imagens nem corre JavaScript, por isso muitos sites modernos ficam feios ou não funcionam. Corre isolado, como qualquer programa.
 - **Ficheiros com versões**: o disco guarda versões inteiras e volta a qualquer uma, com `save`, `versions` e `restore` ou no botão Versões. Apagar uma pasta guarda uma versão antes. Desligar a meio de uma escrita não estraga nada.
 - **Terminal**: histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
 - **Crashes à vista**: se o kernel parar, o motivo e os últimos acontecimentos aparecem no ecrã e na porta série.
 
-As apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, quase sempre acaba só ela, mas não há nada que a impeça de estragar memória dos outros.
+As outras apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, quase sempre acaba só ela, mas não há nada que a impeça de estragar memória dos outros.
 
 O https usa TLS 1.3 escrito de raiz aqui, e ninguém de fora o reviu: serve para aprender e para ler páginas, não para palavras-passe a sério. Confia nas autoridades da lista da Mozilla e nas que puseres em `/certificados`. Não sabe se um certificado foi cancelado, nem fala com sites que só tenham TLS 1.2.
 
@@ -48,7 +49,7 @@ Rust, em `src/`:
 - **Base**: `machine` e `dtb` perguntam à VM que memória e dispositivos tem. `paging` constrói as tabelas: código que não se altera, dados que não se executam e uma página de guarda por baixo de cada pilha. `heap` reserva e liberta memória.
 - **Tarefas**: `scheduler` corre a tarefa que menos CPU gastou e o relógio obriga-as a trocar 100 vezes por segundo. `sync` guarda o que várias usam.
 - **Ficheiros**: `fs` nunca escreve por cima do que está em uso (copy-on-write) e confirma uma soma de cada bloco que lê. `disk` e `virtio` falam com o disco.
-- **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos e `vibe/` é o compilador da linguagem.
+- **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos `vibe/` é o compilador da linguagem e `navegador/` lê o HTML e arruma a página.
 - **Rede**: `net/` são os protocolos, do ARP ao TCP, sem saber nada da placa: os testes ligam dois por um cabo simulado que perde pacotes. `nic` é o driver, `network` a tarefa que trata de tudo e `http` pede as páginas.
 - **https**: `crypto/` são as contas (SHA-2, ChaCha20-Poly1305, X25519, e confirmar assinaturas RSA e ECDSA), `tls/` a conversa e os certificados. `random` faz números secretos a partir do acaso que a VM dá. `tools/roots.py` renova a lista de autoridades.
 - **Ecrã**: `gpu` e `input` são os drivers; `canvas` desenha; `font` são letras próprias, feitas de traços; `desktop` junta as janelas. Cada app em `src/apps/` corre na sua tarefa e pinta a sua janela: se encravar, o resto continua e o segundo clique em fechar acaba com ela.
@@ -63,6 +64,7 @@ make test-https     # o https contra servidores bons, maus e mal configurados
 make smoke          # arranque, terminal, relógio, preempção e tarefas
 make smoke-disk     # ficheiros, versões, editor e cortes de energia
 make smoke-desktop  # usa as apps com o rato e o teclado e vê o ecrã
+make smoke-browser  # o navegador, contra um site a correr aqui
 make smoke-programs # programas isolados, e tudo o que não conseguem estragar
 make smoke-vibe     # a linguagem e os seus erros
 make smoke-network  # páginas, nomes e um servidor
