@@ -155,6 +155,8 @@ macro_rules! all_builtins {
             "clicked" = clicked() -> Bool;
             "mouse_down" = mouse_down() -> Bool;
             "right_clicked" = right_clicked() -> Bool;
+            "menu" = menu(Texts) -> Nothing;
+            "chosen" = chosen() -> Text;
             "mouse_x" = mouse_x() -> Int;
             "mouse_y" = mouse_y() -> Int;
             "wheel" = wheel() -> Int;

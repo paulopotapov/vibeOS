@@ -34,7 +34,7 @@ use html::Document;
 use http::{Response, Session, Stream, Url};
 use keys::Key;
 use line::Line;
-use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Value, Values};
+use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
 use picture::Picture;
 use system::{abi, Connection, Window};
 
@@ -74,6 +74,7 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Ctrl+L</code><td>escrever um endereço
 <tr><td><code>Ctrl+R</code><td>pedir a página outra vez
 <tr><td><code>Ctrl+F</code><td>procurar na página; as setas ou Enter saltam para o seguinte
+<tr><td><code>Ctrl+C</code><td>copiar o que se escolheu com o rato; o botão direito mostra mais
 <tr><td><code>Backspace</code><td>voltar atrás
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
@@ -160,6 +161,33 @@ impl Search {
     }
 }
 
+/// O texto escolhido com o rato: onde se começou e onde se vai.
+#[derive(Clone, Copy)]
+struct Selection {
+    start: Spot,
+    end: Spot,
+}
+
+impl Selection {
+    /// Pela ordem da página.
+    fn sorted(self) -> (Spot, Spot) {
+        (self.start.min(self.end), self.start.max(self.end))
+    }
+}
+
+/// O que se pode escolher nos menus do botão direito.
+mod choice {
+    pub const OPEN: &str = "Abrir a ligação";
+    pub const COPY_LINK: &str = "Copiar o endereço da ligação";
+    pub const COPY: &str = "Copiar";
+    pub const COPY_PAGE: &str = "Copiar o texto todo";
+    pub const COPY_ADDRESS: &str = "Copiar o endereço desta página";
+    pub const BACK: &str = "Voltar atrás";
+    pub const FORWARD: &str = "Andar para a frente";
+    pub const RELOAD: &str = "Pedir a página outra vez";
+    pub const FIND: &str = "Procurar na página";
+}
+
 struct Browser {
     window: Window,
     page: Page,
@@ -176,6 +204,14 @@ struct Browser {
     status: String,
     /// A que altura da barra se agarrou, enquanto se puxa por ela.
     dragging: Option<i32>,
+    selection: Option<Selection>,
+    /// O rato está a escolher texto.
+    selecting: bool,
+    /// Quando e onde foi o último clique no texto, para o duplo clique.
+    last_press: (u64, Spot),
+    /// O menu aberto, e a ligação que estava debaixo do rato.
+    menu: Vec<&'static str>,
+    pointed: Option<usize>,
     closed: bool,
 }
 
@@ -320,6 +356,7 @@ struct Painter<'a> {
     line: &'a Line<'static>,
     size: i32,
     search: &'a Search,
+    selection: Option<(Spot, Spot)>,
 }
 
 impl Painter<'_> {
@@ -343,6 +380,12 @@ impl Painter<'_> {
             }
             match &item.kind {
                 Kind::Text { text, size, bold, color, struck } => {
+                    if let Some((from, to)) = self.selection {
+                        let (start, end) = page::covered(index, text.chars().count(), from, to);
+                        if start < end {
+                            window.fill(item.x + start as i32 * size / 2, y - 1, (end - start) as i32 * size / 2, size + 3, 0xcdc7ff);
+                        }
+                    }
                     window.styled(item.x, y, *size, *color, *bold, text);
                     if item.node.is_some() {
                         window.fill(item.x, y + size * 17 / 20 + 1, item.w, 1, 0xb9b3ee);
@@ -495,6 +538,11 @@ impl Browser {
             size: 16,
             status: String::new(),
             dragging: None,
+            selection: None,
+            selecting: false,
+            last_press: (0, (0, 0)),
+            menu: Vec::new(),
+            pointed: None,
             closed: false,
         };
         browser.page = browser.build(Place::Home, HOME);
@@ -569,6 +617,7 @@ impl Browser {
 
     /// Arruma a página outra vez sem que o que se está a ler fuja do sítio.
     fn arrange_around(&mut self, line: i32) {
+        self.selection = None;
         // O primeiro texto que se vê serve de referência.
         let texts = |layout: &Layout| -> Vec<i32> { layout.items.iter().filter(|item| matches!(item.kind, Kind::Text { .. })).map(|item| item.y).collect() };
         let before = texts(&self.page.layout);
@@ -582,6 +631,7 @@ impl Browser {
     }
 
     fn arrange(&mut self) {
+        self.selection = None;
         let old = self.page.layout.height.max(1);
         self.page.layout = page::arrange(&self.page.document, &self.page.sizes, self.window.width - SCROLL, self.size);
         // As imagens que mudaram de tamanho pedem-se outra vez.
@@ -662,7 +712,7 @@ impl Browser {
     fn draw(&mut self) {
         self.update_search();
         let window = &self.window;
-        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size, search: &self.search }.page();
+        Painter { window, page: &self.page, focus: self.focus, line: &self.line, size: self.size, search: &self.search, selection: self.selection.map(Selection::sorted) }.page();
         window.fill(0, 0, window.width, BAR, PANEL);
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
@@ -717,6 +767,7 @@ impl Browser {
     fn open(&mut self, place: Place, form: Option<String>, fragment: &str) {
         self.focus = Focus::Page;
         self.search = Search::default();
+        self.selection = None;
         self.status = match &place {
             Place::Web(url) => format!("A abrir {}. Escape para desistir.", url.host),
             _ => String::new(),
@@ -815,6 +866,7 @@ impl Browser {
         to.push(core::mem::replace(&mut self.page, page));
         self.focus = Focus::Page;
         self.search = Search::default();
+        self.selection = None;
         self.status.clear();
         self.window.set_title(&title_of(&self.page));
         // A janela pode ter mudado de tamanho entretanto.
@@ -955,15 +1007,121 @@ impl Browser {
                 return self.drag(y);
             }
         }
-        let at = y - BAR + self.page.scroll;
-        let hit = |item: &&Item| (item.x..item.x + item.w).contains(&x) && (item.y - 3..item.y + item.h + 3).contains(&at);
-        let found = self.page.layout.items.iter().filter(|item| item.node.is_some() && item.kind != Kind::Anchor).find(hit);
         self.focus = Focus::Page;
-        match found.map(|item| (item.node.unwrap_or(0), item.kind == Kind::Field)) {
+        self.selection = None;
+        match self.pointed_at(x, y) {
             Some((node, true)) => self.press_field(node),
             Some((node, false)) => self.follow(node),
-            None => Next::Draw,
+            None => {
+                self.press_text(x, y);
+                Next::Draw
+            }
         }
+    }
+
+    /// A ligação ou o campo debaixo do rato, e se é um campo.
+    fn pointed_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
+        let at = y - BAR + self.page.scroll;
+        let hit = |item: &&Item| (item.x..item.x + item.w).contains(&x) && (item.y - 3..item.y + item.h + 3).contains(&at);
+        let found = self.page.layout.items.iter().filter(|item| item.node.is_some() && item.kind != Kind::Anchor).find(hit)?;
+        Some((found.node?, found.kind == Kind::Field))
+    }
+
+    /// Começa a escolher texto. Duas vezes no mesmo sítio escolhe a palavra.
+    fn press_text(&mut self, x: i32, y: i32) {
+        let layout = &self.page.layout;
+        let Some(spot) = page::spot(layout, x, y - BAR + self.page.scroll) else { return };
+        let now = system::time();
+        let (start, end) = if self.last_press.1 == spot && now < self.last_press.0 + 400 { page::word(layout, spot) } else { (spot, spot) };
+        self.last_press = (now, spot);
+        self.selection = Some(Selection { start, end });
+        self.selecting = start == end;
+    }
+
+    fn select_to(&mut self, x: i32, y: i32) -> Next {
+        // Encostado à ponta, a página anda.
+        if y < BAR + 10 {
+            self.scroll_by(-STEP / 2);
+        } else if y > self.window.height - 10 {
+            self.scroll_by(STEP / 2);
+        }
+        let spot = page::spot(&self.page.layout, x, y - BAR + self.page.scroll);
+        if let (Some(end), Some(selection)) = (spot, &mut self.selection) {
+            selection.end = end;
+        }
+        Next::Draw
+    }
+
+    /// O que está escolhido, se houver alguma coisa.
+    fn selected(&self) -> Option<String> {
+        let (from, to) = self.selection?.sorted();
+        Some(page::text_between(&self.page.layout, from, to)).filter(|text| !text.is_empty())
+    }
+
+    fn copy(&mut self, text: Option<String>) {
+        if let Some(text) = text {
+            self.status = String::from(if system::copy(&text).is_ok() { "Copiado." } else { "Isso é grande demais para copiar." });
+        }
+    }
+
+    /// O botão direito: o que se pode fazer com o que está debaixo do rato.
+    fn open_menu(&mut self, x: i32, y: i32) {
+        use choice::*;
+        let mut names = Vec::new();
+        self.pointed = None;
+        if y < BAR {
+            if x >= FIELD_X {
+                self.focus_on(Focus::Address);
+                names.extend([abi::PASTE_LABEL, COPY_ADDRESS]);
+            }
+        } else {
+            match self.pointed_at(x, y) {
+                Some((node, true)) if matches!(page::field(&self.page.document, node), Some(Field::Text | Field::Secret | Field::Area)) => {
+                    self.focus_on(Focus::Field(node));
+                    names.extend([abi::PASTE_LABEL, ""]);
+                }
+                Some((node, false)) => {
+                    self.pointed = Some(node);
+                    names.extend([OPEN, COPY_LINK, ""]);
+                }
+                _ => {}
+            }
+            if self.selected().is_some() {
+                names.extend([COPY, ""]);
+            }
+            names.extend((!self.back.is_empty()).then_some(BACK));
+            names.extend((!self.forward.is_empty()).then_some(FORWARD));
+            names.extend([RELOAD, FIND, "", COPY_PAGE, COPY_ADDRESS]);
+        }
+        if !names.is_empty() {
+            self.window.menu(x, y, &names);
+        }
+        self.menu = names;
+    }
+
+    fn chosen(&mut self, index: usize) -> Next {
+        use choice::*;
+        match self.menu.get(index).copied().unwrap_or("") {
+            OPEN => return self.pointed.map_or(Next::Nothing, |node| self.follow(node)),
+            COPY_LINK => {
+                let link = self.pointed.and_then(|node| self.page.document.nodes[node].attribute("href")).map(str::trim);
+                let full = link.map(|link| self.page.place.join(link).map_or(link.to_string(), |place| place.show()));
+                self.copy(full);
+            }
+            COPY => self.copy(self.selected()),
+            COPY_PAGE => {
+                let all = page::text_between(&self.page.layout, (0, 0), (usize::MAX, usize::MAX));
+                self.copy(Some(all));
+            }
+            COPY_ADDRESS => self.copy(Some(self.page.place.show())),
+            BACK => self.travel(true),
+            FORWARD => self.travel(false),
+            RELOAD => return self.reload(),
+            FIND => self.focus_on(Focus::Find),
+            abi::PASTE_LABEL => return self.key(Key::Ctrl('v')),
+            _ => return Next::Nothing,
+        }
+        Next::Draw
     }
 
     fn drag(&mut self, y: i32) -> Next {
@@ -990,6 +1148,7 @@ impl Browser {
                 self.focus = Focus::Page;
                 self.status.clear();
             }
+            Key::Ctrl('c') if self.focus == Focus::Page => self.copy(self.selected()),
             Key::Ctrl('v') if self.focus != Focus::Page => {
                 let text = system::clipboard();
                 for letter in text.chars() {
@@ -1078,9 +1237,16 @@ impl Browser {
                 abi::EVENT_CLOSE => return,
                 abi::EVENT_KEY => key_of(a as u32).map_or(Next::Nothing, |key| self.key(key)),
                 abi::EVENT_PRESS => self.click(a, b),
+                abi::EVENT_DRAG if self.selecting => self.select_to(a, b),
                 abi::EVENT_DRAG => self.drag(b),
+                abi::EVENT_MENU => {
+                    self.status.clear();
+                    self.open_menu(a, b);
+                    Next::Draw
+                }
+                abi::EVENT_CHOSEN => self.chosen(a as usize),
                 abi::EVENT_RELEASE => {
-                    self.dragging = None;
+                    (self.dragging, self.selecting) = (None, false);
                     Next::Nothing
                 }
                 abi::EVENT_WHEEL => {

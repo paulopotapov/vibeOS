@@ -1,6 +1,7 @@
 //! Os menus que o botão direito abre: onde ficam, que linha está escolhida e como se pintam.
 //! O que cada linha faz é com quem os abre.
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use crate::canvas::{Canvas, Glyphs, Rect, Style};
@@ -12,7 +13,7 @@ const EDGE: i32 = 6;
 pub struct Menu<T> {
     pub area: Rect,
     /// Um nome vazio é só um risco.
-    items: Vec<(&'static str, T)>,
+    items: Vec<(Cow<'static, str>, T)>,
     chosen: Option<usize>,
 }
 
@@ -22,19 +23,20 @@ fn height(name: &str) -> i32 {
 
 impl<T> Menu<T> {
     /// Com o canto em `x, y`, ou mais para dentro se não couber em `limits`.
-    pub fn new(x: i32, y: i32, limits: Rect, items: Vec<(&'static str, T)>) -> Self {
+    pub fn new<N: Into<Cow<'static, str>>>(x: i32, y: i32, limits: Rect, items: Vec<(N, T)>) -> Self {
+        let items: Vec<(Cow<'static, str>, T)> = items.into_iter().map(|(name, what)| (name.into(), what)).collect();
         let letters = items.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0) as i32;
         let (w, h) = (letters * 8 + 44, items.iter().map(|(name, _)| height(name)).sum::<i32>() + 2 * EDGE);
         let area = Rect::new(x.min(limits.right() - w).max(limits.x), y.min(limits.bottom() - h).max(limits.y), w, h);
         Self { area, items, chosen: None }
     }
 
-    fn rows(&self) -> impl Iterator<Item = (usize, &'static str, Rect)> + '_ {
+    fn rows(&self) -> impl Iterator<Item = (usize, &str, Rect)> {
         let mut y = self.area.y + EDGE;
         self.items.iter().enumerate().map(move |(index, (name, _))| {
             let row = Rect::new(self.area.x + EDGE, y, self.area.w - 2 * EDGE, height(name));
             y += row.h;
-            (index, *name, row)
+            (index, &**name, row)
         })
     }
 

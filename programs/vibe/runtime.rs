@@ -102,6 +102,9 @@ struct Runtime {
     keys: Vec<String>,
     /// As que estão em baixo agora.
     held: Vec<String>,
+    /// Os nomes do menu aberto, e o que lá se escolheu nesta imagem.
+    menu: Vec<String>,
+    chosen: String,
     mouse: Mouse,
     sprites: Sprites,
     gui: Gui,
@@ -254,6 +257,8 @@ pub fn prepare(arguments: Vec<String>) {
         program: Program::default(),
         next: None,
         keys: Vec::new(),
+        menu: Vec::new(),
+        chosen: String::new(),
         held: Vec::new(),
         sprites: Sprites::default(),
         gui: Gui::new(),
@@ -1518,6 +1523,7 @@ extern "C" fn frame(milliseconds: i64) -> bool {
     state.mouse.clicked = false;
     state.mouse.wheel = 0;
     state.mouse.right = false;
+    state.chosen.clear();
     let now = system::time();
     let end = (state.last_frame + milliseconds.clamp(0, 60_000) as u64).max(now);
     state.last_frame = end;
@@ -1553,6 +1559,7 @@ extern "C" fn frame(milliseconds: i64) -> bool {
                 (mouse.x, mouse.y, mouse.right) = (a, b, true);
                 break;
             }
+            abi::EVENT_CHOSEN => state.chosen = state.menu.get(a as usize).cloned().unwrap_or_default(),
             abi::EVENT_DRAG => (mouse.x, mouse.y) = (a, b),
             abi::EVENT_RELEASE => (mouse.x, mouse.y, mouse.down) = (a, b, false),
             abi::EVENT_WHEEL => mouse.wheel += i64::from(a),
@@ -1596,6 +1603,23 @@ extern "C" fn mouse_down() -> bool {
 /// Se carregaram no botão direito desde a última imagem.
 extern "C" fn right_clicked() -> bool {
     runtime().mouse.right
+}
+
+/// Abre um menu ao pé do rato. O que se escolher aparece em `chosen`.
+extern "C" fn menu(names: &Object) {
+    // Uma mudança de linha dentro de um nome seria outro nome.
+    let names: Vec<String> = names.values().iter().map(|name| unsafe { (*(*name as *const Object)).text() }.replace('\n', " ")).collect();
+    if names.is_empty() {
+        return;
+    }
+    let state = runtime();
+    let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+    the_window().menu(state.mouse.x, state.mouse.y, &shown);
+    state.menu = names;
+}
+
+extern "C" fn chosen() -> *mut Object {
+    new_text(runtime().chosen.clone())
 }
 
 extern "C" fn mouse_x() -> i64 {

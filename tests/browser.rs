@@ -146,3 +146,31 @@ fn finds_words_in_a_page() {
     assert_eq!(found("inh").len(), 3);
     assert!(found("branco").is_empty() && found("").is_empty() && found("  ").is_empty());
 }
+
+#[test]
+fn takes_text_out_of_a_page() {
+    use crate::page::{spot, text_between, word};
+    let copied = |source: &str, width: i32| {
+        let layout = arrange(&Document::parse(source), &Sizes::new(), width, 16);
+        text_between(&layout, (0, 0), (usize::MAX, usize::MAX))
+    };
+    // As linhas que só mudam por não caberem não contam, nem as letras grossas a meio.
+    let long = "um dois <b>tr</b>ês quatro cinco seis sete oito nove dez onze doze";
+    assert_eq!(copied(long, 200), "um dois três quatro cinco seis sete oito nove dez onze doze");
+    assert_eq!(copied(&"a".repeat(90), 300), "a".repeat(90));
+    assert_eq!(copied("um<br>dois<p>três", 800), "um\ndois\n\ntrês");
+    assert_eq!(copied("<table><tr><td>pão<td>2<tr><td>leite<td>3</table>", 800), "pão\t2\nleite\t3");
+    assert_eq!(copied("<ul><li>a<li>b</ul>", 800), "a\nb");
+
+    let layout = arrange(&Document::parse("<p>Uma frase <b>bem</b> grande<p>outra"), &Sizes::new(), 800, 16);
+    let texts: Vec<usize> = (0..layout.items.len()).filter(|index| matches!(layout.items[*index].kind, Kind::Text { .. })).collect();
+    let first = &layout.items[texts[0]];
+    let at = spot(&layout, first.x + 5 * 8 + 1, first.y + 3).unwrap();
+    assert_eq!(at, (texts[0], 5));
+    let (from, to) = word(&layout, at);
+    assert_eq!(text_between(&layout, from, to), "frase");
+    assert_eq!(text_between(&layout, at, (texts[1], 2)), "rase be");
+    assert_eq!(spot(&layout, 0, 0), Some((texts[0], 0)));
+    assert_eq!(spot(&layout, 0, 5000), Some((*texts.last().unwrap(), 5)));
+    assert_eq!(spot(&arrange(&Document::parse(""), &Sizes::new(), 800, 16), 5, 5), None);
+}

@@ -2,6 +2,7 @@
 //! na sua tarefa e pinta a sua folha; só esta tarefa mexe no ecrã. Se uma app
 //! encravar, as outras e o rato continuam.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
@@ -71,6 +72,8 @@ pub enum Event {
     Menu(i32, i32),
     /// O que se escolheu num menu.
     Chosen(&'static str),
+    /// O mesmo, pelo número da linha: é o que os programas recebem.
+    Picked(usize),
     Drag(i32, i32),
     Release(i32, i32),
     /// Para cima é positivo.
@@ -810,7 +813,7 @@ impl Desktop {
         }
     }
 
-    fn open_menu(&mut self, (x, y): (i32, i32), limits: Rect, items: Vec<(&'static str, Action)>) {
+    fn open_menu<N: Into<Cow<'static, str>>>(&mut self, (x, y): (i32, i32), limits: Rect, items: Vec<(N, Action)>) {
         self.damage_menu();
         self.menu = Some(Menu::new(x, y, limits, items));
         self.damage_menu();
@@ -1431,13 +1434,13 @@ impl Window {
 
     /// Abre um menu com o canto neste sítio da janela. Cada linha diz o que a janela recebe se
     /// a escolherem; um nome vazio é um risco.
-    pub fn menu(&self, x: i32, y: i32, items: &[(&'static str, Event)]) {
+    pub fn menu<N: Into<Cow<'static, str>> + Clone>(&self, x: i32, y: i32, items: &[(N, Event)]) {
         self.with(|desktop, index| {
             let window = &desktop.windows[index];
             // Enquanto a app pensava, pode ter-se passado para outra.
             if index + 1 == desktop.windows.len() && window.table == desktop.table {
                 let place = (window.area.x + x, window.area.y + y);
-                let items = items.iter().map(|(name, event)| (*name, Action::Send(self.id, *event))).collect();
+                let items = items.iter().map(|(name, event)| (name.clone(), Action::Send(self.id, *event))).collect();
                 desktop.open_menu(place, desktop.free_area(), items);
             }
         });

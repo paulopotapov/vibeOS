@@ -177,6 +177,26 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.keys("esc")
         eventually("Escape apaga tudo", lambda: marked(0xFFB84D) == 0)
 
+        PAGES["/texto"] = ("text/html", "<p>Uma frase bonita<p><form action=/procura><input name=q></form><p><a href=/longa>longe</a>")
+        went("uma página com texto", "/texto", lambda: address(f"{home}/texto"))
+        field = lambda: vm.picture().find(0xA9AFC2)
+        # O menu abre com o canto no rato: a primeira linha fica logo por baixo.
+        pick = lambda left, top, row=0: (vm.right(left, top), time.sleep(0.3), vm.click(left + 40, top + 20 + 28 * row), time.sleep(0.3))
+        # Da segunda palavra até ao fim.
+        vm.drag((x + 44 + 4 * 8, y + 78), (x + 500, y + 78))
+        eventually("arrastar escolhe texto", lambda: vm.picture().count(0xCDC7FF, (x, y + 46, 900, 80)) > 300)
+        vm.keys("ctrl-c")
+        left, top = field()
+        pick(left + 20, top + 10)
+        went("copia-se, e cola-se com o botão direito", "/procura?q=frase+bonita", lambda: vm.keys("ret"))
+        vm.keys("backspace")
+        time.sleep(0.3)
+        left, top = vm.picture().find(LINK)
+        pick(left + 5, top - 5, 1)
+        vm.keys("tab", "ctrl-u", "ctrl-v")
+        went("copia-se o endereço de uma ligação", f"/procura?q=http%3A%2F%2F{home.replace(':', '%3A')}%2Flonga", lambda: vm.keys("ret"))
+        vm.keys("backspace")
+
         went("https", "/", lambda: address(f"https://{secure}/"))
         check("mostra que é seguro", vm.picture().count(GOOD, bar) > 8 and vm.picture().count(WARNING, bar) == 0)
 

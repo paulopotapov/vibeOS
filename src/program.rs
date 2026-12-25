@@ -5,6 +5,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::Cell;
 use core::fmt::Write;
 use core::mem::ManuallyDrop;
@@ -103,6 +104,12 @@ pub struct Program {
     pub history: History,
     /// Acabaram de carregar em Ctrl+V na janela dele.
     pub can_paste: bool,
+    /// Acabaram de carregar em Ctrl+C, ou de escolher algo num menu dele.
+    pub can_copy: bool,
+    /// Já pode abrir um menu, porque houve um clique.
+    pub can_ask: bool,
+    /// Os nomes do último menu que abriu.
+    pub menu: Vec<String>,
     /// Para saber onde gasta o tempo.
     pub watch: Option<Watch>,
     entry: usize,
@@ -156,6 +163,9 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         rights,
         history: History::EMPTY,
         can_paste: false,
+        can_copy: false,
+        can_ask: false,
+        menu: Vec::new(),
         watch: None,
         entry: program.entry,
         heap_end: HEAP,

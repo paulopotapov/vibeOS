@@ -775,6 +775,21 @@ def pulled(vm: Desktop) -> None:
     close(vm, "Terminal")
 
 
+def menus(vm: Desktop) -> None:
+    """Um programa .vibe com um menu dele no botão direito."""
+    vm.save("menu.vibe", 'let cor = 0x123456\nwindow("Menu", 300, 200)\nwhile frame(16) {\nclear(cor)\nif right_clicked() { menu(["Azul", "", "Verde"]) }\nmatch chosen() {\n"Azul" => cor = 0x2060c0\n"Verde" => cor = 0x20c060\n}\n}')
+    vm.run("pin menu.vibe")
+    x, y = opening(vm, "vibe", lambda: vm.click(1280 // 2 + len(APPS) * 60 // 2 + 6, 756))
+    seen = lambda color: vm.picture().at(x + 10, y + 100) == color
+    for row, color in ((20, 0x2060C0), (20 + 28 + 9, 0x20C060)):
+        vm.right(x + 60, y + 40)
+        time.sleep(0.2)
+        vm.click(x + 60 + 30, y + 40 + row)
+        eventually("o que se escolhe chega ao programa", lambda: seen(color))
+    close(vm, "vibe")
+    vm.run("unpin menu.vibe")
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -839,6 +854,7 @@ def main() -> None:
         values(vm)
         swapped(vm)
         pulled(vm)
+        menus(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

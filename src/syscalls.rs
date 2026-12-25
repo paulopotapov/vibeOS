@@ -22,6 +22,7 @@ use crate::terminal::{self, Keyboard};
 use crate::{clipboard, clock, files, random, scheduler, sound};
 
 /// O maior texto, nome ou bocado de ficheiro que se aceita de uma vez.
+const MAX_COPY: usize = 1 << 20;
 const MAX_TEXT: usize = 64 << 10;
 const MAX_FILE: usize = 16 << 20;
 
@@ -193,6 +194,16 @@ pub fn answer(frame: &mut Frame) -> i64 {
             program.give(text.as_bytes(), a, b).map(|len| len.min(b as i64))
         }
         PASTE => Err(REFUSED),
+        COPY if program.can_copy => {
+            program.can_copy = false;
+            // Uma página inteira ainda é bastante texto.
+            program.copy(a, b, MAX_COPY).and_then(|text| {
+                *clipboard::open() = String::from_utf8(text).map_err(|_| BAD_ARGUMENT)?;
+                Ok(0)
+            })
+        }
+        COPY => Err(REFUSED),
+        WINDOW_MENU => window_menu(program, a, b, (c, d)),
         FOLDER => program.path(a, b).and_then(|path| {
             permissions::check(program, Wish::Write(&path))?;
             files::with(|fs| fs.make_directory(&path)).map_err(code)?;
@@ -339,10 +350,16 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
     let window = program.window()?;
     let happened = window.wait_unless(Some(timeout.min(1 << 40)), scheduler::is_doomed);
     program.can_paste |= matches!(happened, Some(Event::Key(Key::Ctrl('v'), _)));
+    program.can_copy |= matches!(happened, Some(Event::Key(Key::Ctrl('c' | 'x'), _) | Event::Picked(_)));
+    program.can_ask |= matches!(happened, Some(Event::Press(..) | Event::Menu(..)));
+    if let Some(Event::Picked(index)) = happened {
+        program.can_paste |= program.menu.get(index).is_some_and(|name| name == PASTE_LABEL);
+    }
     let window = program.window()?;
     let event = match happened {
-        // Os programas não abrem menus.
+        // Só as apps do sistema recebem o nome.
         None | Some(Event::Chosen(_)) => 0,
+        Some(Event::Picked(index)) => event(EVENT_CHOSEN, index as i32, 0),
         Some(Event::Menu(x, y)) => event(EVENT_MENU, x, y),
         Some(Event::Key(key, shift)) => event(EVENT_KEY, key_number(key) as i32, shift.into()),
         Some(Event::Lift(key)) => event(EVENT_LIFT, key_number(key) as i32, 0),
@@ -357,6 +374,24 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
         Some(Event::Close) => event(EVENT_CLOSE, 0, 0),
     };
     Ok(event as i64)
+}
+
+fn window_menu(program: &mut Program, x: u64, y: u64, (names, len): (u64, u64)) -> Answer {
+    const MOST: usize = 24;
+    let names: Vec<String> = program.text(names, len)?.lines().map(|name| clean_title(name).chars().take(48).collect()).collect();
+    let (Ok(x), Ok(y)) = (i32::try_from(x as i64), i32::try_from(y as i64)) else { return Err(BAD_ARGUMENT) };
+    if !(1..=MOST).contains(&names.len()) || x.abs().max(y.abs()) > 10_000 {
+        return Err(BAD_ARGUMENT);
+    }
+    program.window()?;
+    // Um menu fica com o rato e o teclado: só aparece a quem acabou de carregar.
+    if !core::mem::take(&mut program.can_ask) {
+        return Err(REFUSED);
+    }
+    let items: Vec<(String, Event)> = names.iter().enumerate().map(|(index, name)| (name.clone(), Event::Picked(index))).collect();
+    program.window()?.menu(x, y, &items);
+    program.menu = names;
+    Ok(0)
 }
 
 fn key_number(key: Key) -> u32 {

@@ -59,8 +59,9 @@ pub const NET_ACCEPT: u64 = 22;
 /// window_title(título, tamanho): muda o título da janela.
 pub const WINDOW_TITLE: u64 = 23;
 /// paste(destino, espaço): o que está copiado. Só responde uma vez, depois de um Ctrl+V:
-/// um programa não pode andar a espreitar.
+/// um programa não pode andar a espreitar. Escolher `PASTE_LABEL` num menu vale o mesmo.
 pub const PASTE: u64 = 24;
+pub const PASTE_LABEL: &str = "Colar";
 /// folder(nome, tamanho): cria uma pasta.
 pub const FOLDER: u64 = 25;
 
@@ -90,6 +91,14 @@ pub const REPORT: u64 = 30;
 /// número da linha onde se fizeram, um espaço e o valor. O Editor mostra-as. Devolve 1 se os
 /// ficheiros do programa mudaram desde a última vez.
 pub const VALUES: u64 = 33;
+
+/// window_menu(x, y, nomes, tamanho): abre um menu com o canto aí. Um nome por linha; uma
+/// linha vazia é um risco. A resposta vem num `EVENT_CHOSEN`. Só depois de um clique ou do
+/// botão direito, e uma vez por cada um.
+pub const WINDOW_MENU: u64 = 34;
+/// copy(texto, tamanho): deixa-o copiado, para colar noutro sítio. Só responde uma vez,
+/// depois de um Ctrl+C ou de se escolher algo num menu.
+pub const COPY: u64 = 35;
 
 /// given(destino, espaço): mais um bocado do que o comando anterior mostrou, se este
 /// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
@@ -169,6 +178,7 @@ pub const EVENT_RESIZED: u64 = 6; // a: largura; b: altura
 pub const EVENT_CLOSE: u64 = 7;
 pub const EVENT_LIFT: u64 = 8; // a: a tecla que se largou
 pub const EVENT_MENU: u64 = 9; // o botão direito; a: x; b: y
+pub const EVENT_CHOSEN: u64 = 10; // o que se escolheu num menu; a: o número da linha, a contar do zero
 
 pub const fn event(kind: u64, a: i32, b: i32) -> u64 {
     const MASK: u64 = (1 << 28) - 1;

@@ -175,6 +175,12 @@ pub fn clipboard() -> String {
     String::from_utf8_lossy(&data).into_owned()
 }
 
+/// Deixa este texto copiado. Só funciona logo a seguir a um Ctrl+C ou a uma escolha num menu.
+#[allow(dead_code)]
+pub fn copy(text: &str) -> Result<(), i64> {
+    check(call(COPY, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).map(drop)
+}
+
 /// Toca estas notas, sem esperar que acabem.
 pub fn play_tones(tones: &[abi::Tone]) -> Result<(), i64> {
     check(call(SOUND_TONES, [tones.as_ptr() as u64, tones.len() as u64, 0, 0, 0, 0])).map(drop)
@@ -283,6 +289,13 @@ impl Window {
 
     pub fn set_title(&self, title: &str) {
         call(WINDOW_TITLE, [title.as_ptr() as u64, title.len() as u64, 0, 0, 0, 0]);
+    }
+
+    /// Abre um menu neste sítio. A resposta é um `EVENT_CHOSEN` com o número da linha.
+    #[allow(dead_code)]
+    pub fn menu(&self, x: i32, y: i32, names: &[&str]) {
+        let names = names.join("\n");
+        call(WINDOW_MENU, [i64::from(x) as u64, i64::from(y) as u64, names.as_ptr() as u64, names.len() as u64, 0, 0]);
     }
 
     pub fn show(&self) {

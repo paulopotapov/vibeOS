@@ -40,6 +40,9 @@ pub struct Item {
     /// O nó da ligação, do campo ou do sítio com nome.
     pub node: Option<usize>,
     pub kind: Kind,
+    /// O que há entre isto e a linha de cima: nada se for uma palavra partida, um espaço se a
+    /// linha só mudou por não caber mais, ou então uma mudança de linha a sério.
+    pub before: &'static str,
 }
 
 #[derive(Default)]
@@ -203,6 +206,8 @@ struct Flow<'a> {
     right: i32,
     y: i32,
     line: Vec<Piece>,
+    /// O `before` do que está nesta linha.
+    before: &'static str,
     x: i32,
     /// Há um espaço por pôr antes da próxima palavra.
     space: bool,
@@ -240,6 +245,7 @@ pub fn arrange(document: &Document, sizes: &Sizes, page_width: i32, base: i32) -
         top: MARGIN,
         lists: 0,
         line: Vec::new(),
+        before: "\n",
         x: left,
         space: false,
         gap: 0,
@@ -309,7 +315,7 @@ impl Flow<'_> {
             "hr" => {
                 self.space_out(base / 2);
                 self.start_line();
-                self.items.push(Item { x: self.left, y: self.y, w: self.right - self.left, h: 1, node: None, kind: Kind::Fill(colors::LINE) });
+                self.items.push(Item { x: self.left, y: self.y, w: self.right - self.left, h: 1, node: None, kind: Kind::Fill(colors::LINE), before: "\n" });
                 self.y += 1;
                 self.gap = base / 2;
             }
@@ -380,7 +386,7 @@ impl Flow<'_> {
                 self.begin_here();
                 let (first, top, left) = (self.items.len(), self.y, self.left);
                 self.block(index, 0, base * 5 / 4);
-                let bar = Item { x: left, y: top, w: 3, h: self.y - top, node: None, kind: Kind::Fill(colors::LINE) };
+                let bar = Item { x: left, y: top, w: 3, h: self.y - top, node: None, kind: Kind::Fill(colors::LINE), before: "\n" };
                 self.items.insert(first, bar);
                 self.gap = base * 3 / 4;
             }
@@ -398,7 +404,7 @@ impl Flow<'_> {
                 self.finish_line();
                 self.y += 8;
                 (self.left, self.right, self.x) = (left, right, left);
-                let area = Item { x: left, y: top, w: right - left, h: self.y - top, node: None, kind: Kind::Fill(colors::BOX) };
+                let area = Item { x: left, y: top, w: right - left, h: self.y - top, node: None, kind: Kind::Fill(colors::BOX), before: "\n" };
                 self.items.insert(first, area);
                 self.gap = base * 3 / 4;
             }
@@ -445,7 +451,7 @@ impl Flow<'_> {
         }
         if node.attribute("id").is_some() || node.name == "a" && node.attribute("name").is_some() {
             let y = self.y + self.gap;
-            self.items.push(Item { x: 0, y, w: 0, h: 0, node: Some(index), kind: Kind::Anchor });
+            self.items.push(Item { x: 0, y, w: 0, h: 0, node: Some(index), kind: Kind::Anchor, before: "\n" });
         }
         match (css.split_once("text-align:"), node.attribute("align")) {
             (Some((_, align)), _) => self.style.centered = align.starts_with("center"),
@@ -488,12 +494,12 @@ impl Flow<'_> {
         let Some(line) = self.items[first..].iter().find(|item| item.kind != Kind::Anchor && item.y >= top) else { return };
         let (y, h) = (line.y, line.h);
         let mark = match number {
-            None => Item { x: left + base * 3 / 4, y: y + h * 9 / 16, w: 2, h: 0, node: None, kind: Kind::Dot },
+            None => Item { x: left + base * 3 / 4, y: y + h * 9 / 16, w: 2, h: 0, node: None, kind: Kind::Dot, before: "\n" },
             Some(number) => {
                 let text = alloc::format!("{number}.");
                 let w = width(&text, base);
                 let kind = Kind::Text { text, size: base, bold: false, color: colors::DIM, struck: false };
-                Item { x: (left + base * 5 / 4 - w).max(0), y: y + (h - base).max(0) * 3 / 4, w, h: base, node: None, kind }
+                Item { x: (left + base * 5 / 4 - w).max(0), y: y + (h - base).max(0) * 3 / 4, w, h: base, node: None, kind, before: "\n" }
             }
         };
         self.items.insert(first, mark);
@@ -533,9 +539,16 @@ impl Flow<'_> {
         let quarters = if quarters.clone().any(|quarters| quarters == 4) { 4 } else { quarters.min().unwrap_or(3) };
         for piece in line {
             let y = self.y + (height - tallest) / 2 + (tallest - piece.h) * quarters / 4;
-            self.items.push(Item { x: piece.x + shift, y, w: piece.w, h: piece.h, node: piece.node, kind: piece.kind });
+            self.items.push(Item { x: piece.x + shift, y, w: piece.w, h: piece.h, node: piece.node, kind: piece.kind, before: self.before });
         }
         self.y += height;
+        self.before = "\n";
+    }
+
+    /// Acaba uma linha que continua na de baixo.
+    fn wrap(&mut self, between: &'static str) {
+        self.finish_line();
+        self.before = between;
     }
 
     /// Muda de linha, mesmo que ela esteja vazia.
@@ -581,7 +594,7 @@ impl Flow<'_> {
             let room = (self.right - self.x - space) / step;
             let count = rest.chars().count() as i32;
             if count > room && !self.line.is_empty() && !style.exact {
-                self.finish_line();
+                self.wrap(" ");
                 continue;
             }
             // Uma palavra maior do que a linha parte-se onde for preciso.
@@ -590,7 +603,7 @@ impl Flow<'_> {
             self.add_text(&rest[..end], space > 0);
             rest = &rest[end..];
             if !rest.is_empty() {
-                self.finish_line();
+                self.wrap("");
             }
         }
     }
@@ -648,7 +661,7 @@ impl Flow<'_> {
     fn add_box(&mut self, w: i32, h: i32, node: Option<usize>, kind: Kind) {
         let space = if self.space && !self.line.is_empty() { self.base / 2 } else { 0 };
         if self.x + space + w > self.right && !self.line.is_empty() {
-            self.finish_line();
+            self.wrap(" ");
         } else {
             self.x += space;
         }
@@ -754,6 +767,7 @@ impl Flow<'_> {
             right: w.max(8),
             y: 0,
             line: Vec::new(),
+            before: "\n",
             x: 0,
             space: false,
             gap: 0,
@@ -810,6 +824,67 @@ pub struct Mark {
     pub from: usize,
     pub to: usize,
     pub number: usize,
+}
+
+/// Um sítio no texto da página: o item, e quantas letras dele ficam para trás.
+pub type Spot = (usize, usize);
+
+/// O sítio do texto mais perto deste ponto da página.
+pub fn spot(layout: &Layout, x: i32, y: i32) -> Option<Spot> {
+    let away = |from: i32, size: i32, at: i32| (from - at).max(at - from - size).max(0);
+    let texts = layout.items.iter().enumerate().filter_map(|(index, item)| match &item.kind {
+        Kind::Text { text, size, .. } => Some((index, item, text, *size)),
+        _ => None,
+    });
+    // Primeiro a linha, e só depois o sítio dela.
+    let (index, item, text, size) = texts.min_by_key(|(_, item, ..)| (away(item.y - 2, item.h + 4, y), away(item.x, item.w, x)))?;
+    let column = match y {
+        _ if y < item.y - item.h => 0,
+        _ if y > item.y + 2 * item.h => usize::MAX,
+        _ => ((x - item.x + size / 4) / (size / 2)).max(0) as usize,
+    };
+    Some((index, column.min(text.chars().count())))
+}
+
+/// A palavra que está neste sítio.
+pub fn word(layout: &Layout, (index, column): Spot) -> (Spot, Spot) {
+    let Some(Item { kind: Kind::Text { text, .. }, .. }) = layout.items.get(index) else { return ((index, column), (index, column)) };
+    let letters: Vec<char> = text.chars().collect();
+    let column = column.min(letters.len());
+    let from = letters[..column].iter().rposition(|letter| !letter.is_alphanumeric()).map_or(0, |at| at + 1);
+    let to = letters[column..].iter().position(|letter| !letter.is_alphanumeric()).map_or(letters.len(), |at| column + at);
+    ((index, from), (index, to))
+}
+
+/// De que letra a que letra deste item vai o que está entre dois sítios.
+pub fn covered(index: usize, count: usize, from: Spot, to: Spot) -> (usize, usize) {
+    let start = if index == from.0 { from.1 } else { 0 };
+    let end = if index == to.0 { to.1.min(count) } else { count };
+    if (from.0..=to.0).contains(&index) { (start.min(end), end) } else { (0, 0) }
+}
+
+/// O texto entre dois sítios, com as linhas como a página as quis. As colunas das tabelas
+/// ficam separadas por tabulações, como a Folha as percebe.
+pub fn text_between(layout: &Layout, from: Spot, to: Spot) -> String {
+    let mut out = String::new();
+    let mut last: Option<&Item> = None;
+    for (index, item) in layout.items.iter().enumerate().take(to.0.saturating_add(1)).skip(from.0) {
+        let Kind::Text { text, size, .. } = &item.kind else { continue };
+        if let Some(last) = last {
+            let beside = last.y < item.y + item.h && item.y < last.y + last.h && last.x + last.w <= item.x;
+            out.push_str(match item.x - last.x - last.w {
+                0 if beside => "",
+                gap if beside && gap < *size => " ",
+                _ if beside => "\t",
+                _ if item.before == "\n" && item.y - last.y - last.h > size * 3 / 4 => "\n\n",
+                _ => item.before,
+            });
+        }
+        let (start, end) = covered(index, text.chars().count(), from, to);
+        out.extend(text.chars().take(end).skip(start));
+        last = Some(item);
+    }
+    out
 }
 
 /// Procura na página, sem ligar a maiúsculas nem a mudanças de linha.

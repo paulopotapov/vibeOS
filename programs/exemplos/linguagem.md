@@ -194,4 +194,6 @@ Imagens: draw("nave.png", x, y) desenha um ficheiro PNG, JPEG ou GIF, que se pro
 Teclas: key() dá a próxima, ou "" se não houver: "a", " ", "left", "enter", ...
   held("left") diz se uma está em baixo agora; é o melhor para andar num jogo
 Rato: clicked() right_clicked() mouse_down() mouse_x() mouse_y() wheel()
+Menus: if right_clicked() { menu(["Abrir", "", "Apagar"]) } abre um ao pé do rato, e chosen()
+  dá o que se escolheu, ou "" se nada. Um nome vazio é um risco
 Tamanho: width() height()
