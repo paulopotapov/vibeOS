@@ -739,7 +739,7 @@ impl State {
         let here = path.rsplit_once('/').is_some_and(|(folder, _)| fs::clean(folder) == self.folder);
         match files::with(|fs| fs.stat(&path)) {
             Ok(_) if here && path.ends_with(".md") => self.go_to(share::last_name(&path).trim_end_matches(".md")),
-            Ok(node) if node.kind == FileKind::Directory => self.complain("Isso é uma pasta; abre-a em Ficheiros."),
+            Ok(node) if node.kind == FileKind::Directory => super::start(super::FILES, Some(&path)),
             Ok(_) if path.ends_with(".vibe") => super::run_program(&path),
             Ok(_) => super::open_file(&path),
             Err(error) => self.complain(&alloc::format!("{path}: {}", files::explain(error))),

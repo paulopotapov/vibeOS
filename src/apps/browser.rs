@@ -451,10 +451,12 @@ fn draw_version(canvas: &mut Canvas, glyphs: &mut Glyphs, version: &Version, y: 
     canvas.text(glyphs, x + 20, y + 6, &version.label, Style::new(16, theme::TEXT));
 }
 
-pub extern "C" fn run(_: usize) {
+/// Pode vir com a pasta por onde começar.
+pub extern "C" fn run(argument: usize) {
+    let directory = super::take_path(argument).unwrap_or_else(|| "/".to_string());
     let Some(mut window) = Window::open("Ficheiros", 700, 460) else { return };
     let mut state = State {
-        directory: "/".to_string(),
+        directory,
         entries: Vec::new(),
         versions: Vec::new(),
         place: Place::Files,

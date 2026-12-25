@@ -484,6 +484,36 @@ def notes(vm: Desktop) -> None:
     check("fechar também guarda", "- [ ] x" in file("compras de hoje"))
 
 
+def search(vm: Desktop) -> None:
+    """Ctrl+Espaço procura em todo o lado."""
+    looking = lambda: "Procurar" in vm.run("tasks")
+    def look(text: str) -> None:
+        vm.keys("ctrl-spc")
+        eventually("abre a procura", looking)
+        vm.type(text)
+        time.sleep(0.5)
+    vm.save("receita.txt", "Bolo da avó: quatro ovos e chocolate")
+    look("calcul\n")
+    eventually("Enter abre uma app", lambda: "Calculadora" in vm.run("tasks") and not looking())
+    look("6-48")
+    vm.keys("ret")
+    eventually("ou copia uma conta", lambda: not looking())
+    vm.keys("ctrl-v")
+    time.sleep(0.2)
+    close(vm, "Calculadora")
+    look("chocolate\n")
+    eventually("encontra o que está escrito num ficheiro", lambda: "Editor" in vm.run("tasks"))
+    vm.keys("ctrl-a", "ctrl-v", "ctrl-s")
+    eventually("e a conta cola-se", lambda: vm.run("cat receita.txt") == "-42\n")
+    close(vm, "Editor")
+    look("receita")
+    vm.keys("ctrl-spc")
+    eventually("a mesma tecla fecha-a", lambda: not looking())
+    look("exemplos")
+    vm.click(20, 500)
+    eventually("carregar fora também", lambda: not looking())
+
+
 def shared(qemu: str, image: str, folder: str) -> None:
     """A pasta partilhada com o computador, na janela dos Ficheiros."""
     outside = Path(folder) / "partilha"
@@ -596,6 +626,7 @@ def main() -> None:
         photograph(vm)
         sheet(vm)
         notes(vm)
+        search(vm)
         snake(vm)
         preferences(vm)
         memory(vm)

@@ -13,6 +13,7 @@ mod notes;
 mod paint;
 mod preferences;
 pub mod question;
+mod search;
 mod sheet;
 mod snake;
 mod terminal;
@@ -26,6 +27,7 @@ use alloc::vec::Vec;
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::theme;
 use crate::fs::{Error, Node};
+use crate::picture::Picture;
 use crate::{files, log, scheduler};
 
 /// O desenho de um ícone: letras ou uma função que o pinta.
@@ -58,9 +60,11 @@ pub const APPS: [App; 12] = [
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
     App { name: "Definições", run: preferences::run, colors: (0x9aa3bd, 0x4c546e), symbol: Symbol::Drawing(preferences::draw_icon) },
 ];
+const FILES: usize = 0;
 const INTERNET: usize = 1;
 const EDITOR: usize = 2;
 const TERMINAL: usize = 3;
+const CALCULATOR: usize = 4;
 const SHEET: usize = 5;
 const NOTES: usize = 6;
 const PAINT: usize = 7;
@@ -79,9 +83,30 @@ impl App {
     }
 }
 
+/// O ícone de uma app noutro tamanho, sobre um fundo desta cor.
+fn small_icon(glyphs: &mut Glyphs, index: usize, size: i32, paper: Color) -> Canvas {
+    const FULL: i32 = 48;
+    let mut canvas = Canvas::new(FULL, FULL);
+    canvas.fill(canvas.bounds(), paper);
+    APPS[index].draw_icon(&mut canvas, glyphs, Rect::new(0, 0, FULL, FULL));
+    let pixels = canvas.into_pixels().into_iter().map(|dot| dot | 0xff00_0000).collect();
+    let picture = Picture { width: FULL as usize, height: FULL as usize, pixels };
+    Canvas::from_pixels(size, size, picture.scaled(size as usize, size as usize, paper))
+}
+
 /// Abre a app com este número na lista.
 pub fn launch(index: usize) {
     start(index, None);
+}
+
+/// Abre a janela que procura em todo o lado.
+pub fn search() {
+    scheduler::spawn("Procurar", run_search, 0);
+}
+
+extern "C" fn run_search(_: usize) {
+    scheduler::set_expendable();
+    search::run();
 }
 
 /// Abre a app com este nome, sem ligar a maiúsculas. Falso se não houver.
@@ -90,10 +115,10 @@ pub fn launch_named(name: &str) -> bool {
     index.map(launch).is_some()
 }
 
-/// Abre um ficheiro na app que o entende.
-pub fn open_file(path: &str) {
+/// A app que entende um ficheiro com este nome.
+fn app_for(path: &str) -> usize {
     let name = path.to_lowercase();
-    let app = match name.rsplit_once('.') {
+    match name.rsplit_once('.') {
         Some((_, "bmp")) => PAINT,
         Some((_, "csv" | "tsv")) => SHEET,
         Some((_, "md")) => NOTES,
@@ -101,8 +126,12 @@ pub fn open_file(path: &str) {
         Some((_, "musica")) => MUSIC,
         Some((_, "wav")) => TERMINAL,
         _ => EDITOR,
-    };
-    start(app, Some(path));
+    }
+}
+
+/// Abre um ficheiro na app que o entende.
+pub fn open_file(path: &str) {
+    start(app_for(path), Some(path));
 }
 
 /// Abre um endereço no navegador.

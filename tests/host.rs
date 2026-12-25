@@ -40,6 +40,8 @@ mod pipes;
 mod completion;
 #[path = "../src/share/ninep.rs"]
 mod ninep;
+#[path = "../src/search.rs"]
+mod search;
 #[path = "../src/notes.rs"]
 mod notes;
 #[path = "../src/sheet.rs"]

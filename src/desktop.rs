@@ -49,6 +49,8 @@ const MIN_WIDTH: i32 = 220;
 const MIN_HEIGHT: i32 = 140;
 /// Canto onde se agarra para mudar o tamanho.
 const GRIP: i32 = 16;
+/// O número da tecla de espaço.
+const SPACE: u16 = 57;
 
 pub type WindowId = u32;
 
@@ -82,23 +84,40 @@ struct WindowState {
     closing: bool,
     /// Onde estava antes de ocupar o ecrã todo.
     small: Option<Rect>,
+    /// Sem barra do título, e fecha-se assim que se carrega fora dela.
+    bare: bool,
+}
+
+/// O que o rato ou o teclado pedem e que não é para uma janela.
+enum Order {
+    App(usize),
+    Search,
 }
 
 impl WindowState {
     fn frame(&self) -> Rect {
+        if self.bare {
+            return self.area;
+        }
         Rect::new(self.area.x, self.area.y - TITLE_HEIGHT, self.area.w, self.area.h + TITLE_HEIGHT)
     }
 
     fn title_bar(&self) -> Rect {
-        Rect { h: TITLE_HEIGHT, ..self.frame() }
+        Rect { h: if self.bare { 0 } else { TITLE_HEIGHT }, ..self.frame() }
     }
 
     /// Botão de fechar e botão de ocupar o ecrã.
     fn buttons(&self) -> [Rect; 2] {
+        if self.bare {
+            return [Rect::default(); 2];
+        }
         [18, 40].map(|x| Rect::new(self.area.x + x - 9, self.area.y - TITLE_HEIGHT / 2 - 9, 18, 18))
     }
 
     fn grip(&self) -> Rect {
+        if self.bare {
+            return Rect::default();
+        }
         Rect::new(self.area.right() - GRIP, self.area.bottom() - GRIP, GRIP + 4, GRIP + 4)
     }
 
@@ -386,9 +405,12 @@ extern "C" fn run(parts: usize) {
         }
         let mut events = Vec::new();
         inputs.iter_mut().for_each(|source| source.read(|event| events.push(event)));
-        let launches: Vec<usize> = events.into_iter().filter_map(|event| with(|desktop| desktop.handle(event))?).collect();
-        for app in launches {
-            apps::launch(app);
+        let orders: Vec<Order> = events.into_iter().filter_map(|event| with(|desktop| desktop.handle(event))?).collect();
+        for order in orders {
+            match order {
+                Order::App(index) => apps::launch(index),
+                Order::Search => apps::search(),
+            }
         }
         if let Some(new) = NEW_WALLPAPER.lock().take() {
             wallpaper = new;
@@ -506,9 +528,15 @@ impl Desktop {
         }
     }
 
-    /// Devolve o número da app a abrir, se foi isso que pediram.
-    fn handle(&mut self, input: Input) -> Option<usize> {
+    /// A janela da frente, se for das que não têm barra.
+    fn bare(&mut self) -> Option<&mut WindowState> {
+        self.windows.last_mut().filter(|window| window.bare)
+    }
+
+    /// Devolve o que se pediu e que não é para nenhuma janela.
+    fn handle(&mut self, input: Input) -> Option<Order> {
         match input {
+            Input::Key(SPACE, true) if self.keyboard.ctrl => return self.search(),
             Input::Key(code, down) => self.key(code, down),
             Input::MoveTo(x, y) => {
                 let scale = |value: Option<i32>, size: i32, old: i32| {
@@ -534,6 +562,17 @@ impl Desktop {
         None
     }
 
+    /// Abre a janela de procurar, ou fecha-a se já lá estiver.
+    fn search(&mut self) -> Option<Order> {
+        match self.bare() {
+            Some(window) => {
+                window.send(Event::Close);
+                None
+            }
+            None => Some(Order::Search),
+        }
+    }
+
     fn key(&mut self, code: u16, down: bool) {
         const F4: u16 = 62;
         const F12: u16 = 88;
@@ -544,7 +583,7 @@ impl Desktop {
             }
             return;
         }
-        if let (true, true, Some(last)) = (down, self.keyboard.alt, self.windows.len().checked_sub(1)) {
+        if let (true, true, Some(last)) = (down, self.keyboard.alt, self.windows.iter().rposition(|window| !window.bare)) {
             let (up, left, right, below) = (103, 105, 106, 108);
             let side = [(up, Side::Everything), (left, Side::Left), (right, Side::Right)].into_iter().find(|(key, _)| *key == code);
             if let Some((_, side)) = side {
@@ -563,7 +602,9 @@ impl Desktop {
         let keys = self.keyboard.press(code, down);
         let shift = self.keyboard.shift;
         if down && self.keyboard.alt && code == keyboard::TAB {
-            if self.windows.len() > 1 {
+            if let Some(window) = self.bare() {
+                window.send(Event::Close);
+            } else if self.windows.len() > 1 {
                 self.raise(0);
             }
             return;
@@ -659,15 +700,21 @@ impl Desktop {
         self.damage_window(index);
     }
 
-    fn press(&mut self) -> Option<usize> {
+    fn press(&mut self) -> Option<Order> {
         let (x, y) = self.pointer;
+        if self.logo().contains(x, y) {
+            return self.search();
+        }
+        if let Some(window) = self.bare().filter(|window| !window.area.contains(x, y)) {
+            window.send(Event::Close);
+        }
         if self.volume_area().contains(x, y) {
             let (volume, muted) = sound::volume();
             self.set_volume(volume, !muted);
             return None;
         }
         if self.dock().contains(x, y) {
-            return (0..APPS.len()).find(|index| self.dock_icon(*index).grow(DOCK_GAP / 2).contains(x, y));
+            return (0..APPS.len()).find(|index| self.dock_icon(*index).grow(DOCK_GAP / 2).contains(x, y)).map(Order::App);
         }
         let hit = |window: &WindowState| window.frame().contains(x, y) || window.grip().contains(x, y);
         let index = self.windows.iter().rposition(hit)?;
@@ -784,6 +831,11 @@ impl Desktop {
         }
     }
 
+    /// O nome do sistema na barra: carregar nele também procura.
+    fn logo(&self) -> Rect {
+        Rect::new(0, 0, 76, BAR)
+    }
+
     /// O altifalante na barra. Vazio se não houver som.
     fn volume_area(&self) -> Rect {
         let width = if sound::is_working() { 66 } else { 0 };
@@ -858,6 +910,11 @@ impl Desktop {
 fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, active: bool) {
     let frame = window.frame();
     front.shadow(frame, SHADOW, if active { 130 } else { 70 });
+    if window.bare {
+        front.rounded(frame.grow(1), 3, 0x4a5068, 255);
+        front.copy_part(&window.canvas, frame.x, frame.y, frame);
+        return;
+    }
     let color = if active { theme::TITLE } else { theme::TITLE_BACK };
     front.rounded(Rect { h: TITLE_HEIGHT + 12, ..frame }, 10, color, 255);
     let [close, zoom] = window.buttons();
@@ -912,6 +969,16 @@ pub struct Window {
 
 impl Window {
     pub fn open(title: &str, width: i32, height: i32) -> Option<Self> {
+        Self::make(title, width, height, false)
+    }
+
+    /// Uma janela sem barra do título, ao centro, que recebe `Close` quando se carrega fora
+    /// dela.
+    pub fn open_bare(title: &str, width: i32, height: i32) -> Option<Self> {
+        Self::make(title, width, height, true)
+    }
+
+    fn make(title: &str, width: i32, height: i32, bare: bool) -> Option<Self> {
         let id = with(|desktop| {
             let id = desktop.next_id;
             desktop.next_id += 1;
@@ -921,7 +988,11 @@ impl Window {
             let step = (id as i32 - 1) % 6 * 28;
             let x = (limits.w - w) / 2 - 70 + step;
             let y = limits.y + TITLE_HEIGHT + ((limits.h - TITLE_HEIGHT - h) / 2 - 60).max(0) + step;
-            let area = Rect::new(x.max(0), y.min(limits.bottom() - h).max(limits.y + TITLE_HEIGHT), w, h);
+            let area = if bare {
+                Rect::new((desktop.bounds.w - w) / 2, desktop.bounds.h / 6, w, h)
+            } else {
+                Rect::new(x.max(0), y.min(limits.bottom() - h).max(limits.y + TITLE_HEIGHT), w, h)
+            };
             let mut canvas = Canvas::new(w, h);
             canvas.fill(canvas.bounds(), theme::WINDOW);
             desktop.windows.push(WindowState {
@@ -933,6 +1004,7 @@ impl Window {
                 events: VecDeque::new(),
                 closing: false,
                 small: None,
+                bare,
             });
             desktop.damage_window(desktop.windows.len() - 1);
             desktop.damage_names();
@@ -951,6 +1023,13 @@ impl Window {
 
     fn with<T>(&self, action: impl FnOnce(&mut Desktop, usize) -> T) -> Option<T> {
         with(|desktop| desktop.position(self.id).map(|index| action(desktop, index)))?
+    }
+
+    /// Muda o tamanho. Fica tudo por pintar.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        self.with(|desktop, index| desktop.set_area(index, Rect { w: width, h: height, ..desktop.windows[index].area }));
+        self.canvas = Canvas::new(width, height);
+        signal();
     }
 
     /// Um pedido para fechar que afinal não se aceita: há algo por guardar.

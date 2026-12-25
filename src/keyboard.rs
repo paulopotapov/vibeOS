@@ -23,7 +23,7 @@ impl Layout {
 pub struct Keyboard {
     pub layout: Layout,
     pub shift: bool,
-    ctrl: bool,
+    pub ctrl: bool,
     /// Alt e AltGr fazem o mesmo: num Mac, é a tecla Option que dá os símbolos.
     pub alt: bool,
     caps: bool,

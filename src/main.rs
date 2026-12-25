@@ -51,6 +51,7 @@ mod random;
 mod rights;
 mod scheduler;
 mod screen;
+mod search;
 mod settings;
 mod share;
 mod sheet;
