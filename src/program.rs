@@ -12,6 +12,7 @@ use core::mem::ManuallyDrop;
 use crate::arch::IrqGuard;
 use crate::desktop::Window;
 use crate::elf;
+use crate::network::{Connection, Server};
 use crate::paging::{Access, Pages, Space, PAGE, PROGRAMS};
 use crate::scheduler::{self, Id};
 use crate::text::Text;
@@ -73,6 +74,9 @@ pub struct Program {
     /// Pasta a partir da qual se contam os nomes dos ficheiros.
     pub directory: String,
     pub window: Option<ManuallyDrop<Window>>,
+    /// Quem trata da rede repara que o programa acabou e fecha-as.
+    pub connections: [Option<ManuallyDrop<Connection>>; 8],
+    pub server: Option<ManuallyDrop<Server>>,
     entry: usize,
     heap_end: usize,
     code_end: usize,
@@ -119,6 +123,8 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str) -> Resu
         arguments: String::from(arguments),
         directory: String::from(directory),
         window: None,
+        connections: [const { None }; 8],
+        server: None,
         entry: program.entry,
         heap_end: HEAP,
         code_end: CODE,

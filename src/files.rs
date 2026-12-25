@@ -61,13 +61,14 @@ macro_rules! example {
     };
 }
 
-const EXAMPLES: [(&str, &str); 6] = [
+const EXAMPLES: [(&str, &str); 7] = [
     example!("linguagem.md"),
     example!("ola.vibe"),
     example!("adivinha.vibe"),
     example!("bolas.vibe"),
     example!("tijolos.vibe"),
     example!("fractal.vibe"),
+    example!("servidor.vibe"),
 ];
 
 /// Põe os exemplos em /exemplos. Os que já lá estiverem ficam como novos.

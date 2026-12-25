@@ -3,11 +3,11 @@ RUSTC := rustc
 RUST_TARGET := aarch64-unknown-none
 RUST_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LLD := $(shell rustc --print sysroot)/lib/rustlib/$(RUST_HOST)/bin/rust-lld
-RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs programs/exemplos/*)
+RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs programs/exemplos/*)
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run desktop check test smoke smoke-disk smoke-desktop smoke-programs smoke-vibe smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test smoke smoke-disk smoke-desktop smoke-programs smoke-vibe smoke-network smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -34,7 +34,7 @@ build/context_switch.o: context_switch.s | build
 # Os programas que correm em cima do kernel. Vão dentro da imagem dele.
 PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/system.rs,$(wildcard programs/*.rs)))
 
-build/programs/%: programs/%.rs programs/system.rs programs/program.ld $(wildcard programs/vibe/*.rs) src/abi.rs src/heap.rs src/maths.rs | build
+build/programs/%: programs/%.rs programs/system.rs programs/program.ld $(wildcard programs/vibe/*.rs) src/abi.rs src/heap.rs src/maths.rs src/http.rs | build
 	mkdir -p build/programs
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
@@ -56,16 +56,20 @@ build/vibeos-asm.elf: build/boot.o build/exceptions.o build/irq.o build/context_
 
 # A QEMU ainda oferece por omissão a versão antiga do virtio; pedir a atual.
 MACHINE := -machine virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 4 -global virtio-mmio.force-legacy=false
+# O que o vibeOS servir na porta 8000 aparece neste computador em localhost:8000, se
+# mais ninguém a estiver a usar.
+FREE_PORT = import socket; s = socket.socket(); s.bind(("127.0.0.1", 8000)); print(",hostfwd=tcp:127.0.0.1:8000-:8000")
+NETWORK = -netdev user,id=net$(shell python3 -c '$(FREE_PORT)' 2>/dev/null) -device virtio-net-device,netdev=net
 DISK := -drive file=disk.img,if=none,format=raw,id=disk -device virtio-blk-device,drive=disk
 
 run: build/vibeos.elf disk.img
-	$(QEMU) $(MACHINE) $(DISK) -display none -serial stdio -monitor none -kernel $<
+	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) -display none -serial stdio -monitor none -kernel $<
 
 # Com ecrã, teclado e rato, numa janela da QEMU. O terminal continua aqui.
 SCREEN := -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device
 
 desktop: build/vibeos.elf disk.img
-	$(QEMU) $(MACHINE) $(DISK) $(SCREEN) -serial stdio -monitor none -kernel $<
+	$(QEMU) $(MACHINE) $(DISK) $(NETWORK) $(SCREEN) -serial stdio -monitor none -kernel $<
 
 # O disco da VM: 64 MiB, que só ocupam espaço à medida que se usam. Fica fora de
 # build/ para `make clean` não apagar os ficheiros de ninguém.
@@ -74,7 +78,7 @@ disk.img:
 
 
 # Tudo: primeiro sem VM, depois cada parte numa VM.
-check: test smoke smoke-disk smoke-desktop smoke-programs smoke-vibe smoke-log smoke-asm
+check: test smoke smoke-disk smoke-desktop smoke-programs smoke-vibe smoke-network smoke-log smoke-asm
 
 # A parte do kernel que não precisa de VM, testada no computador.
 test: | build
@@ -95,6 +99,9 @@ smoke-programs: build/vibeos.elf
 
 smoke-vibe: build/vibeos.elf
 	python3 tests/smoke_vibe.py $(QEMU) $<
+
+smoke-network: build/vibeos.elf
+	python3 tests/smoke_network.py $(QEMU) $<
 
 smoke-log: build/vibeos.elf build/vibeos-crash.elf
 	python3 tests/smoke_log.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf

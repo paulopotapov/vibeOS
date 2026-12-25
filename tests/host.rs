@@ -12,6 +12,10 @@ mod editor;
 mod elf;
 #[path = "../src/heap.rs"]
 mod heap;
+#[path = "../src/http.rs"]
+mod http;
+#[path = "../src/net/mod.rs"]
+mod net;
 /// O compilador da linguagem, sem a parte que só corre dentro do vibeOS.
 mod vibe {
     #[path = "../../programs/vibe/arm.rs"]
@@ -915,6 +919,7 @@ fn vibe_compiles_or_explains() {
         include_str!("../programs/exemplos/bolas.vibe"),
         include_str!("../programs/exemplos/tijolos.vibe"),
         include_str!("../programs/exemplos/fractal.vibe"),
+        include_str!("../programs/exemplos/servidor.vibe"),
     ];
     let mut random = Random(11);
     let odd = ["(", ")", "{", "}", "[", "]", "\"", "\n", "=", "==", "-", "..", ".", ",", ":", " fn ", " let ", " if ", " in ", " 1.5 ", "é", "#", " return "];
@@ -952,5 +957,411 @@ fn vibe_compiles_or_explains() {
     for (start, middle, end) in [("(", "1", ")"), ("[", "1", "]"), ("-", "1", ""), ("not ", "true", ""), ("\"{", "1", "}\""), ("if true {", "", "}"), ("", "1", "+1"), ("", "a", ".b"), ("", "a", "[0]")] {
         let source = format!("{}{middle}{}", start.repeat(20_000), end.repeat(20_000));
         assert!(vibe::compile(&source).is_err());
+    }
+}
+
+mod network {
+    use super::net::wire::{self, Arp, Packet, Segment};
+    use super::net::{parse_ip, Address, Error, Net};
+    use super::Random;
+
+    const A: [u8; 4] = [10, 0, 0, 1];
+    const B: [u8; 4] = [10, 0, 0, 2];
+    const ROUTER: [u8; 4] = [10, 0, 0, 254];
+
+    fn computer(ip: [u8; 4]) -> Net {
+        let mut net = Net::new([2, 0, 0, 0, 0, ip[3]], 77 + u64::from(ip[3]), 0);
+        net.address = Some(Address { ip, mask: [255, 255, 255, 0], gateway: Some(ROUTER), dns: Some((ROUTER, 53)) });
+        net
+    }
+
+    /// Dois computadores ligados por um cabo que pode perder, repetir, estragar e
+    /// trocar pacotes. O tempo só anda quando se quer.
+    struct Cable {
+        ends: [Net; 2],
+        /// Quando chega, a quem, e o quê.
+        travelling: Vec<(u64, usize, Vec<u8>)>,
+        now: u64,
+        random: Random,
+        /// Em cada mil pacotes, quantos correm mal.
+        trouble: usize,
+    }
+
+    impl Cable {
+        fn new(trouble: usize, seed: u64) -> Self {
+            Self { ends: [computer(A), computer(B)], travelling: Vec::new(), now: 0, random: Random(seed), trouble }
+        }
+
+        fn step(&mut self) {
+            for from in 0..2 {
+                while let Some(mut frame) = self.ends[from].take() {
+                    let mut late = 5 + self.random.below(3) as u64;
+                    if self.random.below(1000) < self.trouble {
+                        match self.random.below(4) {
+                            0 => continue,
+                            1 => self.travelling.push((self.now + 40, 1 - from, frame.clone())),
+                            2 => late += self.random.below(300) as u64,
+                            _ => {
+                                let at = 14 + self.random.below(frame.len() - 14);
+                                frame[at] ^= 1 << self.random.below(8);
+                            }
+                        }
+                    }
+                    self.travelling.push((self.now + late, 1 - from, frame));
+                }
+            }
+            let next = self.ends.iter_mut().map(|end| end.tick(self.now)).chain(self.travelling.iter().map(|(at, ..)| *at)).min().unwrap();
+            self.now = self.now.max(next);
+            let now = self.now;
+            self.travelling.sort_by_key(|(at, ..)| *at);
+            for (_, to, frame) in self.travelling.extract_if(.., |(at, ..)| *at <= now) {
+                self.ends[to].receive(&frame, now);
+            }
+        }
+
+        fn until(&mut self, what: &str, mut ready: impl FnMut(&mut [Net; 2], u64) -> bool) {
+            for _ in 0..200_000 {
+                if ready(&mut self.ends, self.now) {
+                    return;
+                }
+                self.step();
+            }
+            panic!("nunca aconteceu: {what}, ao fim de {} ms", self.now);
+        }
+    }
+
+    #[test]
+    fn tcp_delivers_everything_in_order() {
+        for (trouble, size, seed) in [(0, 500_000, 1), (20, 300_000, 2), (100, 200_000, 3), (300, 60_000, 4), (300, 60_000, 5), (0, 0, 6), (200, 1, 7)] {
+            let mut cable = Cable::new(trouble, seed);
+            assert!(cable.ends[1].listen(80) && !cable.ends[1].listen(80));
+            let client = cable.ends[0].connect(B, 80, 0).unwrap();
+            let mut server = None;
+            cable.until("ligar", |ends, _| {
+                server = server.or(ends[1].accept(80));
+                server.is_some() && ends[0].connection(client).unwrap().is_connected()
+            });
+            let server = server.unwrap();
+            let mut random = Random(9);
+            let sent: Vec<u8> = (0..size).map(|_| random.next() as u8).collect();
+            let back: Vec<u8> = (0..size / 3).map(|_| random.next() as u8).collect();
+            let (mut got, mut got_back) = (Vec::<u8>::new(), Vec::<u8>::new());
+            let (mut at, mut at_back) = (0, 0);
+            // Ao mesmo tempo nos dois sentidos, e quem recebe às vezes é lento.
+            let mut turns = 0;
+            cable.until("passar tudo", |ends, now| {
+                turns += 1;
+                let mut buffer = [0; 3000];
+                let tcp = ends[0].connection(client).unwrap();
+                assert_eq!(tcp.error, None);
+                at += tcp.write(&sent[at..]);
+                if at == size {
+                    tcp.close();
+                }
+                let count = tcp.read(&mut buffer);
+                got_back.extend(&buffer[..count]);
+                let done = tcp.is_finished();
+                let tcp = ends[1].connection(server).unwrap();
+                assert_eq!(tcp.error, None);
+                at_back += tcp.write(&back[at_back..]);
+                if at_back == back.len() {
+                    tcp.close();
+                }
+                if turns / 500 % 2 == 0 {
+                    let count = tcp.read(&mut buffer);
+                    got.extend(&buffer[..count]);
+                }
+                let done = done && tcp.is_finished();
+                ends.iter_mut().for_each(|end| end.flush(now));
+                done
+            });
+            assert!(got == sent && got_back == back);
+            // No fim não fica nada pendurado.
+            let now = cable.now;
+            cable.ends[0].drop_connection(client, now);
+            cable.ends[1].drop_connection(server, now);
+            cable.until("fechar", |ends, _| ends[0].connection(client).is_none() && ends[1].connection(server).is_none());
+            if trouble == 0 {
+                assert!(cable.now - now < 10_000 && cable.now < 30_000, "demorou {} ms", cable.now);
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_says_what_went_wrong() {
+        let mut cable = Cable::new(0, 1);
+        let id = cable.ends[0].connect(B, 81, 0).unwrap();
+        let failure = |ends: &mut [Net; 2]| ends[0].connection(id).unwrap().error;
+        cable.until("recusar", |ends, _| failure(ends).is_some());
+        assert_eq!(Error::from(failure(&mut cable.ends).unwrap()), Error::Refused);
+        // Ninguém com este endereço.
+        let now = cable.now;
+        let id = cable.ends[0].connect([10, 0, 0, 9], 80, now).unwrap();
+        cable.until("desistir", |ends, _| ends[0].connection(id).unwrap().error.is_some());
+        assert_eq!(Error::from(cable.ends[0].connection(id).unwrap().error.unwrap()), Error::NoAnswer);
+        // Quem deixa algo por ler corta a ligação, e o outro lado fica a saber.
+        cable.ends[1].listen(80);
+        let now = cable.now;
+        let client = cable.ends[0].connect(B, 80, now).unwrap();
+        let mut server = None;
+        cable.until("ligar", |ends, _| {
+            server = server.or(ends[1].accept(80));
+            server.is_some()
+        });
+        cable.ends[0].connection(client).unwrap().write(b"ola");
+        cable.until("chegar", |ends, now| {
+            ends[0].flush(now);
+            ends[1].connection(server.unwrap()).unwrap().has_data()
+        });
+        let now = cable.now;
+        cable.ends[1].drop_connection(server.unwrap(), now);
+        cable.until("cortar", |ends, _| ends[0].connection(client).unwrap().error.is_some());
+        // O que já estava escrito quando se larga a ligação chega na mesma.
+        let now = cable.now;
+        cable.ends[0].drop_connection(client, now);
+        let client = cable.ends[0].connect(B, 80, now).unwrap();
+        cable.until("ligar", |ends, _| ends[0].connection(client).unwrap().is_connected());
+        cable.ends[0].connection(client).unwrap().write(b"adeus");
+        let now = cable.now;
+        cable.ends[0].drop_connection(client, now);
+        let mut server = None;
+        cable.until("receber", |ends, _| {
+            server = server.or(ends[1].accept(80));
+            server.is_some_and(|server| ends[1].connection(server).unwrap().has_data())
+        });
+        // Todos os lugares ocupados.
+        let now = cable.now;
+        let mut count = 0;
+        while cable.ends[0].connect(B, 80, now).is_ok() {
+            count += 1;
+        }
+        assert!(count > 20);
+    }
+
+    #[test]
+    fn ping_between_neighbours() {
+        let mut cable = Cable::new(0, 1);
+        let id = cable.ends[0].ping(B, 1_000, 0).unwrap();
+        let mut answer = None;
+        cable.until("ping", |ends, _| {
+            answer = ends[0].pinged(id);
+            answer.is_some()
+        });
+        assert!((10..40).contains(&answer.unwrap().unwrap()));
+        let now = cable.now;
+        let id = cable.ends[0].ping([10, 0, 0, 77], 1_000, now).unwrap();
+        cable.until("falta", |ends, _| {
+            answer = ends[0].pinged(id);
+            answer.is_some()
+        });
+        assert_eq!(answer, Some(Err(Error::NoAnswer)));
+    }
+
+    /// Responde como um router: dá endereços e sabe um nome.
+    fn router(frame: &[u8]) -> Option<Vec<u8>> {
+        const MAC: [u8; 6] = [2, 0, 0, 0, 0, 254];
+        let (from, _, kind, content) = wire::ethernet(frame)?;
+        if kind == wire::ARP {
+            let arp = Arp::read(content)?;
+            let reply = Arp { is_reply: true, from: (MAC, arp.to.1), to: arp.from };
+            return (arp.to.1 == ROUTER).then(|| wire::make_ethernet(MAC, from, wire::ARP, &reply.write()));
+        }
+        let packet = Packet::read(content)?;
+        let (from_port, to_port, data) = wire::read_udp(&packet)?;
+        let reply = if to_port == 67 {
+            let mut reply = data[..240].to_vec();
+            reply[0] = 2;
+            reply[16..20].copy_from_slice(&A);
+            let kind = if data[242] == 1 { 2 } else { 5 };
+            reply.extend([53, 1, kind, 54, 4]);
+            reply.extend(ROUTER);
+            reply.extend([1, 4, 255, 255, 255, 0, 3, 4]);
+            reply.extend(ROUTER);
+            reply.extend([6, 4]);
+            reply.extend(ROUTER);
+            reply.extend([51, 4, 0, 0, 0, 120, 255]);
+            wire::make_udp((ROUTER, 67), ([255; 4], 68), &reply)
+        } else {
+            let mut reply = data.to_vec();
+            reply[2] = 0x81;
+            if data[12..].starts_with(b"\x06vibeos\x02pt\0") {
+                // Primeiro um nome alternativo, depois o endereço.
+                reply[7] = 2;
+                reply.extend([0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, 12]);
+                reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4]);
+            } else {
+                reply[3] = 3;
+            }
+            wire::make_udp((ROUTER, 53), (packet.from, from_port), &reply)
+        };
+        Some(wire::make_ethernet(MAC, from, wire::IPV4, &reply))
+    }
+
+    #[test]
+    fn address_and_names_come_from_the_router() {
+        let mut net = Net::new([2, 0, 0, 0, 0, 1], 5, 0);
+        assert!(net.connect(B, 80, 0).is_err());
+        let mut now = 0;
+        let mut drop_one = true;
+        let mut run = |net: &mut Net, now: &mut u64, time: u64, ears: bool| {
+            let end = *now + time;
+            while *now < end {
+                *now = net.tick(*now).min(end);
+                while let Some(frame) = net.take() {
+                    // O primeiro pacote perde-se, para obrigar a repetir.
+                    if let Some(reply) = router(&frame).filter(|_| ears && !std::mem::take(&mut drop_one)) {
+                        net.receive(&reply, *now);
+                        // Repetido ou estragado, não muda nada nem rebenta.
+                        net.receive(&reply, *now);
+                        for end in 0..reply.len() {
+                            net.receive(&reply[..end], *now);
+                        }
+                    }
+                }
+            }
+        };
+        run(&mut net, &mut now, 3_000, true);
+        assert_eq!(net.address, Some(Address { ip: A, mask: [255, 255, 255, 0], gateway: Some(ROUTER), dns: Some((ROUTER, 53)) }));
+        for (name, answer) in [("vibeOS.pt", Ok([1, 2, 3, 4])), ("nada.pt", Err(Error::NoSuchName)), ("a..b", Err(Error::NoSuchName)), ("9.8.7.6", Ok([9, 8, 7, 6]))] {
+            let id = net.resolve(name, now);
+            run(&mut net, &mut now, 100, true);
+            assert_eq!(net.resolved(id), Some(answer), "{name}");
+        }
+        // Guardado: já não precisa de perguntar.
+        let id = net.resolve("vibeos.pt", now);
+        assert_eq!(net.resolved(id), Some(Ok([1, 2, 3, 4])));
+        let id = net.resolve("outro.pt", now);
+        run(&mut net, &mut now, 20_000, false);
+        assert_eq!(net.resolved(id), Some(Err(Error::NoAnswer)));
+        // O endereço renova-se a tempo, e perde-se se ninguém o renovar.
+        run(&mut net, &mut now, 300_000, true);
+        assert!(net.address.is_some());
+        run(&mut net, &mut now, 121_000, false);
+        assert!(net.address.is_none());
+        run(&mut net, &mut now, 40_000, true);
+        assert!(net.address.is_some());
+    }
+
+    #[test]
+    fn garbage_from_the_network_is_harmless() {
+        let mut random = Random(21);
+        let mut net = computer(A);
+        net.listen(80);
+        let id = net.connect(B, 80, 0).unwrap();
+        let mut seen = Vec::new();
+        for now in 0..60_000 {
+            net.tick(now);
+            while let Some(frame) = net.take() {
+                seen.push(frame);
+            }
+            if seen.len() > 200 {
+                seen.drain(..100);
+            }
+            // Pacotes nossos virados ao contrário, com números trocados mas a soma
+            // certa, para chegarem mesmo ao fundo.
+            let segment = Segment {
+                from: 80,
+                to: if random.below(2) == 0 { net.connection(id).unwrap().local } else { 80 },
+                sequence: if random.below(3) == 0 { random.next() as u32 } else { random.below(70_000) as u32 },
+                acknowledge: random.next() as u32,
+                flags: random.next() as u8 & 31,
+                window: random.next() as u16,
+                max_segment: (random.below(2) == 0).then_some(random.next() as u16),
+                data: vec![7; random.below(1400)],
+            };
+            let mut frame = wire::make_ethernet([2, 0, 0, 0, 0, 2], net.mac(), wire::IPV4, &segment.write(B, A));
+            if random.below(4) == 0 {
+                let at = random.below(frame.len());
+                frame[at] = random.next() as u8;
+            }
+            net.receive(&frame, now);
+            if let Some(mut frame) = seen.get(random.below(200)).cloned() {
+                frame[..6].copy_from_slice(&net.mac());
+                let at = 14 + random.below(frame.len() - 14);
+                frame[at] = random.next() as u8;
+                net.receive(&frame, now);
+            }
+            if net.accept(80).is_some() || net.connection(id).unwrap().error.is_some() {
+                net = computer(A);
+                net.listen(80);
+                net.connect(B, 80, now).unwrap();
+            }
+        }
+        assert_eq!((parse_ip("1.2.3.4"), parse_ip("1.2.3"), parse_ip("1.2.3.256"), parse_ip("1.2.3.+4")), (Some([1, 2, 3, 4]), None, None, None));
+    }
+}
+
+mod pages {
+    use super::http::{self, Error, Stream, Url};
+    use super::Random;
+
+    /// Um servidor que entrega o que está escrito, aos bocados deste tamanho.
+    struct Script(Vec<u8>, usize);
+
+    impl Stream for Script {
+        type Error = ();
+
+        fn read(&mut self, data: &mut [u8]) -> Result<usize, ()> {
+            let count = self.1.min(self.0.len()).min(data.len());
+            data[..count].copy_from_slice(&self.0[..count]);
+            self.0.drain(..count);
+            Ok(count)
+        }
+
+        fn write(&mut self, _: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn urls() {
+        let url = Url::parse("HTTP://Casa.pt:81/a/b c?x=/é#fim").unwrap();
+        assert_eq!((url.host.as_str(), url.port, url.path.as_str()), ("casa.pt", 81, "/a/b%20c?x=/%C3%A9"));
+        for (link, wanted) in [
+            ("d", "http://casa.pt:81/a/d"), ("../d/./e/..", "http://casa.pt:81/d/"), ("/", "http://casa.pt:81/"), ("?y", "http://casa.pt:81/a/b%20c?y"),
+            ("//b.pt/x", "http://b.pt/x"), ("https://c.pt", "https://c.pt/"), ("../../../z", "http://casa.pt:81/z"), ("#s", "http://casa.pt:81/a/b%20c?x=/%C3%A9"),
+        ] {
+            assert_eq!(url.join(link).map(|url| url.show()).as_deref(), Some(wanted), "{link}");
+        }
+        assert!(url.join("mailto:a@b.pt").is_none() && url.join("javascript:x()").is_none());
+        for bad in ["", "ftp://a", "http://", "http://a b/", "a:99999", "http://é.pt"] {
+            assert!(Url::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn responses() {
+        let answers: [(&str, Result<(u16, &str), Error<()>>); 9] = [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nola e mais", Ok((200, "ola"))),
+            ("HTTP/1.0 404 Nao\n\nate ao fim", Ok((404, "ate ao fim"))),
+            ("HTTP/1.1 100 Vai\r\n\r\nHTTP/1.1 200\r\nTransfer-Encoding: Chunked\r\n\r\n3;x=1\r\nola\r\nA\r\n0123456789\r\n0\r\n\r\n", Ok((200, "ola0123456789"))),
+            ("HTTP/1.1 204 Nada\r\n\r\n", Ok((204, ""))),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\nola", Err(Error::BadAnswer)),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\nola", Err(Error::TooBig)),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nola", Err(Error::BadAnswer)),
+            ("SSH-2.0\r\n\r\n", Err(Error::BadAnswer)),
+            ("", Err(Error::BadAnswer)),
+        ];
+        let mut random = Random(4);
+        for (text, wanted) in answers {
+            for size in [1, 2, 7, 5000] {
+                let got = http::read_response(&mut Script(text.into(), size)).map(|response| (response.status, response.text()));
+                assert_eq!(got, wanted.as_ref().map(|(status, text)| (*status, text.to_string())).map_err(|error| match error {
+                    Error::TooBig => Error::TooBig,
+                    _ => Error::BadAnswer,
+                }));
+            }
+            for _ in 0..3000 {
+                let mut bad = text.as_bytes().to_vec();
+                if !bad.is_empty() {
+                    let at = random.below(bad.len());
+                    bad[at] = random.next() as u8;
+                }
+                let _ = http::read_response(&mut Script(bad, 1 + random.below(20)));
+            }
+        }
+        // Mandar de um sítio para outro acaba sempre por parar.
+        let moved = "HTTP/1.1 301 X\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(http::get("a.pt", |_| Ok(Script(moved.into(), 9))), Err(Error::Lost));
     }
 }

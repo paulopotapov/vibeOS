@@ -13,6 +13,9 @@ mod arm;
 mod builtins;
 #[path = "vibe/compiler.rs"]
 mod compiler;
+#[path = "../src/http.rs"]
+#[allow(dead_code)]
+mod http;
 #[path = "vibe/lexer.rs"]
 mod lexer;
 #[path = "../src/maths.rs"]

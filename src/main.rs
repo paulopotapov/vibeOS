@@ -25,6 +25,7 @@ mod font;
 mod fs;
 mod gpu;
 mod heap;
+mod http;
 mod input;
 mod interrupts;
 mod keyboard;
@@ -34,6 +35,9 @@ mod log;
 mod machine;
 mod maths;
 mod memory;
+mod net;
+mod network;
+mod nic;
 mod paging;
 mod program;
 mod scheduler;
@@ -89,6 +93,9 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
     files::init();
+    if network::init() {
+        terminal::write_str("REDE OK\n");
+    }
     if desktop::init() {
         terminal::write_str("ECRA OK\n");
     }

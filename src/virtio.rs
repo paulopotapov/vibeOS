@@ -39,6 +39,7 @@ const MODERN: u64 = 1 << 32;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
+    Network = 1,
     Disk = 2,
     Graphics = 16,
     Input = 18,

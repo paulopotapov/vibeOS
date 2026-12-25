@@ -23,6 +23,8 @@ print(1 +
     2) #= 3
 print(10 - 3 - 2, 100 / 10 / 2, 2 - (3 - 4)) #= 5 5 3
 print(-(2 + 3), -pontos, - -pontos, -(1.5)) #= -5 -7 7 -1.5
+print("""duas "linhas" #= duas "linhas"
+de {pontos} texto""") #= de 7 texto
 write("sem ", "linha")
 print() #= sem  linha
 print(pi > 3.14, white == 0xffffff) #= true true

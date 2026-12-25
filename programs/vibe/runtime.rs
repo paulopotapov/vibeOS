@@ -9,8 +9,9 @@ use core::ptr::null_mut;
 
 use super::builtins::{self, all_builtins};
 use super::compiler::{Compiled, Structure, Type};
+use super::http::{self, Url};
 use super::maths;
-use super::system::{self, abi, Window};
+use super::system::{self, abi, Connection, Window};
 
 /// Um texto, uma lista ou uma estrutura. O código compilado conta com os dois
 /// primeiros campos: onde estão os dados e quantos são.
@@ -67,6 +68,9 @@ struct Runtime {
     keys: Vec<String>,
     mouse: Mouse,
     arguments: Vec<String>,
+    /// A porta onde se atende, ou zero, e quem está à espera de resposta.
+    port: i64,
+    visitor: Option<Connection>,
 }
 
 static mut RUNTIME: Option<Runtime> = None;
@@ -108,6 +112,8 @@ pub fn run(name: &str, program: Compiled, arguments: Vec<String>) {
         keys: Vec::new(),
         mouse: Mouse::default(),
         arguments,
+        port: 0,
+        visitor: None,
     };
     unsafe { RUNTIME = Some(state) };
     for (slot, text) in program.texts {
@@ -793,6 +799,113 @@ extern "C" fn save(name: &Object, text: &Object) {
 
 extern "C" fn exists(name: &Object) -> bool {
     system::read_file(name.text()).is_ok()
+}
+
+// ---- A rede ----
+
+impl http::Stream for Connection {
+    type Error = i64;
+
+    fn read(&mut self, data: &mut [u8]) -> Result<usize, i64> {
+        Connection::read(self, data)
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), i64> {
+        Connection::write(self, data)
+    }
+}
+
+fn get(url: &str) -> Result<String, String> {
+    let open = |url: &Url| if url.secure { Err(abi::NOT_SECURE) } else { Connection::open(&url.host, url.port) };
+    let reason = match http::get(url, open) {
+        Ok((_, response)) if response.status == 200 => return Ok(response.text()),
+        Ok((_, response)) => return Err(alloc::format!("o servidor respondeu {}", response.status)),
+        Err(http::Error::BadUrl) => "o endereço não está bem escrito",
+        Err(http::Error::BadAnswer) => "o servidor respondeu algo que não se percebe",
+        Err(http::Error::TooBig) => "a página é grande demais",
+        Err(http::Error::Lost) => "a página anda às voltas de um sítio para outro",
+        Err(http::Error::Network(error)) => explain_network(error),
+    };
+    Err(reason.to_string())
+}
+
+fn explain_network(error: i64) -> &'static str {
+    match error {
+        abi::NO_NETWORK => "não há rede",
+        abi::NO_SUCH_NAME => "esse nome não existe",
+        abi::NO_ANSWER => "não respondeu",
+        abi::NOBODY_THERE => "ninguém atende",
+        abi::CUT => "a ligação foi cortada",
+        abi::NOT_SECURE => "o vibeOS ainda não sabe https",
+        abi::NO_ROOM => "há ligações a mais, ou a porta já está a uso",
+        _ => "a porta tem de ser de 1 a 65535",
+    }
+}
+
+extern "C" fn fetch(url: &Object) -> *mut Object {
+    match get(url.text()) {
+        Ok(text) => new_text(text),
+        Err(reason) => fail(&alloc::format!("não consegui ir buscar {}: {reason}", url.text())),
+    }
+}
+
+/// Se correr mal, fica com o outro texto em vez de parar.
+extern "C" fn fetch_or(url: &Object, otherwise: *mut Object) -> *mut Object {
+    get(url.text()).map_or(otherwise, new_text)
+}
+
+/// Espera que alguém peça uma página a esta porta. Devolve o que pediu, como "/ola".
+extern "C" fn request(port: i64) -> *mut Object {
+    let state = runtime();
+    // Quem pediu antes e ficou sem resposta não fica à espera para sempre.
+    if state.visitor.is_some() {
+        answer("404 Not Found", "");
+    }
+    if state.port != port {
+        if state.port != 0 {
+            fail("um programa só atende numa porta");
+        }
+        if let Err(error) = u16::try_from(port).map_err(|_| abi::BAD_ARGUMENT).and_then(system::listen) {
+            fail(&alloc::format!("não consigo atender na porta {port}: {}", explain_network(error)));
+        }
+        state.port = port;
+    }
+    loop {
+        let Some(mut visitor) = Connection::accept(60_000) else { continue };
+        let mut data = Vec::new();
+        let mut buffer = [0; 1024];
+        while !data.windows(4).any(|end| end == b"\r\n\r\n") && data.len() < 16 << 10 {
+            match visitor.read(&mut buffer) {
+                Ok(count) if count > 0 => data.extend_from_slice(&buffer[..count]),
+                _ => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&data);
+        let mut words = text.lines().next().unwrap_or("").split(' ');
+        if let (Some("GET"), Some(path)) = (words.next(), words.next()) {
+            state.visitor = Some(visitor);
+            return new_text(path.to_string());
+        }
+    }
+}
+
+fn answer(status: &str, text: &str) {
+    if let Some(mut visitor) = runtime().visitor.take() {
+        let kind = if text.trim_start().starts_with('<') { "html" } else { "plain" };
+        let head = alloc::format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/{kind}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            text.len(),
+        );
+        // Se já se foi embora, não faz mal.
+        let _ = visitor.write(head.as_bytes()).and_then(|()| visitor.write(text.as_bytes()));
+    }
+}
+
+extern "C" fn reply(text: &Object) {
+    if runtime().visitor.is_none() {
+        fail("ninguém está à espera de resposta; usa request primeiro");
+    }
+    answer("200 OK", text.text());
 }
 
 // ---- A janela ----

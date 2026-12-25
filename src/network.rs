@@ -1,0 +1,359 @@
+//! A rede do kernel: uma tarefa trata da placa, e as outras pedem-lhe coisas e
+//! esperam pela resposta.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use crate::arch::IrqGuard;
+use crate::http::{self, Response, Stream, Url};
+use crate::net::wire::Ip;
+use crate::net::{self, Address, Error, Net};
+use crate::nic::Nic;
+use crate::scheduler::{self, Id};
+use crate::sync::Mutex;
+use crate::{clock, settings, virtio};
+
+const CONNECT_MS: u64 = 15_000;
+/// Quanto se espera por um servidor que não diz nada.
+const SILENCE_MS: u64 = 30_000;
+
+struct Network {
+    net: Net,
+    nic: Nic,
+    /// De que tarefa é cada ligação. Se ela acabar, a ligação também acaba.
+    owners: [Option<Id>; net::MAX_CONNECTIONS],
+    /// E cada porta onde se atende.
+    servers: Vec<(u16, Id)>,
+}
+
+static NETWORK: Mutex<Option<Network>> = Mutex::new(None);
+/// Muda sempre que acontece algo na rede.
+static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+/// Chegou algo à placa, ou alguém mandou algo e os prazos podem ter mudado.
+static NEWS: AtomicBool = AtomicBool::new(false);
+
+fn tell() {
+    let _guard = IrqGuard::new();
+    NEWS.store(true, Ordering::Relaxed);
+    scheduler::wake(&raw const NEWS as usize);
+}
+
+/// Falso se a máquina não tiver placa de rede.
+pub fn init() -> bool {
+    let Some(nic) = Nic::open(|base| {
+        virtio::acknowledge(base);
+        tell();
+    }) else { return false };
+    let mut net = Net::new(nic.mac, clock::random(), clock::milliseconds());
+    net.chosen_dns = settings::get("dns").as_deref().and_then(parse_server);
+    *NETWORK.lock() = Some(Network { net, nic, owners: [None; net::MAX_CONNECTIONS], servers: Vec::new() });
+    scheduler::spawn("rede", serve, 0).is_some()
+}
+
+/// "10.0.0.1" ou "10.0.0.1:5353".
+fn parse_server(text: &str) -> Option<(Ip, u16)> {
+    let (ip, port) = text.split_once(':').unwrap_or((text, "53"));
+    Some((net::parse_ip(ip)?, port.parse().ok()?))
+}
+
+/// Escolhe quem traduz os nomes. "auto" volta ao que a rede disser.
+pub fn set_dns(text: &str) -> bool {
+    let chosen = parse_server(text);
+    if chosen.is_none() && text != "auto" {
+        return false;
+    }
+    let _ = with(|network, _| {
+        network.net.chosen_dns = chosen;
+        Ok(())
+    });
+    true
+}
+
+impl Network {
+    /// Põe na placa tudo o que a rede tem para mandar. Diz se havia algo.
+    fn flush(&mut self) -> bool {
+        let mut any = false;
+        while let Some(frame) = self.net.take() {
+            self.nic.send(&frame);
+            any = true;
+        }
+        any
+    }
+
+    fn bury_the_dead(&mut self, now: u64) {
+        for index in 0..self.owners.len() {
+            if self.owners[index].is_some_and(|owner| !scheduler::is_alive(owner)) {
+                self.owners[index] = None;
+                self.net.drop_connection(index, now);
+            }
+        }
+        for (port, _) in self.servers.extract_if(.., |(_, owner)| !scheduler::is_alive(*owner)) {
+            self.net.stop_listening(port, now);
+        }
+    }
+}
+
+extern "C" fn serve(_: usize) {
+    loop {
+        NEWS.store(false, Ordering::Relaxed);
+        let next = {
+            let mut network = NETWORK.lock();
+            let Some(network) = &mut *network else { return };
+            // Cada pacote que chega é um bocadinho de acaso.
+            network.net.stir(clock::random());
+            let now = clock::milliseconds();
+            let Network { net, nic, .. } = network;
+            nic.read(|frame| net.receive(frame, now));
+            network.bury_the_dead(now);
+            let next = network.net.tick(now);
+            network.flush();
+            // Também é preciso reparar em quem acabou sem se despedir.
+            next.min(now + 1_000)
+        };
+        {
+            let _guard = IrqGuard::new();
+            CHANGES.fetch_add(1, Ordering::Relaxed);
+            scheduler::wake(&raw const CHANGES as usize);
+        }
+        let _guard = IrqGuard::new();
+        let now = clock::milliseconds();
+        if next > now && !NEWS.load(Ordering::Relaxed) {
+            scheduler::wait_on(&raw const NEWS as usize, Some(scheduler::deadline(next - now)));
+        }
+    }
+}
+
+/// Pede algo à rede e manda logo o que isso der. A tarefa da rede fica a saber, para
+/// acertar os prazos dela.
+fn with<T>(action: impl FnOnce(&mut Network, u64) -> Result<T, Error>) -> Result<T, Error> {
+    let mut network = NETWORK.lock();
+    let network = network.as_mut().ok_or(Error::NotReady)?;
+    let result = action(network, clock::milliseconds());
+    if network.flush() {
+        tell();
+    }
+    result
+}
+
+/// Tenta até haver resposta. Desiste passado o tempo ou se quiserem acabar com a
+/// tarefa.
+fn wait<T>(timeout: u64, mut ready: impl FnMut(&mut Network, u64) -> Option<Result<T, Error>>) -> Result<T, Error> {
+    let deadline = scheduler::deadline(timeout);
+    loop {
+        let seen = CHANGES.load(Ordering::Relaxed);
+        if let Some(result) = with(|network, now| Ok(ready(network, now)))? {
+            return result;
+        }
+        if scheduler::is_doomed() || clock::counter() >= deadline {
+            return Err(Error::NoAnswer);
+        }
+        let _guard = IrqGuard::new();
+        if CHANGES.load(Ordering::Relaxed) == seen {
+            scheduler::wait_on(&raw const CHANGES as usize, Some(deadline));
+        }
+    }
+}
+
+pub struct Status {
+    pub mac: [u8; 6],
+    pub address: Option<Address>,
+    pub dns: Option<(Ip, u16)>,
+    pub received: u64,
+    pub sent: u64,
+    pub connections: usize,
+}
+
+/// `None` se não houver placa.
+pub fn status() -> Option<Status> {
+    with(|network, _| {
+        let net = &network.net;
+        Ok(Status {
+            mac: net.mac(),
+            address: net.address,
+            dns: net.chosen_dns.or(net.address.and_then(|address| address.dns)),
+            received: net.received,
+            sent: net.sent,
+            connections: network.owners.iter().flatten().count(),
+        })
+    })
+    .ok()
+}
+
+/// Logo a seguir a ligar ainda não há endereço: espera-se um bocadinho por ele.
+fn wait_address() -> Result<(), Error> {
+    wait(5_000, |network, _| network.net.address.map(|_| Ok(()))).map_err(|_| Error::NotReady)
+}
+
+pub fn resolve(name: &str) -> Result<Ip, Error> {
+    if let Some(ip) = net::parse_ip(name) {
+        return Ok(ip);
+    }
+    wait_address()?;
+    let id = with(|network, now| Ok(network.net.resolve(name, now)))?;
+    let answer = wait(CONNECT_MS, |network, _| network.net.resolved(id));
+    let _ = with(|network, _| {
+        network.net.forget(id);
+        Ok(())
+    });
+    answer
+}
+
+/// Milissegundos de ida e volta.
+pub fn ping(to: Ip) -> Result<u64, Error> {
+    wait_address()?;
+    let id = with(|network, now| network.net.ping(to, 2_000, now))?;
+    let answer = wait(5_000, |network, _| network.net.pinged(id));
+    let _ = with(|network, _| {
+        network.net.forget(id);
+        Ok(())
+    });
+    answer
+}
+
+/// Uma ligação a outro computador. Fecha-se sozinha quando a deitam fora ou quando a
+/// tarefa que a abriu acaba.
+pub struct Connection(usize);
+
+impl Connection {
+    fn adopt(network: &mut Network, index: usize) -> Self {
+        network.owners[index] = Some(scheduler::current_id());
+        Self(index)
+    }
+
+    pub fn open(name: &str, port: u16) -> Result<Self, Error> {
+        let ip = resolve(name)?;
+        wait_address()?;
+        let connection = with(|network, now| {
+            let index = network.net.connect(ip, port, now)?;
+            Ok(Self::adopt(network, index))
+        })?;
+        let index = connection.0;
+        wait(CONNECT_MS, |network, _| {
+            let tcp = network.net.connection(index)?;
+            match tcp.error {
+                Some(error) => Some(Err(error.into())),
+                None => tcp.is_connected().then_some(Ok(())),
+            }
+        })?;
+        Ok(connection)
+    }
+
+    /// Lê o que já tiver chegado; espera se ainda não houver nada. Zero é o fim.
+    pub fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
+        wait(SILENCE_MS, |network, now| {
+            let Some(tcp) = network.net.connection(self.0) else { return Some(Err(Error::Reset)) };
+            let count = tcp.read(data);
+            if count > 0 || tcp.is_finished() || data.is_empty() {
+                // Se se tinha mandado parar o outro lado, já pode continuar.
+                network.net.flush(now);
+                return Some(Ok(count));
+            }
+            tcp.error.map(|error| Err(error.into()))
+        })
+    }
+
+    pub fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        let mut rest = data;
+        while !rest.is_empty() {
+            let count = wait(SILENCE_MS, |network, now| {
+                let Some(tcp) = network.net.connection(self.0) else { return Some(Err(Error::Reset)) };
+                if let Some(error) = tcp.error {
+                    return Some(Err(error.into()));
+                }
+                let count = tcp.write(rest);
+                network.net.flush(now);
+                (count > 0).then_some(Ok(count))
+            })?;
+            rest = &rest[count..];
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _ = with(|network, now| {
+            network.owners[self.0] = None;
+            network.net.drop_connection(self.0, now);
+            Ok(())
+        });
+    }
+}
+
+/// Atende quem ligar para uma porta.
+pub struct Server(u16);
+
+impl Server {
+    pub fn open(port: u16) -> Result<Self, Error> {
+        with(|network, _| {
+            if !network.net.listen(port) {
+                return Err(Error::TooMany);
+            }
+            network.servers.push((port, scheduler::current_id()));
+            Ok(Self(port))
+        })
+    }
+
+    /// Espera no máximo este tempo por alguém.
+    pub fn accept(&mut self, timeout: u64) -> Option<Connection> {
+        wait(timeout, |network, _| {
+            let index = network.net.accept(self.0)?;
+            Some(Ok(Connection::adopt(network, index)))
+        })
+        .ok()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = with(|network, now| {
+            network.servers.retain(|(port, _)| *port != self.0);
+            network.net.stop_listening(self.0, now);
+            Ok(())
+        });
+    }
+}
+
+impl Stream for Connection {
+    type Error = Error;
+
+    fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
+        Connection::read(self, data)
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        Connection::write(self, data)
+    }
+}
+
+/// Vai buscar uma página. Se correr mal, diz porquê.
+pub fn fetch(url: &str) -> Result<(Url, Response), String> {
+    let open = |url: &Url| if url.secure { Err(Error::NotSecure) } else { Connection::open(&url.host, url.port) };
+    http::get(url, open).map_err(|error| {
+        String::from(match error {
+            http::Error::BadUrl => "esse endereco nao esta bem escrito",
+            http::Error::BadAnswer => "o servidor respondeu algo que nao se percebe",
+            http::Error::TooBig => "a pagina e grande demais",
+            http::Error::Lost => "a pagina anda as voltas de um sitio para outro",
+            http::Error::Network(error) => explain(error),
+        })
+    })
+}
+
+pub fn explain(error: Error) -> &'static str {
+    match error {
+        Error::NotReady => "ainda nao ha rede",
+        Error::NoSuchName => "esse nome nao existe",
+        Error::NoAnswer => "nao respondeu",
+        Error::TooMany => "ha ligacoes a mais, ou a porta ja esta a uso",
+        Error::Refused => "ninguem atende nessa porta",
+        Error::NotSecure => "o vibeOS ainda nao sabe https",
+        Error::Reset => "o outro lado cortou a ligacao",
+    }
+}
+
+pub fn show_ip(ip: Ip) -> String {
+    alloc::format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+}

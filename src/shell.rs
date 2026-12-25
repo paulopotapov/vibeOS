@@ -16,7 +16,7 @@ use crate::line::History;
 use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, scheduler, settings, show};
+use crate::{apps, built_in, clock, desktop, edit, files, interrupts, memory, network, scheduler, settings, show};
 
 const HELP: &str = "\
 Ficheiros
@@ -31,6 +31,11 @@ Ficheiros
   cp <de> <para>         copia
   cd [pasta], pwd        muda de pasta, mostra a atual
   run <ficheiro>         corre os comandos de um ficheiro, um por linha
+Rede
+  net                    endereco e o que ja passou pela rede
+  dns <endereco ou auto> quem traduz nomes em enderecos
+  ping <nome>            ve se outro computador responde
+  fetch <endereco> [ficheiro]   mostra ou guarda uma pagina http
 Voltar atras
   save [nome]            guarda o disco como esta agora
   versions               versoes guardadas
@@ -231,6 +236,15 @@ impl Shell {
                 desktop::set_layout(layout);
             }
             "examples" => files::with(files::add_examples)?,
+            "net" if argument.is_empty() => show_network()?,
+            "dns" => {
+                if !network::set_dns(argument) {
+                    return Err(invalid("usa dns 1.1.1.1, ou dns auto para o que a rede disser"));
+                }
+                settings::set("dns", argument)?;
+            }
+            "ping" => ping(argument)?,
+            "fetch" => self.fetch(argument)?,
             "echo" => show!("{argument}\n"),
             "calc" => calculate(argument)?,
             "sleep" => match argument.parse() {
@@ -342,6 +356,22 @@ impl Shell {
                 self.directory = path;
             }
             _ => return Err(invalid("faltam ou sobram nomes; ve com help")),
+        }
+        Ok(())
+    }
+
+    fn fetch(&self, argument: &str) -> Result<(), Failure> {
+        let (url, name) = first_word(argument);
+        let (url, response) = network::fetch(&url).map_err(|reason| failure(Error::Network, reason))?;
+        if response.status != 200 {
+            return Err(failure(Error::Network, alloc::format!("{} respondeu {}", url.show(), response.status)));
+        }
+        if name.is_empty() {
+            show_text(&response.text());
+        } else {
+            let path = self.path(&first_word(name).0);
+            files::with(|fs| fs.write(&path, &response.body))?;
+            show!("{} bytes guardados em {path}\n", response.body.len());
         }
         Ok(())
     }
@@ -488,6 +518,46 @@ fn calculate(sum: &str) -> Result<(), Failure> {
             Err(reason) => show!("{reason}\n"),
         }
     }
+}
+
+fn show_network() -> Result<(), Failure> {
+    let status = network::status().ok_or_else(|| failure(Error::Network, "esta maquina nao tem placa de rede"))?;
+    let mac: Vec<_> = status.mac.iter().map(|byte| alloc::format!("{byte:02x}")).collect();
+    show!("placa    {}\n", mac.join(":"));
+    match status.address {
+        None => show!("endereco ainda nao ha; estou a pedir um\n"),
+        Some(address) => {
+            show!("endereco {}\n", network::show_ip(address.ip));
+            show!("saida    {}\n", address.gateway.map_or("nenhuma".into(), network::show_ip));
+        }
+    }
+    if let Some((ip, port)) = status.dns {
+        show!("nomes    {}:{port}\n", network::show_ip(ip));
+    }
+    show!("chegaram {} bytes, sairam {}; {} ligacoes abertas\n", status.received, status.sent, status.connections);
+    Ok(())
+}
+
+fn ping(name: &str) -> Result<(), Failure> {
+    let explain = |error| failure(Error::Network, network::explain(error));
+    if name.is_empty() {
+        return Err(invalid("diz a quem, por exemplo ping 10.0.2.2"));
+    }
+    let ip = network::resolve(name).map_err(explain)?;
+    let mut lost = None;
+    for turn in 0..4 {
+        if turn > 0 {
+            scheduler::sleep_ms(500);
+        }
+        match network::ping(ip) {
+            Ok(time) => show!("{} respondeu em {time} ms\n", network::show_ip(ip)),
+            Err(error) => {
+                show!("{} nao respondeu\n", network::show_ip(ip));
+                lost = Some(error);
+            }
+        }
+    }
+    lost.map_or(Ok(()), |error| Err(explain(error)))
 }
 
 fn show_memory() {

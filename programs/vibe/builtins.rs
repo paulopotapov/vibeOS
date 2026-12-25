@@ -56,6 +56,11 @@ macro_rules! all_builtins {
             "save" = save(Text, Any) -> Nothing;
             "exists" = exists(Text) -> Bool;
 
+            "fetch" = fetch(Text) -> Text;
+            "fetch" = fetch_or(Text, Text) -> Text;
+            "request" = request(Int) -> Text;
+            "reply" = reply(Any) -> Nothing;
+
             "int" = int_same(Int) -> Int;
             "int" = int_from_float(Float) -> Int;
             "int" = int_from_text(Text) -> Int;
@@ -133,6 +138,7 @@ macro_rules! all_builtins {
         }
     };
 }
+#[allow(unused_imports)] // Os testes do computador não usam o runtime.
 pub(crate) use all_builtins;
 
 macro_rules! signatures {

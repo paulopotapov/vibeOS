@@ -172,17 +172,27 @@ impl Lexer<'_> {
 
     fn text(&mut self) -> Result<Token, Mistake> {
         let start = self.line;
-        self.at += 1;
+        // Entre três aspas cabem várias linhas, e aspas soltas.
+        let long = self.peek(1) == '"' && self.peek(2) == '"';
+        self.at += if long { 3 } else { 1 };
         let mut pieces = Vec::new();
         let mut plain = String::new();
         loop {
             let letter = self.peek(0);
-            if self.at >= self.letters.len() || letter == '\n' {
+            if self.at >= self.letters.len() || letter == '\n' && !long {
                 return mistake(start, "falta fechar as aspas");
             }
             self.at += 1;
             match letter {
-                '"' => break,
+                '"' if !long => break,
+                '"' if self.peek(0) == '"' && self.peek(1) == '"' => {
+                    self.at += 2;
+                    break;
+                }
+                '\n' => {
+                    self.line += 1;
+                    plain.push(letter);
+                }
                 '\\' => {
                     let code = self.peek(0);
                     self.at += 1;

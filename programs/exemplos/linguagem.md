@@ -15,6 +15,8 @@ separado do resto do sistema: se correr mal, acaba só ele.
     pontos += 5
     print("{nome} tem {pontos} pontos")
 
+Um texto entre três aspas, """assim""", pode ter várias linhas.
+
 As variáveis de fora de tudo são vistas em todas as funções.
 
 ## Decidir e repetir
@@ -46,6 +48,9 @@ Textos: len upper lower trim split join replace starts_with ends_with repeat
 Listas: len push pop insert(lista, lugar, valor) remove(lista, lugar) clear
   reverse sort copy contains find slice fill(quantos, valor)
 Ficheiros: read(nome) save(nome, texto) exists(nome)
+Rede: fetch(endereço) traz uma página http; fetch(endereço, "outra coisa") não para
+  o programa se correr mal. request(porta) espera que alguém peça uma página e
+  diz qual; reply(texto) responde-lhe.
 Tempo: time() em milissegundos, date() em segundos desde 1970, sleep(ms), exit()
 
 ## Janelas

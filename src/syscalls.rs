@@ -11,6 +11,8 @@ use crate::desktop::{self, Event, Window};
 use crate::fs;
 use crate::keys::Key;
 use crate::line::History;
+use crate::net;
+use crate::network::{Connection, Server};
 use crate::program::{self, Frame, Program};
 use crate::terminal::{self, Keyboard};
 use crate::{clock, files, scheduler};
@@ -27,6 +29,18 @@ fn code(error: fs::Error) -> i64 {
         fs::Error::NotFound => NOT_FOUND,
         fs::Error::Full | fs::Error::TooBig => NO_ROOM,
         _ => REFUSED,
+    }
+}
+
+fn network_code(error: net::Error) -> i64 {
+    match error {
+        net::Error::NotReady => NO_NETWORK,
+        net::Error::NoSuchName => NO_SUCH_NAME,
+        net::Error::NoAnswer => NO_ANSWER,
+        net::Error::TooMany => NO_ROOM,
+        net::Error::Refused => NOBODY_THERE,
+        net::Error::Reset => CUT,
+        net::Error::NotSecure => NOT_SECURE,
     }
 }
 
@@ -79,6 +93,34 @@ pub fn answer(frame: &mut Frame) -> i64 {
             program.add_code(&code).map(|address| address as i64).ok_or(NO_ROOM)
         }),
         STACK_LIMIT => Ok(program::STACK_BOTTOM as i64),
+        NET_OPEN => net_open(program, a, b, c),
+        NET_READ => {
+            let mut data = Vec::new();
+            data.try_reserve_exact((c as usize).min(MAX_TEXT)).map_err(|_| NO_ROOM).and_then(|()| {
+                data.resize((c as usize).min(MAX_TEXT), 0);
+                let count = program.connection(a)?.read(&mut data).map_err(network_code)?;
+                program.give(&data[..count], b, c)
+            })
+        }
+        NET_WRITE => program.copy(b, c, MAX_TEXT).and_then(|data| {
+            program.connection(a)?.write(&data).map_err(network_code)?;
+            Ok(0)
+        }),
+        NET_CLOSE => program.connections.get_mut(a as usize).and_then(Option::take).map_or(Err(BAD_ARGUMENT), |connection| {
+            drop(ManuallyDrop::into_inner(connection));
+            Ok(0)
+        }),
+        NET_LISTEN => match u16::try_from(a) {
+            Ok(port) if port > 0 && program.server.is_none() => Server::open(port).map_err(network_code).map(|server| {
+                program.server = Some(ManuallyDrop::new(server));
+                0
+            }),
+            _ => Err(BAD_ARGUMENT),
+        },
+        NET_ACCEPT => match &mut program.server {
+            Some(server) => server.accept(a.min(1 << 40)).ok_or(NOT_FOUND).and_then(|connection| program.keep(connection)),
+            None => Err(REFUSED),
+        },
         DATE => Ok(clock::date() as i64),
         _ => Err(BAD_ARGUMENT),
     };
@@ -123,6 +165,17 @@ impl Program {
         Ok(data.len() as i64)
     }
 
+    fn connection(&mut self, number: u64) -> Result<&mut Connection, i64> {
+        self.connections.get_mut(number as usize).and_then(Option::as_deref_mut).ok_or(BAD_ARGUMENT)
+    }
+
+    /// Guarda uma ligação e devolve o número dela.
+    fn keep(&mut self, connection: Connection) -> Answer {
+        let index = self.connections.iter().position(Option::is_none).ok_or(NO_ROOM)?;
+        self.connections[index] = Some(ManuallyDrop::new(connection));
+        Ok(index as i64)
+    }
+
     fn window(&mut self) -> Result<&mut Window, i64> {
         self.window.as_deref_mut().ok_or(REFUSED)
     }
@@ -134,6 +187,16 @@ fn read_line(program: &mut Program, address: u64, room: u64) -> Answer {
         Some(line) => program.give(line.as_bytes(), address, room),
         None => Err(INTERRUPTED),
     }
+}
+
+fn net_open(program: &mut Program, name: u64, len: u64, port: u64) -> Answer {
+    let name = program.text(name, len)?;
+    let port = u16::try_from(port).map_err(|_| BAD_ARGUMENT)?;
+    if program.connections.iter().all(Option::is_some) {
+        return Err(NO_ROOM);
+    }
+    let connection = Connection::open(&name, port).map_err(network_code)?;
+    program.keep(connection)
 }
 
 fn window_open(program: &mut Program, title: u64, len: u64, width: u64, height: u64) -> Answer {
