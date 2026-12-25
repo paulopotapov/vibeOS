@@ -34,10 +34,11 @@ pub fn init() {
 /// A partir daqui cada tecla acorda quem a espera, em vez de alguém ter de
 /// perguntar à UART se já chegou alguma coisa.
 pub fn listen() {
-    interrupts::listen(IRQ, || {
+    let on_interrupt = |_| {
         write(IRQ_CLEAR, RX_EVENTS);
         collect();
-    });
+    };
+    interrupts::listen(IRQ, on_interrupt, 0);
     collect();
 }
 

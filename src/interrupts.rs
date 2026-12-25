@@ -19,7 +19,10 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 static UNEXPECTED: AtomicU64 = AtomicU64::new(0);
 
 /// Quem trata cada IRQ. Só muda com as IRQs bloqueadas.
-static mut HANDLERS: [Option<fn()>; MAX_IRQ] = [None; MAX_IRQ];
+static mut HANDLERS: [Option<(Handler, usize)>; MAX_IRQ] = [None; MAX_IRQ];
+
+/// Recebe o argumento que se deu a `listen`.
+pub type Handler = fn(usize);
 
 fn read(address: usize) -> u32 {
     unsafe { arch::read32(address) }
@@ -54,12 +57,12 @@ pub fn init(counter_frequency: u64) -> bool {
     true
 }
 
-/// Passa a chamar `handler` sempre que chegar esta IRQ. Corre com as IRQs
+/// Passa a chamar `handler(argument)` sempre que chegar esta IRQ. Corre com as IRQs
 /// bloqueadas, por isso deve só guardar o que chegou e acordar quem o quer.
-pub fn listen(irq: u32, handler: fn()) {
+pub fn listen(irq: u32, handler: Handler, argument: usize) {
     assert!((FIRST_SHARED..MAX_IRQ as u32).contains(&irq));
     let _guard = IrqGuard::new();
-    unsafe { (*(&raw mut HANDLERS))[irq as usize] = Some(handler) };
+    unsafe { (*(&raw mut HANDLERS))[irq as usize] = Some((handler, argument)) };
     // GICD_ITARGETSR tem um byte por IRQ: entregar esta ao CPU 0.
     let target = DIST + 0x800 + irq as usize / 4 * 4;
     let shift = irq % 4 * 8;
@@ -94,8 +97,8 @@ pub extern "C" fn irq_dispatch() {
         arm_timer(PERIOD.load(Ordering::Relaxed));
         TICKS.fetch_add(1, Ordering::Relaxed);
         scheduler::wake_sleepers();
-    } else if let Some(handler) = unsafe { (*(&raw const HANDLERS)).get(irq as usize).copied().flatten() } {
-        handler();
+    } else if let Some((handler, argument)) = unsafe { (*(&raw const HANDLERS)).get(irq as usize).copied().flatten() } {
+        handler(argument);
     } else {
         UNEXPECTED.fetch_add(1, Ordering::Relaxed);
     }

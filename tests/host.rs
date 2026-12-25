@@ -293,3 +293,277 @@ fn line_editing_and_history() {
     assert_eq!(write(b"abc\x01x\x05y\x01\x04\r"), "abcy");
     assert_eq!(write(b"\x7f\x1b[3~\x1b[D\x1b[C\r"), "");
 }
+
+#[path = "../src/fs.rs"]
+mod fs;
+
+use fs::{Disk, Error, Fs, Kind};
+use std::collections::BTreeMap;
+
+/// Um disco em memória ao qual se pode cortar a luz. O que não passou por um
+/// `flush` pode ter ficado gravado, não ter ficado, ou ter ficado só metade.
+#[derive(Clone)]
+struct FakeDisk {
+    stable: Vec<fs::Block>,
+    pending: Vec<(u32, fs::Block)>,
+    writes_left: Option<usize>,
+}
+
+impl FakeDisk {
+    fn new(blocks: usize) -> Self {
+        Self { stable: vec![[0xaa; fs::BLOCK]; blocks], pending: Vec::new(), writes_left: None }
+    }
+
+    fn power_cut(mut self, random: &mut Random) -> Self {
+        for (block, data) in std::mem::take(&mut self.pending) {
+            match random.below(3) {
+                0 => self.stable[block as usize] = data,
+                1 => {
+                    let half = random.below(fs::BLOCK);
+                    self.stable[block as usize][..half].copy_from_slice(&data[..half]);
+                }
+                _ => {}
+            }
+        }
+        self.writes_left = None;
+        self
+    }
+
+    fn alive(&mut self) -> bool {
+        match &mut self.writes_left {
+            Some(0) => false,
+            Some(left) => {
+                *left -= 1;
+                true
+            }
+            None => true,
+        }
+    }
+}
+
+impl Disk for FakeDisk {
+    fn blocks(&self) -> u32 {
+        self.stable.len() as u32
+    }
+
+    fn read(&mut self, block: u32, data: &mut fs::Block) -> bool {
+        let recent = self.pending.iter().rev().find(|(other, _)| *other == block);
+        *data = recent.map_or(self.stable[block as usize], |(_, data)| *data);
+        true
+    }
+
+    fn write(&mut self, block: u32, data: &fs::Block) -> bool {
+        let alive = self.alive();
+        if alive {
+            self.pending.push((block, *data));
+        }
+        alive
+    }
+
+    fn flush(&mut self) -> bool {
+        let alive = self.alive();
+        if alive {
+            for (block, data) in std::mem::take(&mut self.pending) {
+                self.stable[block as usize] = data;
+            }
+        }
+        alive
+    }
+}
+
+fn now() -> u64 {
+    1_700_000_000
+}
+
+fn mount(disk: FakeDisk) -> Fs<FakeDisk> {
+    Fs::mount(disk, now).map_err(|(_, error)| error).unwrap()
+}
+
+/// Tudo o que há no disco: caminho -> conteúdo (`None` para pastas).
+fn contents(fs: &mut Fs<FakeDisk>, path: &str, all: &mut BTreeMap<String, Option<Vec<u8>>>) {
+    for entry in fs.list(path).unwrap() {
+        let path = format!("{path}/{}", entry.name);
+        if entry.node.kind == Kind::Directory {
+            contents(fs, &path, all);
+            all.insert(path, None);
+        } else {
+            let data = fs.read(&path).unwrap();
+            assert_eq!(data.len() as u64, entry.node.size);
+            all.insert(path, Some(data));
+        }
+    }
+}
+
+fn snapshot(fs: &mut Fs<FakeDisk>) -> BTreeMap<String, Option<Vec<u8>>> {
+    let mut all = BTreeMap::new();
+    contents(fs, "", &mut all);
+    all
+}
+
+#[test]
+fn fs_basic_use() {
+    let mut fs = Fs::format(FakeDisk::new(4096), now).unwrap();
+    assert_eq!(fs.list("/"), Ok(vec![]));
+    fs.write("/ola.txt", b"ola").unwrap();
+    fs.make_directory("/pasta").unwrap();
+    // Zero, um bloco certo, dois níveis e três níveis de apontadores.
+    for (name, size) in [("vazio", 0), ("um", 4096), ("dois", 4097), ("grande", 5_000_000)] {
+        let data: Vec<u8> = (0..size).map(|n| (n * 7 / 3) as u8).collect();
+        fs.write(&format!("pasta/{name}"), &data).unwrap();
+        assert_eq!(fs.read(&format!("/pasta/../pasta/./{name}")), Ok(data));
+    }
+    let names: Vec<_> = fs.list("pasta").unwrap().into_iter().map(|entry| entry.name).collect();
+    assert_eq!(names, ["dois", "grande", "um", "vazio"]);
+    fs.check();
+
+    assert_eq!(fs.read("/nada"), Err(Error::NotFound));
+    assert_eq!(fs.read("/pasta"), Err(Error::IsDirectory));
+    assert_eq!(fs.write("/pasta", b""), Err(Error::IsDirectory));
+    assert_eq!(fs.write("/nada/x", b""), Err(Error::NotFound));
+    assert_eq!(fs.write("/ola.txt/x", b""), Err(Error::NotDirectory));
+    assert_eq!(fs.write("/a\nb", b""), Err(Error::BadName));
+    assert_eq!(fs.make_directory("/pasta"), Err(Error::AlreadyExists));
+    assert_eq!(fs.remove("/pasta", false), Err(Error::NotEmpty));
+    assert_eq!(fs.rename("/pasta", "/pasta/dentro"), Err(Error::InsideItself));
+    assert_eq!(fs.rename("/ola.txt", "/pasta/um"), Err(Error::AlreadyExists));
+    assert_eq!(fs.write(&"/a".repeat(40), b""), Err(Error::TooDeep));
+    fs.rename("/pasta/um", "/primeiro").unwrap();
+    fs.rename("/pasta", "/outra").unwrap();
+    fs.check();
+
+    let before = snapshot(&mut fs);
+    let mut fs = mount(fs.into_disk());
+    assert_eq!(snapshot(&mut fs), before);
+    fs.remove("/outra", true).unwrap();
+    fs.remove("/primeiro", false).unwrap();
+    fs.remove("/ola.txt", false).unwrap();
+    fs.check();
+    assert!(fs.usage().0 < 10 * 4096);
+}
+
+#[test]
+fn fs_versions_go_back() {
+    let mut fs = Fs::format(FakeDisk::new(512), now).unwrap();
+    fs.write("/codigo", b"funciona").unwrap();
+    fs.save_version("funciona").unwrap();
+    let good = snapshot(&mut fs);
+    fs.write("/codigo", b"partido").unwrap();
+    fs.write("/lixo", &[1; 90_000]).unwrap();
+    fs.check();
+    let bad = snapshot(&mut fs);
+    let generation = fs.versions().next().unwrap().generation;
+    fs.restore(generation).unwrap();
+    assert_eq!(snapshot(&mut fs), good);
+    fs.check();
+    let labels: Vec<_> = fs.versions().map(|version| version.label.clone()).collect();
+    assert_eq!(labels, ["funciona", "antes de voltar atras"]);
+    let undo = fs.versions().last().unwrap().generation;
+    let mut fs = mount(fs.into_disk());
+    fs.restore(undo).unwrap();
+    assert_eq!(snapshot(&mut fs), bad);
+    assert_eq!(fs.restore(9999), Err(Error::NotFound));
+
+    // Muitas versões: as antigas saem e o espaço delas volta.
+    for n in 0..100u32 {
+        fs.write("/contador", &n.to_le_bytes().repeat(3000)).unwrap();
+        fs.save_version(&format!("v{n}")).unwrap();
+        fs.check();
+    }
+    assert!(fs.versions().count() <= fs::MAX_VERSIONS);
+}
+
+#[test]
+fn fs_full_disk() {
+    let mut fs = Fs::format(FakeDisk::new(256), now).unwrap();
+    let mut count = 0;
+    let error = loop {
+        // As versões guardadas não podem impedir de usar o disco.
+        fs.save_version("x").unwrap();
+        match fs.write(&format!("/f{count}"), &[count as u8; 8000]) {
+            Ok(()) => count += 1,
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error, Error::Full);
+    assert!(count > 70, "so couberam {count}");
+    for n in 0..count {
+        assert_eq!(fs.read(&format!("/f{n}")), Ok(vec![n as u8; 8000]));
+    }
+    fs.check();
+    // Mesmo cheio, dá para apagar.
+    for n in 0..count {
+        fs.remove(&format!("/f{n}"), false).unwrap();
+    }
+    fs.write("/final", &[9; 300_000]).unwrap();
+}
+
+#[test]
+fn fs_notices_damage() {
+    let mut fs = Fs::format(FakeDisk::new(256), now).unwrap();
+    fs.write("/dados", &[5; 20_000]).unwrap();
+    assert_eq!(fs.verify(), Ok(7)); // 5 de dados, 1 de apontadores e a raiz.
+    let mut disk = fs.into_disk();
+    let victim = disk.stable.iter().position(|block| block[..] == [5; fs::BLOCK]).unwrap();
+    disk.stable[victim][100] ^= 1;
+    let mut fs = mount(disk);
+    assert_eq!(fs.read("/dados"), Err(Error::Damaged));
+    assert_eq!(fs.verify(), Err(Error::Damaged));
+    assert!(matches!(Fs::mount(FakeDisk::new(64), now), Err((_, Error::Unformatted))));
+}
+
+type FsResult = Result<(), Error>;
+
+/// Uma mudança ao acaso, que se pode repetir igual noutra cópia do disco.
+fn random_change(random: &mut Random, round: u32) -> impl Fn(&mut Fs<FakeDisk>) -> FsResult {
+    let names = ["/a", "/b", "/p", "/p/a", "/p/b", "/p/q", "/p/q/c", "/z"];
+    let (one, two) = (names[random.below(names.len())], names[random.below(names.len())]);
+    let data = vec![round as u8; random.below(30_000)];
+    let (action, detail) = (random.below(8), random.below(1000));
+    move |fs| match action {
+        0..=2 => fs.write(one, &data),
+        3 => fs.make_directory(one),
+        4 => fs.remove(one, detail % 2 == 0),
+        5 => fs.rename(one, two),
+        6 if detail % 3 == 0 => fs.save_version("versao"),
+        6 => fs.ensure_version("versao"),
+        _ => {
+            let versions: Vec<_> = fs.versions().map(|version| version.generation).collect();
+            if versions.is_empty() { Ok(()) } else { fs.restore(versions[detail % versions.len()]) }
+        }
+    }
+}
+
+#[test]
+fn fs_survives_power_cuts() {
+    let mut random = Random(2026);
+    let mut disk = Fs::format(FakeDisk::new(400), now).unwrap().into_disk();
+    let (mut old, mut new) = (0, 0);
+    for round in 0..3_000 {
+        let change = random_change(&mut random, round);
+        let mut complete = mount(disk.clone());
+        let before = snapshot(&mut complete);
+        let result = change(&mut complete);
+        complete.check();
+        complete.verify().unwrap();
+        let expected = snapshot(&mut complete);
+        assert!(result.is_ok() || before == expected);
+
+        disk.writes_left = Some(random.below(16));
+        let mut cut = mount(disk);
+        let result = change(&mut cut);
+        disk = cut.into_disk();
+        if result == Err(Error::Disk) {
+            // Faltou a luz: ou ficou tudo como antes, ou a mudança completa.
+            disk = disk.power_cut(&mut random);
+            let mut fs = mount(disk);
+            let after = snapshot(&mut fs);
+            assert!(after == before || after == expected, "volta {round}: ficou a meio");
+            *(if after == before { &mut old } else { &mut new }) += 1;
+            fs.check();
+            fs.verify().unwrap();
+            disk = fs.into_disk();
+        }
+        disk.writes_left = None;
+    }
+    assert!(old > 200 && new > 20, "poucos cortes: {old} antes, {new} depois");
+}

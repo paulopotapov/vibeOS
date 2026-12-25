@@ -4,28 +4,34 @@ extern crate alloc;
 
 mod arch;
 mod calc;
+mod calendar;
 mod clock;
 #[cfg(crash_test)]
 mod crash_test;
+mod disk;
 mod dtb;
+mod files;
+mod fs;
 mod heap;
 mod interrupts;
 mod keys;
 mod line;
 mod log;
+mod machine;
 mod maths;
 mod memory;
 mod paging;
 mod scheduler;
 mod shell;
+mod sync;
 mod terminal;
 mod text;
 mod uart;
+mod virtio;
 
 use core::arch::asm;
 use core::fmt;
 use core::panic::PanicInfo;
-use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use log::Error;
@@ -64,6 +70,7 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     uart::listen();
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
+    files::init();
     terminal::write_str("Escreve help para ver os comandos.\n");
 
     shell::run()
@@ -72,9 +79,8 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
 /// Pergunta à máquina quanta RAM tem, liga a memória virtual e entrega ao kernel
 /// tudo o que ele próprio não ocupa.
 fn start_memory(dtb: usize) -> Option<()> {
-    let bytes = |len| unsafe { core::slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(dtb), len) };
-    let tree = dtb::Tree::new(bytes(dtb::Tree::size(bytes(8))?))?;
-    let (start, size) = tree.memory()?;
+    machine::init(dtb);
+    let (start, size) = machine::tree()?.memory()?;
     let end = start + size.min(paging::MAX_MEMORY);
     paging::init(start, end)?;
     unsafe { memory::init(paging::image_end(), end) };

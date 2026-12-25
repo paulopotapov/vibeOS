@@ -15,6 +15,7 @@ pub type Number = usize;
 pub const SERIAL: Number = 0;
 const MAX_TERMINALS: usize = 8;
 
+const CTRL_C: u8 = 3;
 /// Depois de um ESC, quanto esperar pelo resto de uma tecla especial.
 const ESCAPE_MS: u64 = 50;
 
@@ -23,14 +24,17 @@ struct Terminal {
     bytes: [u8; 256],
     first: usize,
     len: usize,
-    /// Tarefa à espera de uma tecla.
-    reader: Id,
     /// Comando que está a correr: é este que o Ctrl+C interrompe.
     command: Option<Id>,
 }
 
 static mut TERMINALS: [Terminal; MAX_TERMINALS] =
-    [const { Terminal { bytes: [0; 256], first: 0, len: 0, reader: 0, command: None } }; MAX_TERMINALS];
+    [const { Terminal { bytes: [0; 256], first: 0, len: 0, command: None } }; MAX_TERMINALS];
+
+/// O nome daquilo que se espera, para o escalonador: uma tecla neste terminal.
+fn address(number: Number) -> usize {
+    unsafe { (&raw const TERMINALS).cast::<Terminal>().add(number) as usize }
+}
 
 fn with<T>(number: Number, action: impl FnOnce(&mut Terminal) -> T) -> T {
     let _guard = IrqGuard::new();
@@ -43,8 +47,7 @@ pub fn has_room(number: Number) -> bool {
 
 /// Chegou um byte do teclado deste terminal. Pode ser chamado numa IRQ.
 pub fn receive(number: Number, byte: u8) {
-    const CTRL_C: u8 = 3;
-    let (reader, command) = with(number, |terminal| (terminal.reader, terminal.command));
+    let command = with(number, |terminal| terminal.command);
     if let (CTRL_C, Some(command)) = (byte, command) {
         // O que já estava escrito era para o comando que vai acabar.
         with(number, |terminal| terminal.len = 0);
@@ -57,17 +60,28 @@ pub fn receive(number: Number, byte: u8) {
             terminal.len += 1;
         }
     });
-    scheduler::unpark(reader);
+    scheduler::wake(address(number));
 }
 
 /// Diz que comando está a correr no terminal desta tarefa, para o Ctrl+C.
 pub fn set_command(command: Option<Id>) {
-    with(scheduler::terminal(), |terminal| terminal.command = command);
+    let stopped = with(scheduler::terminal(), |terminal| {
+        terminal.command = command;
+        // Se o Ctrl+C chegou mesmo antes de o comando começar, também conta.
+        let place = |index: usize| (terminal.first + index) % terminal.bytes.len();
+        let found = (0..terminal.len).rfind(|index| terminal.bytes[place(*index)] == CTRL_C)?;
+        let command = command?;
+        terminal.first = place(found + 1);
+        terminal.len -= found + 1;
+        Some(command)
+    });
+    if let Some(command) = stopped {
+        scheduler::kill(command);
+    }
 }
 
 fn take_byte(number: Number) -> Option<u8> {
     with(number, |terminal| {
-        terminal.reader = scheduler::current_id();
         if terminal.len == 0 {
             return None;
         }
@@ -82,6 +96,7 @@ fn take_byte(number: Number) -> Option<u8> {
 fn read_byte(timeout_ms: Option<u64>) -> Option<u8> {
     let number = scheduler::terminal();
     let deadline = timeout_ms.map(scheduler::deadline);
+    let _guard = IrqGuard::new();
     loop {
         if number == SERIAL {
             uart::collect();
@@ -89,8 +104,8 @@ fn read_byte(timeout_ms: Option<u64>) -> Option<u8> {
         if let Some(byte) = take_byte(number) {
             return Some(byte);
         }
-        if !scheduler::park_until(deadline) {
-            return take_byte(number);
+        if !scheduler::wait_on(address(number), deadline) {
+            return None;
         }
     }
 }

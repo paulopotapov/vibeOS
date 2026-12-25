@@ -3,28 +3,43 @@
 
 use alloc::borrow::Cow;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::hint::spin_loop;
 
+use crate::arch::IrqGuard;
 use crate::calc::{self, Calculator};
+use crate::calendar::Date;
+use crate::fs::{self, Kind};
 use crate::keys::UNREADABLE;
 use crate::line::History;
 use crate::log::{self, Error};
 use crate::terminal::{self, Keyboard};
-use crate::{clock, interrupts, memory, scheduler, show};
+use crate::{clock, files, interrupts, memory, scheduler, show};
 
 const HELP: &str = "\
-help            mostra isto
-log             ultimos acontecimentos
-calc <conta>    calculadora; sem conta, fica a espera delas
-mem             memoria usada
-uptime          ha quanto tempo arrancou
-ticks           interrupcoes do relogio
-tasks           tarefas e CPU que cada uma gastou
-demo            duas tarefas que nunca largam o CPU, a revezar-se
-loop            deixa uma tarefa presa num ciclo infinito
-kill <id>       acaba com uma tarefa
-sleep <ms>      espera
-echo <texto>    repete o texto
+Ficheiros
+  ls [pasta]             o que ha numa pasta
+  cat <ficheiro>         mostra um ficheiro
+  write <ficheiro> <texto>   cria ou substitui
+  append <ficheiro> <texto>  acrescenta uma linha
+  mkdir <pasta>          cria uma pasta
+  rm <nome>              apaga; rm -r apaga uma pasta com tudo
+  mv <de> <para>         muda o nome ou o sitio
+  cp <de> <para>         copia
+  cd [pasta], pwd        muda de pasta, mostra a atual
+  run <ficheiro>         corre os comandos de um ficheiro, um por linha
+Voltar atras
+  save [nome]            guarda o disco como esta agora
+  versions               versoes guardadas
+  restore <numero>       volta a uma versao
+Sistema
+  calc [conta]           calculadora
+  disk, verify           espaco no disco; confirma que esta tudo inteiro
+  mem, uptime, date      memoria, tempo ligado, data
+  tasks, kill <id>       tarefas; acaba com uma
+  log                    ultimos acontecimentos
+  sleep <ms>, echo <texto>, ticks
+  demo, loop             tarefas a revezar-se; uma tarefa presa
 Setas: linhas anteriores. Ctrl+C: interrompe o comando.
 ";
 
@@ -46,16 +61,27 @@ fn unknown() -> Failure {
     failure(Error::UnknownCommand, "")
 }
 
+impl From<fs::Error> for Failure {
+    fn from(error: fs::Error) -> Self {
+        failure(Error::Files, files::explain(error))
+    }
+}
+
 fn no_room() -> Failure {
     failure(Error::NoRoom, "nao cabem mais tarefas")
 }
 
 /// Lê e executa comandos para sempre.
 pub fn run() -> ! {
+    let mut shell = Shell { directory: String::from("/") };
     let mut history = History::default();
     let mut keyboard = Keyboard::default();
     loop {
-        let Some(line) = keyboard.read_line("vibeOS> ", &history) else { continue };
+        let prompt = match shell.directory.as_str() {
+            "/" => String::from("vibeOS> "),
+            directory => alloc::format!("vibeOS {directory}> "),
+        };
+        let Some(line) = keyboard.read_line(&prompt, &history) else { continue };
         history.add(&line);
         match line.trim() {
             "" => {}
@@ -65,7 +91,7 @@ pub fn run() -> ! {
             text if text.contains(UNREADABLE) => {
                 record("(linha ilegivel)", || Err(failure(Error::InvalidText, "a linha nao e UTF-8")));
             }
-            command => record(command, || run_in_task(command)),
+            command => record(command, || run_in_task(&mut shell, command)),
         }
     }
 }
@@ -86,17 +112,29 @@ fn record(what: &str, action: impl FnOnce() -> Result<(), Failure>) {
     }
 }
 
-struct Job {
-    command: String,
+/// O que se mantém de um comando para o outro.
+struct Shell {
+    /// Pasta atual, sempre a começar por `/`.
+    directory: String,
+}
+
+struct Job<'a> {
+    shell: &'a mut Shell,
+    command: &'a str,
     result: Option<Result<(), Failure>>,
 }
 
 /// Cada comando corre numa tarefa sua, para o Ctrl+C poder acabar com ele.
-fn run_in_task(command: &str) -> Result<(), Failure> {
+fn run_in_task(shell: &mut Shell, command: &str) -> Result<(), Failure> {
     // O terminal fica à espera, por isso `job` existe até a tarefa acabar.
-    let mut job = Job { command: String::from(command), result: None };
-    let id = scheduler::spawn(command, run_job, &raw mut job as usize).ok_or_else(no_room)?;
-    terminal::set_command(Some(id));
+    let mut job = Job { shell, command, result: None };
+    let id = {
+        // O comando só começa depois de o terminal saber quem interromper.
+        let _guard = IrqGuard::new();
+        let id = scheduler::spawn(command, run_job, &raw mut job as usize).ok_or_else(no_room)?;
+        terminal::set_command(Some(id));
+        id
+    };
     scheduler::join(id);
     terminal::set_command(None);
     job.result.take().unwrap_or_else(|| {
@@ -107,53 +145,237 @@ fn run_in_task(command: &str) -> Result<(), Failure> {
 
 extern "C" fn run_job(job: usize) {
     let job = unsafe { &mut *(job as *mut Job) };
-    job.result = Some(execute(&job.command));
+    job.result = Some(job.shell.execute(job.command, 0));
 }
 
-fn execute(command: &str) -> Result<(), Failure> {
-    #[cfg(crash_test)]
-    if let Some(kind) = command.strip_prefix("crash ") {
-        crate::crash_test::provoke(kind);
-        return Ok(());
-    }
-    let (name, argument) = command.split_once(' ').unwrap_or((command, ""));
-    let argument = argument.trim();
-    match name {
-        "echo" => show!("{argument}\n"),
-        "calc" => calculate(argument)?,
-        "sleep" => match argument.parse() {
-            Ok(milliseconds) if milliseconds <= 10_000 => {
-                scheduler::sleep_ms(milliseconds);
-                terminal::write_str("Acordei\n");
+/// Separa as palavras. Entre aspas, um nome pode ter espaços.
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for letter in text.chars() {
+        match letter {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
             }
-            _ => return Err(invalid("usa sleep <ms> com 0 a 10000")),
-        },
-        "kill" => match argument.parse() {
-            Ok(id) if scheduler::kill(id) => {}
-            Ok(_) => return Err(invalid("essa tarefa nao existe ou o kernel precisa dela")),
-            Err(_) => return Err(invalid("usa kill <id>; ve os numeros com tasks")),
-        },
-        // Os restantes não aceitam nada a seguir ao nome.
-        _ if !argument.is_empty() => return Err(unknown()),
-        "help" => terminal::write_str(HELP),
-        "mem" => show_memory(),
-        "uptime" => {
-            let elapsed = clock::milliseconds();
-            show!("uptime: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000);
+            ' ' if !quoted => words.extend(word.take()),
+            other => word.get_or_insert_default().push(other),
         }
-        "ticks" => show!(
-            "ticks: {}; outras IRQ: {}\n",
-            interrupts::ticks(),
-            interrupts::unexpected(),
-        ),
-        "tasks" => show_tasks(),
-        "demo" => demo()?,
-        "loop" => {
-            let id = scheduler::spawn("presa", stuck, 0).ok_or_else(no_room)?;
-            show!("A tarefa {id} ficou presa. O resto continua; kill {id} acaba com ela.\n");
-        }
-        _ => return Err(unknown()),
     }
+    words.extend(word);
+    words
+}
+
+/// A primeira palavra e o resto do texto tal como está.
+fn first_word(text: &str) -> (String, &str) {
+    let (end, skip) = match text.strip_prefix('"') {
+        Some(inside) => (inside.find('"').map_or(text.len(), |end| end + 2), 1),
+        None => (text.find(' ').unwrap_or(text.len()), 0),
+    };
+    let word = text[skip..end].trim_end_matches('"');
+    (String::from(word), text[end..].strip_prefix(' ').unwrap_or(&text[end..]))
+}
+
+impl Shell {
+    fn path(&self, name: &str) -> String {
+        if name.starts_with('/') { String::from(name) } else { alloc::format!("{}/{name}", self.directory) }
+    }
+
+    /// `depth` conta os ficheiros de comandos que se chamam uns aos outros.
+    fn execute(&mut self, command: &str, depth: usize) -> Result<(), Failure> {
+        #[cfg(crash_test)]
+        if let Some(kind) = command.strip_prefix("crash ") {
+            crate::crash_test::provoke(kind);
+            return Ok(());
+        }
+        let (name, argument) = command.split_once(' ').unwrap_or((command, ""));
+        let argument = argument.trim();
+        match name {
+            "ls" | "cat" | "mkdir" | "rm" | "mv" | "cp" | "cd" => return self.use_files(name, &words(argument)),
+            "write" | "append" => return self.write(name == "append", argument),
+            "run" => return self.run_file(argument, depth),
+            "save" => {
+                let label = if argument.is_empty() { "guardada a mao" } else { argument };
+                files::with(|fs| fs.save_version(label))?;
+                show!("Guardado. versions mostra as versoes que ha.\n");
+            }
+            "restore" => {
+                let number = argument.parse().map_err(|_| invalid("usa restore <numero>; ve os numeros com versions"))?;
+                files::with(|fs| fs.restore(number))?;
+                // A pasta onde se estava pode não existir nesta versão.
+                self.directory = String::from("/");
+                show!("O disco voltou a versao {number}. O que havia antes tambem ficou guardado.\n");
+            }
+            "echo" => show!("{argument}\n"),
+            "calc" => calculate(argument)?,
+            "sleep" => match argument.parse() {
+                Ok(milliseconds) if milliseconds <= 10_000 => {
+                    scheduler::sleep_ms(milliseconds);
+                    show!("Acordei\n");
+                }
+                _ => return Err(invalid("usa sleep <ms> com 0 a 10000")),
+            },
+            "kill" => match argument.parse() {
+                Ok(id) if scheduler::kill(id) => {}
+                Ok(_) => return Err(invalid("essa tarefa nao existe ou o kernel precisa dela")),
+                Err(_) => return Err(invalid("usa kill <id>; ve os numeros com tasks")),
+            },
+            // Os restantes não aceitam nada a seguir ao nome.
+            _ if !argument.is_empty() => return Err(unknown()),
+            "help" => show!("{HELP}"),
+            "pwd" => show!("{}\n", self.directory),
+            "versions" => show_versions()?,
+            "disk" => {
+                let (used, total) = files::with(|fs| Ok(fs.usage()))?;
+                show!("disco: {} KiB usados de {} KiB, a contar com as versoes guardadas\n", used / 1024, total / 1024);
+            }
+            "verify" => {
+                let blocks = files::with(|fs| fs.verify())?;
+                show!("Li {blocks} blocos e estao todos inteiros.\n");
+            }
+            "format" => {
+                files::reset().map_err(|error| match error {
+                    fs::Error::AlreadyExists => invalid("este disco esta bom; format so apaga um que nao abra"),
+                    other => other.into(),
+                })?;
+                show!("Disco pronto e vazio.\n");
+            }
+            "mem" => show_memory(),
+            "uptime" => {
+                let elapsed = clock::milliseconds();
+                show!("uptime: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000);
+            }
+            "date" => show!("{} UTC\n", Date(clock::date())),
+            "ticks" => show!("ticks: {}; outras IRQ: {}\n", interrupts::ticks(), interrupts::unexpected()),
+            "tasks" => show_tasks(),
+            "demo" => demo()?,
+            "loop" => {
+                let id = scheduler::spawn("presa", stuck, 0).ok_or_else(no_room)?;
+                show!("A tarefa {id} ficou presa. O resto continua; kill {id} acaba com ela.\n");
+            }
+            _ => return Err(unknown()),
+        }
+        Ok(())
+    }
+
+    fn use_files(&mut self, name: &str, arguments: &[String]) -> Result<(), Failure> {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        match (name, &arguments[..]) {
+            ("ls", []) => list(&self.directory)?,
+            ("ls", [path]) => list(&self.path(path))?,
+            ("cat", [path]) => {
+                let data = files::with(|fs| fs.read(&self.path(path)))?;
+                show_text(&String::from_utf8_lossy(&data));
+            }
+            ("mkdir", [path]) => files::with(|fs| fs.make_directory(&self.path(path)))?,
+            ("rm", [path]) => files::with(|fs| fs.remove(&self.path(path), false))?,
+            ("rm", ["-r", path]) => files::with(|fs| {
+                fs.ensure_version(&alloc::format!("antes de rm -r {path}"))?;
+                fs.remove(&self.path(path), true)
+            })?,
+            ("mv", [from, to]) => files::with(|fs| {
+                let to = inside(fs, self.path(to), from);
+                fs.rename(&self.path(from), &to)
+            })?,
+            ("cp", [from, to]) => files::with(|fs| {
+                let data = fs.read(&self.path(from))?;
+                let to = inside(fs, self.path(to), from);
+                fs.write(&to, &data)
+            })?,
+            ("cd", []) => self.directory = String::from("/"),
+            ("cd", [path]) => {
+                let path = self.path(path);
+                if files::with(|fs| fs.stat(&path))?.kind != Kind::Directory {
+                    return Err(fs::Error::NotDirectory.into());
+                }
+                self.directory = alloc::format!("/{}", fs::split(&path).join("/"));
+            }
+            _ => return Err(invalid("faltam ou sobram nomes; ve com help")),
+        }
+        Ok(())
+    }
+
+    fn write(&self, append: bool, argument: &str) -> Result<(), Failure> {
+        let (name, text) = first_word(argument);
+        if name.is_empty() {
+            return Err(invalid("falta o nome do ficheiro"));
+        }
+        let path = self.path(&name);
+        files::with(|fs| {
+            let mut data = match fs.read(&path) {
+                Ok(data) if append => data,
+                Err(error) if append && error != fs::Error::NotFound => return Err(error),
+                _ => Vec::new(),
+            };
+            data.extend(text.bytes().chain([b'\n']));
+            fs.write(&path, &data)
+        })?;
+        Ok(())
+    }
+
+    /// Corre cada linha como se tivesse sido escrita. Para na primeira que falhar.
+    fn run_file(&mut self, name: &str, depth: usize) -> Result<(), Failure> {
+        if depth >= 4 {
+            return Err(invalid("ficheiros de comandos a chamarem-se uns aos outros"));
+        }
+        let data = files::with(|fs| fs.read(&self.path(&first_word(name).0)))?;
+        let text = String::from_utf8_lossy(&data);
+        for (number, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            self.execute(line, depth + 1).map_err(|Failure { error, reason }| {
+                failure(error, alloc::format!("linha {}, \"{line}\": {reason}", number + 1))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Mover ou copiar para uma pasta que existe é pôr lá dentro com o mesmo nome.
+fn inside<D: fs::Disk>(fs: &mut fs::Fs<D>, to: String, from: &str) -> String {
+    match (fs.stat(&to), fs::split(from).last()) {
+        (Ok(node), Some(name)) if node.kind == Kind::Directory => alloc::format!("{to}/{name}"),
+        _ => to,
+    }
+}
+
+/// Mostra texto de fora sem deixar que ele mexa no terminal.
+fn show_text(text: &str) {
+    let mut last = '\n';
+    for line in text.split_inclusive('\n') {
+        let clean: String = line.chars().map(|letter| if letter.is_control() && !"\n\t".contains(letter) { '.' } else { letter }).collect();
+        show!("{clean}");
+        last = clean.chars().last().unwrap_or(last);
+    }
+    if last != '\n' {
+        show!("\n");
+    }
+}
+
+fn list(path: &str) -> Result<(), Failure> {
+    let entries = files::with(|fs| fs.list(path))?;
+    if entries.is_empty() {
+        show!("(vazia)\n");
+    }
+    for entry in entries {
+        let date = Date(entry.node.modified);
+        match entry.node.kind {
+            Kind::Directory => show!("{date}      pasta  {}/\n", entry.name),
+            Kind::File => show!("{date} {:>10}  {}\n", entry.node.size, entry.name),
+        }
+    }
+    Ok(())
+}
+
+fn show_versions() -> Result<(), Failure> {
+    let versions: Vec<_> = files::with(|fs| Ok(fs.versions().cloned().collect()))?;
+    for version in versions {
+        show!("{:>6}  {}  {}\n", version.generation, Date(version.time), version.label);
+    }
+    show!("restore <numero> volta a uma delas.\n");
     Ok(())
 }
 

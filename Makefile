@@ -7,7 +7,7 @@ RUST_SOURCES := $(wildcard src/*.rs)
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=s -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run test smoke smoke-log asm-demo smoke-asm clean
+.PHONY: all run check test smoke smoke-disk smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -47,16 +47,32 @@ build/vibeos-crash.elf: build/boot.o build/exceptions.o build/irq.o build/contex
 build/vibeos-asm.elf: build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o linker.ld
 	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o
 
-run: build/vibeos.elf
-	$(QEMU) -machine virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 4 -display none -serial stdio -monitor none -kernel $<
+# A QEMU ainda oferece por omissão a versão antiga do virtio; pedir a atual.
+MACHINE := -machine virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 4 -global virtio-mmio.force-legacy=false
+DISK := -drive file=disk.img,if=none,format=raw,id=disk -device virtio-blk-device,drive=disk
+
+run: build/vibeos.elf disk.img
+	$(QEMU) $(MACHINE) $(DISK) -display none -serial stdio -monitor none -kernel $<
+
+# O disco da VM: 64 MiB, que só ocupam espaço à medida que se usam. Fica fora de
+# build/ para `make clean` não apagar os ficheiros de ninguém.
+disk.img:
+	dd if=/dev/zero of=$@ bs=1048576 count=0 seek=64
+
+
+# Tudo: primeiro sem VM, depois cada parte numa VM.
+check: test smoke smoke-disk smoke-log smoke-asm
 
 # A parte do kernel que não precisa de VM, testada no computador.
 test: | build
-	$(RUSTC) --edition=2021 --test -C debug-assertions=on -o build/host-tests tests/host.rs
+	$(RUSTC) --edition=2021 --test -O -C debug-assertions=on -o build/host-tests tests/host.rs
 	build/host-tests
 
 smoke: build/vibeos.elf
 	python3 tests/smoke.py $(QEMU) $<
+
+smoke-disk: build/vibeos.elf
+	python3 tests/smoke_disk.py $(QEMU) $<
 
 smoke-log: build/vibeos.elf build/vibeos-crash.elf
 	python3 tests/smoke_log.py $(QEMU) build/vibeos.elf build/vibeos-crash.elf

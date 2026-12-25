@@ -1,5 +1,5 @@
 //! Tempo decorrido desde o arranque, medido pelo contador virtual ARM64.
-//! Não é ainda um relógio de calendário nem depende de interrupções.
+//! Não depende de interrupções. A data vem à parte, de `date`.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -41,4 +41,9 @@ pub fn from_milliseconds(milliseconds: u64) -> u64 {
 
 pub fn frequency() -> u64 {
     FREQUENCY.load(Ordering::Relaxed)
+}
+
+/// Segundos desde 1970, do relógio PL031 da máquina.
+pub fn date() -> u64 {
+    unsafe { crate::arch::read32(0x0901_0000) }.into()
 }

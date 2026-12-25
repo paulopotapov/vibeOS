@@ -1,0 +1,94 @@
+//! Os ficheiros do kernel: o sistema de ficheiros em cima do disco que houver,
+//! usado por uma tarefa de cada vez.
+
+use crate::disk::Disk;
+use crate::fs::{self, Error, Fs, BLOCK};
+use crate::sync::Mutex;
+use crate::{clock, show};
+
+enum Files {
+    /// O disco tem algo que não é nosso ou está estragado; não se toca nele.
+    Closed(Option<Disk>, Error),
+    Open(Fs<Disk>),
+}
+
+static FILES: Mutex<Files> = Mutex::new(Files::Closed(None, Error::Disk));
+
+/// Abre o disco. Um disco vazio é preparado; um com outra coisa fica como está.
+pub fn init() {
+    let mut disk = Disk::open();
+    let permanent = disk.is_permanent();
+    let files = if is_blank(&mut disk) {
+        format(disk)
+    } else {
+        match Fs::mount(disk, clock::date) {
+            Ok(fs) => Files::Open(fs),
+            Err((disk, error)) => Files::Closed(Some(disk), error),
+        }
+    };
+    let mut current = FILES.lock();
+    *current = files;
+    match &mut *current {
+        Files::Open(fs) => {
+            // Uma versão por arranque: há sempre para onde voltar. Se não couber,
+            // paciência, os ficheiros continuam bem.
+            let _ = fs.ensure_version("arranque");
+            show!("DISCO OK{}\n", if permanent { "" } else { " (so em memoria: perde-se ao desligar)" });
+        }
+        Files::Closed(_, error) => show!("DISCO FECHADO: {}. O comando format apaga-o e comeca de novo.\n", explain(*error)),
+    }
+}
+
+fn is_blank(disk: &mut Disk) -> bool {
+    let mut data = [0; BLOCK];
+    (0..2).all(|block| fs::Disk::read(disk, block, &mut data) && data.iter().all(|byte| *byte == 0))
+}
+
+fn format(disk: Disk) -> Files {
+    match Fs::format(disk, clock::date) {
+        Ok(fs) => Files::Open(fs),
+        Err(error) => Files::Closed(None, error),
+    }
+}
+
+/// Usa os ficheiros. Mais nenhuma tarefa lhes mexe até `action` acabar.
+pub fn with<T>(action: impl FnOnce(&mut Fs<Disk>) -> Result<T, Error>) -> Result<T, Error> {
+    match &mut *FILES.lock() {
+        Files::Open(fs) => action(fs),
+        Files::Closed(_, error) => Err(*error),
+    }
+}
+
+/// Apaga o disco todo. Só funciona num que o kernel não conseguiu abrir.
+pub fn reset() -> Result<(), Error> {
+    let mut files = FILES.lock();
+    match &mut *files {
+        Files::Open(_) => Err(Error::AlreadyExists),
+        Files::Closed(disk, error) => {
+            let disk = disk.take().ok_or(*error)?;
+            *files = format(disk);
+            match &*files {
+                Files::Open(_) => Ok(()),
+                Files::Closed(_, error) => Err(*error),
+            }
+        }
+    }
+}
+
+pub fn explain(error: Error) -> &'static str {
+    match error {
+        Error::NotFound => "nao existe",
+        Error::AlreadyExists => "ja existe",
+        Error::NotDirectory => "nao e uma pasta",
+        Error::IsDirectory => "e uma pasta",
+        Error::NotEmpty => "a pasta tem coisas la dentro",
+        Error::BadName => "esse nome nao serve",
+        Error::InsideItself => "uma pasta nao cabe dentro de si propria",
+        Error::Full => "o disco esta cheio",
+        Error::TooBig => "nao cabe na memoria",
+        Error::TooDeep => "pastas dentro de pastas a mais",
+        Error::Damaged => "o que esta no disco esta estragado",
+        Error::Unformatted => "o disco tem dados que nao sao do vibeOS",
+        Error::Disk => "o disco nao respondeu",
+    }
+}

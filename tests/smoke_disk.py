@@ -1,0 +1,104 @@
+"""Ficheiros num disco verdadeiro da VM: ficam lá depois de desligar, dá para
+voltar atrás e aguentam que a VM seja desligada a meio de uma escrita."""
+
+import random
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+from vm import VM, check
+
+
+def disk(path: Path) -> tuple[str, ...]:
+    return (
+        "-global", "virtio-mmio.force-legacy=false",
+        "-drive", f"file={path},if=none,format=raw,id=disk", "-device", "virtio-blk-device,drive=disk",
+    )
+
+
+def new_disk(folder: Path, name: str) -> Path:
+    path = folder / name
+    with path.open("wb") as file:
+        file.truncate(8 << 20)
+    return path
+
+
+def names(listing: str) -> list[str]:
+    return re.findall(r"^\S+ \S+ +(?:\d+|pasta)  (.+)$", listing, re.M)
+
+
+def everyday(qemu: str, image: str, path: Path) -> None:
+    with VM(qemu, image, extra=disk(path)) as vm:
+        check("disco vazio preparado sozinho", "\nDISCO OK\n" in vm.boot())
+        check("disco vazio", vm.run("ls") == "(vazia)\n")
+        vm.run("write ola.txt olá mundo")
+        vm.run("append ola.txt segunda linha")
+        check("escrever e ler", vm.run("cat ola.txt") == "olá mundo\nsegunda linha\n")
+        vm.run("mkdir pasta")
+        check("cp para uma pasta", vm.run("cp ola.txt pasta") == "")
+        check("mv muda o nome", vm.run('mv ola.txt "nome com espaços"') == "")
+        check("ls", names(vm.run("ls")) == ["nome com espaços", "pasta/"])
+        vm.send("cd pasta\r")
+        check("cd muda o prompt", "vibeOS /pasta> " in vm.until("/pasta> "))
+        vm.send("cat ../pasta/ola.txt\r")
+        check("caminhos com ..", "segunda linha\n" in vm.until("/pasta> "))
+        check("cd sem nada volta ao inicio", vm.run("cd") == "")
+        check("data", re.fullmatch(r"\d\d/\d\d/20\d\d \d\d:\d\d:\d\d UTC\n", vm.run("date")))
+        for command, reason in [
+            ("cat nada", "nao existe"), ("cat pasta", "e uma pasta"), ("rm pasta", "a pasta tem coisas la dentro"),
+            ("mkdir pasta", "ja existe"), ("mv pasta pasta", "uma pasta nao cabe dentro de si propria"),
+        ]:
+            check(f"{command}: {reason}", vm.run(command) == f"ERRO ficheiros: {reason}\n")
+        check("format recusa um disco bom", "ERRO valor_invalido" in vm.run("format"))
+        vm.run("write lista echo um")
+        vm.run("append lista # comentario")
+        vm.run("append lista calc 6*7")
+        vm.run("append lista asneira")
+        check("run para no erro e diz onde", vm.run("run lista") == 'um\n42\nERRO comando_desconhecido: linha 4, "asneira": \n')
+
+    with VM(qemu, image, extra=disk(path)) as vm:
+        vm.boot()
+        check("os ficheiros ficam depois de desligar", names(vm.run("ls")) == ["lista", "nome com espaços", "pasta/"])
+        vm.run("save antes da asneira")
+        vm.run("write lista estragado")
+        vm.run("rm -r pasta")
+        number = re.search(r"^ *(\d+)  .*  antes da asneira$", vm.run("versions"), re.M)
+        check("a versao aparece na lista", number)
+        vm.run(f"restore {number[1]}")
+        check("restore traz tudo de volta", vm.run("cat lista").startswith("echo um\n") and vm.run("cat pasta/ola.txt"))
+        check("verify", re.fullmatch(r"Li \d+ blocos e estao todos inteiros\.\n", vm.run("verify")))
+
+
+def power_cuts(qemu: str, image: str, path: Path) -> None:
+    """Desliga a VM à bruta enquanto escreve sempre os mesmos dois ficheiros."""
+    dice = random.Random(1)
+    for _ in range(6):
+        with VM(qemu, image, extra=disk(path)) as vm:
+            check("arranca depois de um corte", "\nDISCO OK\n" in vm.boot())
+            check("disco inteiro depois de um corte", "todos inteiros" in vm.run("verify"))
+            if "a" in names(vm.run("ls")):
+                check("o ficheiro nao ficou a meio", re.fullmatch(r"(x+\d+)\1*\n", vm.run("cat a").replace(" ", "")))
+            for number in range(40):
+                vm.send(f"write a {f'{chr(120) * 20}{number} ' * 20}\rrm b\rcp a b\r")
+            for _ in range(dice.randrange(5, 60)):
+                vm.until("vibeOS> ")
+
+
+def foreign(qemu: str, image: str, path: Path) -> None:
+    path.write_bytes(b"dados de outra pessoa" * 1000 + bytes(8 << 20))
+    before = path.read_bytes()
+    with VM(qemu, image, extra=disk(path)) as vm:
+        check("um disco com outra coisa nao e tocado", "DISCO FECHADO: o disco tem dados que nao sao do vibeOS" in vm.boot())
+        check("sem disco nao ha ficheiros", "ERRO ficheiros" in vm.run("write a b") and path.read_bytes() == before)
+        vm.run("format")
+        vm.run("write a b")
+        check("format deixa-o pronto", vm.run("cat a") == "b\n")
+
+
+if __name__ == "__main__":
+    qemu, image = sys.argv[1:3]
+    with tempfile.TemporaryDirectory() as folder:
+        everyday(qemu, image, new_disk(Path(folder), "normal.img"))
+        power_cuts(qemu, image, new_disk(Path(folder), "cortes.img"))
+        foreign(qemu, image, Path(folder) / "alheio.img")
