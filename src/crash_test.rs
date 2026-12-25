@@ -12,6 +12,14 @@ pub fn provoke(kind: &str) {
             scheduler::spawn("tarefa A", fail, 0);
             scheduler::sleep_ms(1_000);
         }
+        // Uma app que rebenta: só ela acaba.
+        "app" => {
+            for (name, entry) in [("app A", app_panic as extern "C" fn(usize)), ("app B", app_overflow), ("app C", app_exception)] {
+                if let Some(id) = scheduler::spawn(name, entry, 0) {
+                    scheduler::join(id);
+                }
+            }
+        }
         "svc" => unsafe { asm!("svc #9", out("x0") _) },
         // Uma pilha num endereço que não existe: guardar registos nela falharia.
         "pilha" => unsafe {
@@ -71,6 +79,21 @@ pub fn provoke(kind: &str) {
 
 extern "C" fn fail(_: usize) {
     panic!("tarefa de proposito");
+}
+
+extern "C" fn app_panic(_: usize) {
+    scheduler::set_expendable();
+    panic!("app de proposito");
+}
+
+extern "C" fn app_overflow(_: usize) {
+    scheduler::set_expendable();
+    overflow(1);
+}
+
+extern "C" fn app_exception(_: usize) {
+    scheduler::set_expendable();
+    unsafe { asm!("brk #9") };
 }
 
 extern "C" fn overflow_task(_: usize) {

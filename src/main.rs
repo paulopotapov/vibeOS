@@ -126,6 +126,12 @@ pub extern "C" fn crash_dispatch(vector: usize, esr: u64, elr: u64, far: u64) ->
     // Numa IRQ ou FIQ, ESR e FAR ainda têm os valores de uma exceção anterior.
     // FAR só diz algo quando falhou um acesso à memória ou o alinhamento do PC.
     let class = esr >> 26 & 0x3f;
+    let state: u64;
+    unsafe { asm!("mrs {state}, spsr_el1", state = out(reg) state, options(nomem, nostack, preserves_flags)) };
+    if vector == 4 && is_calm(state) {
+        let stack = if paging::is_stack_guard(far as usize) { "a pilha encheu, " } else { "" };
+        lose_task(Error::CpuException, format_args!("{stack}ESR={esr:#x} ELR={elr:#x} FAR={far:#x}"));
+    }
     match (vector % 4, class) {
         (0, 0x24 | 0x25) if paging::is_stack_guard(far as usize) => crash(
             Error::StackOverflow,
@@ -145,6 +151,22 @@ pub extern "C" fn crash_dispatch(vector: usize, esr: u64, elr: u64, far: u64) ->
 
 fn boot_failed(part: &str) -> ! {
     crash(Error::BootFailed, format_args!("{part}"))
+}
+
+/// Foi uma app que rebentou, com as interrupções abertas e sem nada em mãos? Então
+/// não deixou nada do kernel a meio. `state` é o estado do processador na altura.
+fn is_calm(state: u64) -> bool {
+    const IRQ_MASKED: u64 = 1 << 7;
+    state & IRQ_MASKED == 0 && !terminal::has_crashed() && scheduler::can_lose_current()
+}
+
+/// Acaba só com a tarefa atual e diz porquê. O resto continua.
+fn lose_task(error: Error, reason: fmt::Arguments<'_>) -> ! {
+    let name = scheduler::current_name();
+    let event = log::begin(format_args!("{}", name.as_str()));
+    log::finish(event, Err((error, reason)));
+    desktop::notify(format_args!("A app {} rebentou. O resto continua.", name.as_str()));
+    scheduler::task_exit()
 }
 
 /// Regista o erro, mostra os últimos acontecimentos e para o kernel. Depois
@@ -172,6 +194,14 @@ fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
+    let state: u64;
+    unsafe { asm!("mrs {state}, daif", state = out(reg) state, options(nomem, nostack, preserves_flags)) };
+    if is_calm(state) {
+        match info.location() {
+            Some(place) => lose_task(Error::KernelPanic, format_args!("{}:{}: {}", place.file(), place.line(), info.message())),
+            None => lose_task(Error::KernelPanic, format_args!("{}", info.message())),
+        }
+    }
     match info.location() {
         Some(place) => crash(
             Error::KernelPanic,

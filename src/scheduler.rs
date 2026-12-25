@@ -54,6 +54,8 @@ struct Task {
     protected: u32,
     /// Alguém pediu para acabar com ela, mas ainda estava a correr.
     doomed: bool,
+    /// Se rebentar, basta acabar com ela: o resto do sistema não depende dela.
+    expendable: bool,
     /// Terminal onde escreve e de onde lê.
     terminal: terminal::Number,
     /// CPU gasto, em unidades do contador.
@@ -85,6 +87,7 @@ const NO_TASK: Task = Task {
     state: State::Free,
     protected: 0,
     doomed: false,
+    expendable: false,
     terminal: terminal::SERIAL,
     runtime: 0,
     turn: 0,
@@ -333,6 +336,20 @@ pub fn wait_until(deadline: u64) -> bool {
     }
     wait(State::Sleeping(deadline));
     true
+}
+
+/// O sistema sobrevive se a tarefa atual acabar a meio do que está a fazer.
+pub fn set_expendable() {
+    with(|scheduler| scheduler.tasks[scheduler.current].expendable = true);
+}
+
+/// Pode acabar-se já com a tarefa atual? Só se não tiver nada em mãos.
+pub fn can_lose_current() -> bool {
+    STARTED.load(Ordering::Relaxed)
+        && with(|scheduler| {
+            let task = &scheduler.tasks[scheduler.current];
+            task.expendable && task.protected == 0
+        })
 }
 
 /// Alguém pediu para acabar com a tarefa atual, que tem algo em mãos. Quem estiver à

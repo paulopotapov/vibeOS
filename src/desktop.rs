@@ -18,6 +18,7 @@ use crate::keyboard::{self, Keyboard, Layout};
 use crate::keys::Key;
 use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
+use crate::text::Text;
 use crate::{clock, memory, settings, virtio};
 
 /// As cores de tudo o que o sistema desenha.
@@ -133,10 +134,30 @@ struct Desktop {
     keyboard: Keyboard,
     /// Quando e onde foi o último clique num título, para o duplo clique.
     last_click: (u64, WindowId),
+    /// O aviso à vista e até quando.
+    notice: Option<(Text<120>, u64)>,
 }
 
 static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
 static GLYPHS: Mutex<Glyphs> = Mutex::new(Glyphs::new());
+/// Um aviso por mostrar. Quem avisa pode estar a meio de rebentar, por isso só o
+/// deixa aqui.
+static mut NOTICE: Text<120> = Text::EMPTY;
+const NOTICE_MS: u64 = 6_000;
+
+/// Mostra um aviso no canto do ecrã durante uns segundos.
+pub fn notify(content: core::fmt::Arguments<'_>) {
+    let _guard = IrqGuard::new();
+    unsafe { NOTICE = Text::new(content) };
+    signal();
+}
+
+fn take_notice() -> Option<Text<120>> {
+    let _guard = IrqGuard::new();
+    let notice = unsafe { core::ptr::replace(&raw mut NOTICE, Text::EMPTY) };
+    (!notice.is_empty()).then_some(notice)
+}
+
 /// Há trabalho para a tarefa do ecrã.
 static WORK: AtomicBool = AtomicBool::new(false);
 /// Tarefa do ecrã; zero se não houver ecrã.
@@ -191,6 +212,7 @@ pub fn init() -> bool {
         grab: Grab::Nothing,
         keyboard: Keyboard::new(layout),
         last_click: (0, 0),
+        notice: None,
     });
     front.fill(bounds, 0);
     // A placa lê estes pontos para sempre: nunca podem ser libertados.
@@ -269,6 +291,7 @@ extern "C" fn run(parts: usize) {
         let second = clock::date();
         let shown = with(|desktop| {
             desktop.bury_the_dead();
+            desktop.update_notice();
             if second != last_second {
                 desktop.damage(Rect { h: BAR, ..desktop.bounds });
             }
@@ -350,6 +373,23 @@ impl Desktop {
     /// Onde as janelas podem estar.
     fn free_area(&self) -> Rect {
         Rect::new(0, BAR, self.bounds.w, self.dock().y - BAR - 6)
+    }
+
+    fn notice_area(&self) -> Rect {
+        let letters = self.notice.map_or(0, |(text, _)| text.as_str().chars().count()) as i32;
+        let width = letters * 8 + 40;
+        Rect::new(self.bounds.w - width - 16, BAR + 12, width, 40)
+    }
+
+    fn update_notice(&mut self) {
+        let now = clock::milliseconds();
+        let new = take_notice().map(|text| (text, now + NOTICE_MS));
+        let over = self.notice.is_some_and(|(_, until)| now >= until);
+        if new.is_some() || over {
+            self.damage(self.notice_area());
+            self.notice = new;
+            self.damage(self.notice_area());
+        }
     }
 
     /// Tira do ecrã as janelas de tarefas que acabaram sem as fechar.
@@ -558,6 +598,12 @@ impl Desktop {
         }
         self.draw_dock(front, glyphs);
         self.draw_bar(front, glyphs);
+        if let Some((text, _)) = &self.notice {
+            let area = self.notice_area();
+            front.rounded(area, 10, 0x3a2f1c, 255);
+            front.rounded(Rect { w: 6, ..area }, 3, theme::WARNING, 255);
+            front.text(glyphs, area.x + 20, area.y + 12, text.as_str(), Style::new(16, theme::TEXT));
+        }
         draw_pointer(front, self.pointer);
     }
 

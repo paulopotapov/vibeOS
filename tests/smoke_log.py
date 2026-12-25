@@ -112,6 +112,11 @@ def main(qemu: str, image: str, crash_image: str) -> None:
         for result in pool.map(provoke, cases):
             print(result)
 
+    # Uma app que rebenta não para o kernel.
+    output = talk(qemu, crash_image, [b"crash app", b"log", b"echo fim"], end)
+    reasons = [result.split(":")[0] for what, result in entries(output) if what.startswith("app ")]
+    equal("uma app que rebenta acaba sozinha", reasons, ["ERRO kernel_panic", "ERRO excecao_cpu", "ERRO excecao_cpu"])
+
     # A imagem normal não traz os comandos que rebentam o kernel.
     output = talk(qemu, image, [b"crash panic", b"echo fim"], end)
     equal("imagem normal sem crash", 'ERRO comando_desconhecido: "crash panic"' in output, True)

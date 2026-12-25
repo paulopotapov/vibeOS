@@ -80,11 +80,20 @@ fn start(index: usize, path: Option<&str>) {
     let app = &APPS[index];
     // A tarefa nova fica com o texto; zero quer dizer que não há nenhum.
     let argument = path.map_or(0, |path| Box::into_raw(Box::new(String::from(path))) as usize);
-    if scheduler::spawn(app.name, app.run, argument).is_none() {
+    // Quem abre a app dá-lhe o número dela e o que há para abrir.
+    let request = Box::into_raw(Box::new((index, argument))) as usize;
+    if scheduler::spawn(app.name, run, request).is_none() {
+        drop(unsafe { Box::from_raw(request as *mut (usize, usize)) });
         drop(take_path(argument));
         let event = log::begin(format_args!("abrir {}", app.name));
         log::finish(event, Err((log::Error::NoRoom, format_args!("nao cabem mais tarefas"))));
     }
+}
+
+extern "C" fn run(request: usize) {
+    let (index, argument) = *unsafe { Box::from_raw(request as *mut (usize, usize)) };
+    scheduler::set_expendable();
+    (APPS[index].run)(argument);
 }
 
 /// O que `start` mandou. Só se pode chamar uma vez.
