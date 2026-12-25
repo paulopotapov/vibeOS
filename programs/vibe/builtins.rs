@@ -204,6 +204,7 @@ pub const FAIL_DIVISION: u32 = 0;
 pub const FAIL_INDEX: u32 = 1;
 pub const FAIL_STACK: u32 = 2;
 pub const FAIL_UNSET: u32 = 3;
+pub const FAIL_NOT_NUMBER: u32 = 4;
 
 /// Os primeiros números da mesa que o código gerado tem sempre à mão, em x28. A
 /// seguir vêm os endereços das funções acima, e depois as variáveis e os textos.

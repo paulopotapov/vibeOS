@@ -1,8 +1,14 @@
 //! Confere os tipos e escreve logo o código de máquina, numa só passagem.
 //!
-//! O resultado de cada conta fica em x0; o que é preciso guardar entretanto vai para
-//! a pilha. Quem chama uma função empilha os valores e tira-os no fim. Em x28 está a
-//! mesa: o que as funções da linguagem e as variáveis de fora precisam.
+//! O resultado de cada conta fica em x0, ou em d0 se tiver vírgula; o que é preciso guardar
+//! entretanto vai para outro registo, ou para a pilha se pelo meio se chamar alguém. Quem
+//! chama uma função empilha os valores e tira-os no fim. Em x28 está a mesa: o que as
+//! funções da linguagem e as variáveis de fora precisam.
+//!
+//! As variáveis mais usadas de cada função andam em x19 a x27 e d8 a d15 (`registers.rs`
+//! escolhe-as). O que se guarda nelas vai também sempre para o lugar delas na pilha: é lá
+//! que se procura o lixo e que se vê o que valiam quando algo corre mal. Uma função
+//! estraga os registos de quem a chama, que depois os vai buscar outra vez à pilha.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -14,6 +20,7 @@ use core::ops::Range;
 use super::arm::*;
 use super::builtins::{self, Builtin, Kind, BUILTINS, COLORS};
 use super::lexer::{mistake, Mistake};
+use super::registers::{self, Choice};
 use super::parser::{Block, Expr, ExprKind, Function, Operator, Program, Statement, StatementKind, TypeName};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +117,12 @@ const TABLE: Reg = 28;
 const TEMP: Reg = 9;
 const CALL: Reg = 16;
 
+/// Os registos das variáveis, e os que guardam contas a meio: quantos há e o primeiro.
+const HELD: Range<Reg> = 19..28;
+const HELD_FLOATS: Range<Reg> = 8..16;
+const WAITING: Range<Reg> = 10..16;
+const FIRST_WAITING_FLOAT: Reg = 16;
+
 /// Quantos valores se empilham de cada vez para fazer uma lista.
 const CHUNK: usize = 200;
 const MAX_LOCALS: usize = 4_000;
@@ -133,11 +146,46 @@ pub enum Place {
     Table(usize, bool),
 }
 
+/// O registo onde está um valor. Um número com vírgula pode estar em qualquer dos dois tipos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    X(Reg),
+    D(Reg),
+}
+
+use At::{D, X};
+
+impl At {
+    /// É o registo de uma variável, em que mais ninguém mexe?
+    fn is_held(self) -> bool {
+        match self {
+            X(register) => HELD.contains(&register),
+            D(register) => HELD_FLOATS.contains(&register),
+        }
+    }
+}
+
+/// O que uma conta deixa: um valor, ou só as marcas de uma comparação.
+enum Outcome {
+    Value(Type, At),
+    Flags(u32),
+}
+
+/// Um valor à espera enquanto se faz outra conta.
+struct Waiting {
+    at: At,
+    /// Onde se há de escrever como se guarda, quantas chamadas já havia, e quantos estavam
+    /// à espera antes deste.
+    saved: Option<(usize, usize, Reg)>,
+}
+
 #[derive(Clone)]
 struct Variable {
     name: String,
     kind: Type,
     place: Place,
+    /// O registo dela, se tiver um.
+    held: Option<At>,
 }
 
 /// Saltos por acertar para o fim e para a volta seguinte.
@@ -165,13 +213,29 @@ pub struct Compiler {
     /// Chamadas a funções do programa, por acertar.
     calls: Vec<(usize, usize)>,
     globals: Vec<Variable>,
+    /// As de fora que têm sempre o mesmo número.
+    constants: BTreeMap<String, (i64, Type)>,
     // O que é de cada função:
     scopes: Vec<Vec<Variable>>,
     locals: usize,
     most_locals: usize,
     loops: Vec<Loop>,
-    /// Saltos para quando algo corre mal: onde, porquê e em que linha.
-    failures: Vec<(usize, u32, u32)>,
+    /// Saltos para quando algo corre mal: onde, porquê, em que linha, e o registo com o
+    /// lugar que não existe.
+    failures: Vec<(usize, u32, u32, Reg)>,
+    /// Números com vírgula a pôr a seguir à função, e quem os quer ler.
+    numbers: Vec<(usize, u64)>,
+    /// O que fazer a cada variável, pela ordem em que aparecem.
+    choices: Vec<Choice>,
+    declared: usize,
+    /// As que estão agora em registos.
+    held: Vec<(Place, At)>,
+    /// Chamadas escritas até agora.
+    calls_made: usize,
+    /// Valores à espera.
+    waiting: Reg,
+    /// A última instrução, se deixou o resultado em x0 ou d0 e pode ir logo para outro lado.
+    fresh: Option<(usize, At)>,
     notes: Notes,
     result: Type,
     in_main: bool,
@@ -211,11 +275,19 @@ impl Compiler {
             code: Vec::new(),
             calls: Vec::new(),
             globals: Vec::new(),
+            constants: BTreeMap::new(),
             scopes: Vec::new(),
             locals: 0,
             most_locals: 0,
             loops: Vec::new(),
             failures: Vec::new(),
+            numbers: Vec::new(),
+            choices: Vec::new(),
+            declared: 0,
+            held: Vec::new(),
+            calls_made: 0,
+            waiting: 0,
+            fresh: None,
             notes: Notes::default(),
             result: Type::Nothing,
             in_main: true,
@@ -227,6 +299,9 @@ impl Compiler {
     pub fn add(&mut self, program: &Program) -> Result<Compiled> {
         (self.in_main, self.result) = (true, Type::Nothing);
         let numbers = self.declare(program)?;
+        if !self.live {
+            self.find_constants(program);
+        }
         // O Rust entra por aqui, com a mesa em x0. O programa começa logo a seguir.
         for instruction in [push(30), push(TABLE), mov(TABLE, 0), bl(4), pop(TABLE), pop(30), RET] {
             self.emit(instruction);
@@ -263,10 +338,22 @@ impl Compiler {
 }
 
 /// Um valor que se carrega para qualquer registo sem mexer nos outros.
+#[derive(Clone)]
 enum Simple {
     Number(i64, Type),
     Text(String),
-    Variable(Type, Place),
+    /// `true` se for preciso ver se já tem valor.
+    Variable(Variable, bool),
+}
+
+impl Simple {
+    fn kind(&self) -> Type {
+        match self {
+            Simple::Number(_, kind) => kind.clone(),
+            Simple::Text(_) => Type::Text,
+            Simple::Variable(variable, _) => variable.kind.clone(),
+        }
+    }
 }
 
 impl Compiler {
@@ -327,6 +414,18 @@ impl Compiler {
         Ok(numbers)
     }
 
+    /// `let LADO = 20`, se ninguém o mudar, não é preciso ir ler à memória.
+    fn find_constants(&mut self, program: &Program) {
+        let changed = registers::changed(program);
+        for statement in &program.main {
+            let StatementKind::Let(name, wanted, value) = &statement.kind else { continue };
+            let found = constant(value, &|name| self.constants.get(name).cloned());
+            if let (Some(found), None, false) = (found, wanted, changed.contains(&name.as_str())) {
+                self.constants.insert(name.clone(), found);
+            }
+        }
+    }
+
     fn resolve(&self, name: &TypeName, line: u32) -> Result<Type> {
         Ok(match name {
             TypeName::List(inside) => Type::List(Box::new(self.resolve(inside, line)?)),
@@ -385,6 +484,7 @@ impl Compiler {
 
     /// Faz estes saltos virem dar aqui.
     fn land(&mut self, holes: &[usize], line: u32) -> Result<()> {
+        self.fresh = None;
         holes.iter().try_for_each(|at| self.aim(*at, self.code.len(), line))
     }
 
@@ -428,34 +528,186 @@ impl Compiler {
         }
     }
 
-    fn load(&mut self, register: Reg, place: Place) {
+    fn load_at(&mut self, at: At, place: Place) {
+        let whole = |base, index| match at {
+            X(register) => ldr(register, base, index),
+            D(register) => ldr_float(register, base, index),
+        };
         match place {
-            Place::Local(number) if number < 32 => self.emit(ldr_below(register, FRAME, 8 * (number as u32 + 1))),
+            Place::Local(number) if number < 32 => {
+                let offset = 8 * (number as u32 + 1);
+                self.emit(match at {
+                    X(register) => ldr_below(register, FRAME, offset),
+                    D(register) => ldr_float_below(register, FRAME, offset),
+                });
+            }
             Place::Local(number) => {
                 self.number(TEMP, 8 * (number as i64 + 1));
                 self.emit(sub(TEMP, FRAME, TEMP));
-                self.emit(ldr(register, TEMP, 0));
+                self.emit(whole(TEMP, 0));
             }
-            Place::Parameter(number) => self.emit(ldr(register, FRAME, 2 + 2 * number as u32)),
-            Place::Table(slot, _) => self.table_load(register, slot),
+            Place::Parameter(number) => self.emit(whole(FRAME, 2 + 2 * number as u32)),
+            Place::Table(slot, _) if slot < 4096 => self.emit(whole(TABLE, slot as u32)),
+            Place::Table(slot, _) => {
+                self.number(TEMP, slot as i64);
+                self.emit(match at {
+                    X(register) => ldr_at(register, TABLE, TEMP),
+                    D(register) => ldr_float_at(register, TABLE, TEMP),
+                });
+            }
         }
     }
 
-    fn store(&mut self, register: Reg, place: Place) {
+    fn store(&mut self, at: At, place: Place) {
+        let whole = |base, index| match at {
+            X(register) => str(register, base, index),
+            D(register) => str_float(register, base, index),
+        };
         match place {
-            Place::Local(number) if number < 32 => self.emit(str_below(register, FRAME, 8 * (number as u32 + 1))),
+            Place::Local(number) if number < 32 => {
+                let offset = 8 * (number as u32 + 1);
+                self.emit(match at {
+                    X(register) => str_below(register, FRAME, offset),
+                    D(register) => str_float_below(register, FRAME, offset),
+                });
+            }
             Place::Local(number) => {
                 self.number(TEMP, 8 * (number as i64 + 1));
                 self.emit(sub(TEMP, FRAME, TEMP));
-                self.emit(str(register, TEMP, 0));
+                self.emit(whole(TEMP, 0));
             }
-            Place::Parameter(number) => self.emit(str(register, FRAME, 2 + 2 * number as u32)),
-            Place::Table(slot, _) if slot < 4096 => self.emit(str(register, TABLE, slot as u32)),
+            Place::Parameter(number) => self.emit(whole(FRAME, 2 + 2 * number as u32)),
+            Place::Table(slot, _) if slot < 4096 => self.emit(whole(TABLE, slot as u32)),
             Place::Table(slot, _) => {
                 self.number(TEMP, slot as i64);
-                self.emit(str_at(register, TABLE, TEMP));
+                self.emit(match at {
+                    X(register) => str_at(register, TABLE, TEMP),
+                    D(register) => str_float_at(register, TABLE, TEMP),
+                });
             }
         }
+    }
+
+    /// Guarda um valor numa variável: no registo dela, se tiver um, e no lugar dela.
+    fn keep_in(&mut self, at: At, variable: &Variable) {
+        let at = match variable.held {
+            Some(held) => {
+                self.settle(at, held);
+                held
+            }
+            None => at,
+        };
+        self.store(at, variable.place);
+    }
+
+    // ---- Registos ----
+
+    /// Uma instrução que deixa o resultado em x0 ou d0.
+    fn give(&mut self, instruction: u32, at: At) -> At {
+        self.emit(instruction);
+        self.fresh = Some((self.code.len() - 1, at));
+        at
+    }
+
+    /// Passa um valor de um registo para outro.
+    fn settle(&mut self, from: At, to: At) {
+        if from == to {
+            return;
+        }
+        let last = self.code.len().wrapping_sub(1);
+        match (from, to) {
+            // Quem fez a conta pode deixá-la logo no sítio certo.
+            (X(_), X(register)) | (D(_), D(register)) if self.fresh == Some((last, from)) => {
+                self.code[last] = self.code[last] & !31 | register;
+                self.fresh = None;
+            }
+            (X(from), X(to)) => self.emit(mov(to, from)),
+            (D(from), D(to)) => self.emit(fmov(to, from)),
+            (X(from), D(to)) => self.emit(to_float_register(to, from)),
+            (D(from), X(to)) => self.emit(from_float_register(to, from)),
+        }
+    }
+
+    /// O registo inteiro onde está um valor; `spare` serve se ele não estiver num.
+    fn whole(&mut self, at: At, spare: Reg) -> Reg {
+        match at {
+            X(register) => register,
+            D(_) => {
+                self.settle(at, X(spare));
+                spare
+            }
+        }
+    }
+
+    /// O registo com vírgula onde está um número; um inteiro passa a ter vírgula.
+    fn float(&mut self, at: At, kind: &Type, spare: Reg) -> Reg {
+        match at {
+            D(register) => register,
+            X(register) if *kind == Type::Int => {
+                self.emit(int_to_float(spare, register));
+                spare
+            }
+            X(_) => {
+                self.settle(at, D(spare));
+                spare
+            }
+        }
+    }
+
+    /// Põe dois valores em x0 e x1, para uma função da linguagem.
+    fn pair(&mut self, first: At, second: At) {
+        let second = if second == X(0) {
+            self.emit(mov(2, 0));
+            X(2)
+        } else {
+            second
+        };
+        self.settle(first, X(0));
+        self.settle(second, X(1));
+    }
+
+    /// Deixa um valor à espera enquanto se faz outra conta. Tem de se tirar com `take`, o
+    /// último a entrar primeiro.
+    fn wait(&mut self, at: At) -> Waiting {
+        if at.is_held() {
+            return Waiting { at, saved: None };
+        }
+        // Só depois da outra conta se sabe se chega um registo.
+        let hole = self.hole(0);
+        self.waiting += 1;
+        Waiting { at, saved: Some((hole, self.calls_made, self.waiting - 1)) }
+    }
+
+    /// Diz onde está agora; `spare` serve se for preciso ir buscá-lo à pilha.
+    fn take(&mut self, waiting: Waiting, spare: Reg) -> At {
+        let Some((hole, calls, before)) = waiting.saved else { return waiting.at };
+        self.waiting = before;
+        let quiet = self.calls_made == calls && WAITING.start + before < WAITING.end;
+        let (code, at) = match (waiting.at, quiet) {
+            (X(from), true) => (mov(WAITING.start + before, from), X(WAITING.start + before)),
+            (D(from), true) => (fmov(FIRST_WAITING_FLOAT + before, from), D(FIRST_WAITING_FLOAT + before)),
+            (X(from), false) => (push(from), X(spare)),
+            (D(from), false) => (push_float(from), D(spare)),
+        };
+        self.code[hole] = code;
+        if !quiet {
+            self.emit(if let X(_) = at { pop(spare) } else { pop_float(spare) });
+        }
+        at
+    }
+
+    /// Dá um registo a uma variável nova, se valer a pena e houver algum livre.
+    fn hold(&mut self, kind: &Type, place: Place) -> (Option<At>, Choice) {
+        let choice = self.choices.get(self.declared).copied().unwrap_or_default();
+        self.declared += 1;
+        let is_free = |at: &At| !self.held.iter().any(|(_, other)| other == at);
+        let at = match kind {
+            _ if !choice.register => None,
+            Type::Float => HELD_FLOATS.map(D).find(is_free),
+            _ => HELD.map(X).find(is_free),
+        };
+        self.held.extend(at.map(|at| (place, at)));
+        (at, choice)
     }
 
     /// Tira da pilha estes valores todos.
@@ -467,14 +719,20 @@ impl Compiler {
 
     /// Salta para o fim da função, onde se diz o que correu mal.
     fn fail_if(&mut self, instruction: u32, reason: u32, line: u32) {
+        self.fail_with(instruction, reason, line, 2);
+    }
+
+    /// O mesmo, com o número que interessa em `register`.
+    fn fail_with(&mut self, instruction: u32, reason: u32, line: u32, register: Reg) {
         let at = self.hole(instruction);
-        self.failures.push((at, reason, line));
+        self.failures.push((at, reason, line, register));
     }
 
     fn call_number(&mut self, number: usize, line: u32) {
         // Se correr mal, é preciso saber dizer onde.
         self.number(TEMP, line.into());
         self.emit(str(TEMP, TABLE, builtins::LINE as u32));
+        self.calls_made += 1;
         self.emit(ldr(CALL, TABLE, (builtins::FUNCTIONS + number) as u32));
         self.emit(blr(CALL));
     }
@@ -499,13 +757,20 @@ impl Compiler {
 
     /// Escreve uma função inteira. Diz se acaba sempre por um `return`.
     fn function(&mut self, parameters: Vec<(String, Type)>, body: &Block, line: u32) -> Result<bool> {
-        (self.locals, self.most_locals) = (0, 0);
+        (self.locals, self.most_locals, self.declared) = (0, 0, 0);
+        let names: Vec<&str> = parameters.iter().map(|(name, _)| name.as_str()).collect();
+        self.choices = registers::choose(&names, body, self.in_main, &|name| self.is_function(name));
+        self.held.clear();
         let count = parameters.len();
-        let parameters = parameters.into_iter().enumerate();
-        let variables = parameters.map(|(index, (name, kind))| Variable { name, kind, place: Place::Parameter(count - 1 - index) });
+        let mut variables = Vec::new();
+        for (index, (name, kind)) in parameters.into_iter().enumerate() {
+            let place = Place::Parameter(count - 1 - index);
+            let held = self.hold(&kind, place).0;
+            variables.push(Variable { name, kind, place, held });
+        }
         let known = self.notes.variables.len();
-        self.scopes = alloc::vec![variables.collect()];
-        for Variable { name, kind, place } in self.scopes[0].clone() {
+        self.scopes = alloc::vec![variables];
+        for Variable { name, kind, place, .. } in self.scopes[0].clone() {
             self.know(name, &kind, place);
         }
         self.mark(line);
@@ -519,19 +784,53 @@ impl Compiler {
         self.emit(cmp(TEMP, CALL));
         self.fail_if(b_if(HS, 0), builtins::FAIL_STACK, line);
         self.maybe_collect(line)?;
+        self.fetch();
         let ends = self.block(body)?;
         LEAVE.into_iter().for_each(|instruction| self.emit(instruction));
         // A pilha anda sempre de 16 em 16.
         self.code[size] = movz(TEMP, (self.most_locals * 8).next_multiple_of(16) as u32, 0);
         self.forget(known);
-        for (at, reason, line) in core::mem::take(&mut self.failures) {
+        for (at, reason, line, register) in core::mem::take(&mut self.failures) {
             self.notes.detours.push((self.code.len() as u32, at as u32));
             self.land(&[at], line)?;
+            if register != 2 {
+                self.emit(mov(2, register));
+            }
             self.number(0, reason.into());
             self.number(1, line.into());
             self.call("@fail", line);
         }
+        if !self.numbers.is_empty() && self.code.len() % 2 == 1 {
+            self.emit(0);
+        }
+        let mut known: Vec<(u64, usize)> = Vec::new();
+        for (at, number) in core::mem::take(&mut self.numbers) {
+            let place = known.iter().find(|(other, _)| *other == number).map_or(self.code.len(), |(_, place)| *place);
+            if place == self.code.len() {
+                known.push((number, place));
+                self.emit(number as u32);
+                self.emit((number >> 32) as u32);
+            }
+            self.aim(at, place, line)?;
+        }
         Ok(ends)
+    }
+
+    fn is_function(&self, name: &str) -> bool {
+        self.functions.iter().any(|function| function.name == name)
+    }
+
+    /// Vai buscar à pilha as variáveis que andam em registos.
+    fn fetch(&mut self) {
+        for (place, at) in self.held.clone() {
+            self.load_at(at, place);
+        }
+    }
+
+    /// As variáveis que apareceram depois destas deixam os registos.
+    fn let_go(&mut self, (locals, held): (usize, usize)) {
+        self.locals = locals;
+        self.held.truncate(held);
     }
 
     /// Daqui para a frente existe esta variável.
@@ -556,8 +855,15 @@ impl Compiler {
         Ok(Place::Local(self.locals - 1))
     }
 
+    /// Uma variável sem nome, para o compilador.
+    fn hidden(&mut self, kind: Type, line: u32) -> Result<(Variable, Choice)> {
+        let place = self.new_local(line)?;
+        let (held, choice) = self.hold(&kind, place);
+        Ok((Variable { name: String::new(), kind, place, held }, choice))
+    }
+
     /// Uma variável nova. As de fora de tudo são de todas as funções.
-    fn declare_variable(&mut self, name: &str, kind: Type, line: u32) -> Result<Place> {
+    fn declare_variable(&mut self, name: &str, kind: Type, line: u32) -> Result<Variable> {
         let name = name.to_string();
         if self.in_main && self.scopes.len() == 1 {
             if let Some(old) = self.globals.iter().position(|variable| variable.name == name) {
@@ -567,35 +873,38 @@ impl Compiler {
                 let old = self.globals.remove(old);
                 // As funções que usam a antiga passam a ver esta, se for do mesmo tipo.
                 if old.kind == kind {
-                    let place = old.place;
-                    self.globals.push(old);
-                    return Ok(place);
+                    self.globals.push(old.clone());
+                    return Ok(old);
                 }
             }
             let place = Place::Table(self.new_slot(), false);
             self.know(name.clone(), &kind, place);
-            self.globals.push(Variable { name, kind, place });
-            return Ok(place);
+            let variable = Variable { name, kind, place, held: None };
+            self.globals.push(variable.clone());
+            return Ok(variable);
         }
         let place = self.new_local(line)?;
         self.know(name.clone(), &kind, place);
+        let held = self.hold(&kind, place).0;
+        let variable = Variable { name, kind, place, held };
         if let Some(scope) = self.scopes.last_mut() {
-            scope.push(Variable { name, kind, place });
+            scope.push(variable.clone());
         }
-        Ok(place)
+        Ok(variable)
     }
 
-    fn find_variable(&self, name: &str) -> Option<(Type, Place)> {
+    fn find_variable(&self, name: &str) -> Option<Variable> {
         let local = self.scopes.iter().rev().find_map(|scope| scope.iter().rev().find(|variable| variable.name == name));
         if let Some(variable) = local {
-            return Some((variable.kind.clone(), variable.place));
+            return Some(variable.clone());
         }
         let variable = self.globals.iter().find(|variable| variable.name == name)?;
         let Place::Table(slot, _) = variable.place else { return None };
         // Uma função pode correr antes de a variável ter valor, e uma linha pode parar
         // antes de lho dar. Num número lê-se
         // zero; num objeto é preciso ver se já lá está.
-        Some((variable.kind.clone(), Place::Table(slot, (self.live || !self.in_main) && variable.kind.is_object())))
+        let place = Place::Table(slot, (self.live || !self.in_main) && variable.kind.is_object());
+        Some(Variable { place, ..variable.clone() })
     }
 
     // ---- Instruções ----
@@ -616,12 +925,12 @@ impl Compiler {
 
     /// Um bloco com variáveis só dele.
     fn inner_block(&mut self, block: &Block) -> Result<bool> {
-        let (locals, known) = (self.locals, self.notes.variables.len());
+        let (before, known) = ((self.locals, self.held.len()), self.notes.variables.len());
         self.scopes.push(Vec::new());
         let ends = self.block(block);
         self.scopes.pop();
         self.forget(known);
-        self.locals = locals;
+        self.let_go(before);
         ends
     }
 
@@ -631,28 +940,30 @@ impl Compiler {
         match &statement.kind {
             StatementKind::Let(name, wanted, value) => {
                 let wanted = wanted.as_ref().map(|kind| self.resolve(kind, line)).transpose()?;
-                let found = self.expression(value, wanted.as_ref())?;
+                let (found, mut at) = self.value(value, wanted.as_ref())?;
                 let kind = match wanted {
                     Some(wanted) => {
-                        self.convert(&found, &wanted, line)?;
+                        at = self.convert_at(&found, &wanted, at, line)?;
                         wanted
                     }
                     None if found == Type::Nothing => return mistake(line, "isto não dá nenhum valor para guardar"),
                     None => found,
                 };
-                let place = self.declare_variable(name, kind, line)?;
-                self.store(0, place);
+                let variable = self.declare_variable(name, kind, line)?;
+                self.keep_in(at, &variable);
             }
             StatementKind::Assign(target, operator, value) => self.assign(target, *operator, value, line)?,
             StatementKind::If(cases, otherwise) => {
                 let mut ends = !otherwise.is_empty();
                 let mut done = Vec::new();
                 for (condition, block) in cases {
-                    self.condition(condition)?;
-                    let next = self.hole(cbz(0, 0));
-                    ends &= self.inner_block(block)?;
-                    done.push(self.hole(b(0)));
-                    self.land(&[next], line)?;
+                    let next = self.jump(condition, false)?;
+                    let block_ends = self.inner_block(block)?;
+                    ends &= block_ends;
+                    if !block_ends {
+                        done.push(self.hole(b(0)));
+                    }
+                    self.land(&next, line)?;
                 }
                 ends &= self.inner_block(otherwise)?;
                 self.land(&done, line)?;
@@ -671,37 +982,41 @@ impl Compiler {
             StatementKind::While(condition, block) => {
                 let start = self.code.len();
                 self.maybe_collect(line)?;
-                self.condition(condition)?;
-                let end = self.hole(cbz(0, 0));
+                let end = self.jump(condition, false)?;
                 let state = self.repeat(block)?;
                 self.mark(line);
                 state.continues.iter().try_for_each(|at| self.aim(*at, start, line))?;
                 self.back_to(start);
-                self.land(&[end], line)?;
+                self.land(&end, line)?;
                 self.land(&state.breaks, line)?;
             }
             StatementKind::Count(name, first, last, inclusive, block) => {
-                let locals = self.locals;
-                let (counter, limit) = (self.new_local(line)?, self.new_local(line)?);
-                for (value, place) in [(first, counter), (last, limit)] {
-                    let kind = self.expression(value, None)?;
+                let before = (self.locals, self.held.len());
+                let (counter, choice) = self.hidden(Type::Int, line)?;
+                let (limit, _) = self.hidden(Type::Int, line)?;
+                for (value, variable) in [(first, &counter), (last, &limit)] {
+                    let (kind, at) = self.value(value, None)?;
                     if kind != Type::Int {
                         return mistake(line, alloc::format!("for conta com inteiros e isto é {}", self.show(&kind)));
                     }
-                    self.store(0, place);
+                    self.keep_in(at, variable);
                 }
                 let next = |compiler: &mut Self| {
-                    compiler.load(0, counter);
-                    compiler.load(1, limit);
-                    compiler.emit(cmp(0, 1));
+                    let (counter, limit) = (compiler.reach(&counter, 0), compiler.reach(&limit, 1));
+                    let (counter, limit) = (compiler.whole(counter, 0), compiler.whole(limit, 1));
+                    compiler.emit(cmp(counter, limit));
                     compiler.hole(b_if(if *inclusive { GT } else { GE }, 0))
                 };
-                self.count(&[(name, Type::Int)], counter, block, line, next, |_, _| {})?;
-                self.locals = locals;
+                let value = |compiler: &mut Self, _| compiler.reach(&counter, 0);
+                self.count(&[(name, Type::Int)], (&counter, choice), block, line, next, value)?;
+                self.let_go(before);
             }
             StatementKind::Each(name, second, list, block) => {
-                let locals = self.locals;
-                let (items, counter, others) = (self.new_local(line)?, self.new_local(line)?, self.new_local(line)?);
+                let before = (self.locals, self.held.len());
+                // São listas de seja o que for: basta que não sejam números com vírgula.
+                let (items, _) = self.hidden(Type::Text, line)?;
+                let (counter, choice) = self.hidden(Type::Int, line)?;
+                let (others, _) = self.hidden(Type::Text, line)?;
                 let mut names = Vec::from([(name.as_str(), Type::Int)]);
                 let mut is_map = false;
                 match self.expression(list, None)? {
@@ -716,7 +1031,7 @@ impl Compiler {
                         if second.is_some() {
                             self.emit(push(0));
                             self.call("values", line);
-                            self.store(0, others);
+                            self.keep_in(X(0), &others);
                             self.emit(pop(0));
                         }
                         self.call("keys", line);
@@ -731,27 +1046,30 @@ impl Compiler {
                     // Com um nome só, é o que está na lista e não o lugar.
                     None => names = Vec::from([(name.as_str(), names.remove(1).1)]),
                 }
-                self.store(0, items);
-                self.store(ZERO, counter);
+                self.keep_in(X(0), &items);
+                self.number(0, 0);
+                self.keep_in(X(0), &counter);
                 let next = |compiler: &mut Self| {
-                    compiler.load(1, items);
-                    compiler.load(2, counter);
-                    compiler.emit(ldr(3, 1, 1));
-                    compiler.emit(cmp(2, 3));
-                    let end = compiler.hole(b_if(HS, 0));
-                    end
+                    let (items, counter) = (compiler.reach(&items, 1), compiler.reach(&counter, 2));
+                    let (items, counter) = (compiler.whole(items, 1), compiler.whole(counter, 2));
+                    compiler.emit(ldr(3, items, 1));
+                    compiler.emit(cmp(counter, 3));
+                    compiler.hole(b_if(HS, 0))
                 };
                 let single = second.is_none();
-                self.count(&names, counter, block, line, next, |compiler, index| {
-                    compiler.load(2, counter);
+                let kinds: Vec<Type> = names.iter().map(|(_, kind)| kind.clone()).collect();
+                let value = |compiler: &mut Self, index: usize| {
+                    let counter = compiler.reach(&counter, 2);
                     if !is_map && !single && index == 0 {
-                        return compiler.emit(mov(0, 2));
+                        return counter;
                     }
-                    compiler.load(1, if is_map && index == 1 { others } else { items });
-                    compiler.emit(ldr(1, 1, 0));
-                    compiler.emit(ldr_at(0, 1, 2));
-                })?;
-                self.locals = locals;
+                    let list = compiler.reach(if is_map && index == 1 { &others } else { &items }, 1);
+                    let (list, counter) = (compiler.whole(list, 1), compiler.whole(counter, 2));
+                    compiler.emit(ldr(1, list, 0));
+                    compiler.item(counter, &kinds[index])
+                };
+                self.count(&names, (&counter, choice), block, line, next, value)?;
+                self.let_go(before);
             }
             StatementKind::Break | StatementKind::Continue => {
                 let at = self.hole(b(0));
@@ -805,11 +1123,11 @@ impl Compiler {
         Ok(self.loops.pop().unwrap_or_default())
     }
 
-    /// Um ciclo com contador. `next` salta para o fim quando não há mais, e `value` põe
-    /// em x0 o que fica nesta volta em cada um dos nomes.
+    /// Um ciclo com contador. `next` salta para o fim quando não há mais, e `value` diz
+    /// onde está o que fica nesta volta em cada um dos nomes.
     fn count(
-        &mut self, names: &[(&str, Type)], counter: Place, block: &Block, line: u32,
-        next: impl FnOnce(&mut Self) -> usize, value: impl Fn(&mut Self, usize),
+        &mut self, names: &[(&str, Type)], (counter, choice): (&Variable, Choice), block: &Block, line: u32,
+        next: impl FnOnce(&mut Self) -> usize, value: impl Fn(&mut Self, usize) -> At,
     ) -> Result<()> {
         let start = self.code.len();
         self.maybe_collect(line)?;
@@ -817,18 +1135,25 @@ impl Compiler {
         let known = self.notes.variables.len();
         self.scopes.push(Vec::new());
         for (index, (name, kind)) in names.iter().enumerate() {
-            value(self, index);
+            let at = value(self, index);
             let variable = self.declare_variable(name, kind.clone(), line)?;
-            self.store(0, variable);
+            self.keep_in(at, &variable);
         }
         let state = self.repeat(block)?;
         self.scopes.pop();
         self.forget(known);
         self.mark(line);
         self.land(&state.continues, line)?;
-        self.load(0, counter);
-        self.emit(add_number(0, 0, 1));
-        self.store(0, counter);
+        match counter.held {
+            // Num registo em que ninguém mexe não é preciso guardá-lo também na pilha.
+            Some(X(register)) if choice.undisturbed => self.emit(add_number(register, register, 1)),
+            _ => {
+                let at = self.reach(counter, 0);
+                let register = self.whole(at, 0);
+                let at = self.give(add_number(0, register, 1), X(0));
+                self.keep_in(at, counter);
+            }
+        }
         self.back_to(start);
         self.land(&[end], line)?;
         self.land(&state.breaks, line)
@@ -837,50 +1162,107 @@ impl Compiler {
     fn assign(&mut self, target: &Expr, operator: Option<Operator>, value: &Expr, line: u32) -> Result<()> {
         match &target.kind {
             ExprKind::Name(name) => {
-                let Some((kind, place)) = self.find_variable(name) else {
+                let Some(variable) = self.find_variable(name) else {
                     return mistake(line, alloc::format!("{name} ainda não existe; escreve let {name} = ..."));
                 };
-                let found = match operator {
-                    None => self.expression(value, Some(&kind))?,
-                    Some(operator) => self.binary(operator, target, value, line)?,
+                let (found, at) = match operator {
+                    None => self.value(value, Some(&variable.kind))?,
+                    Some(operator) => {
+                        let outcome = self.binary(operator, target, value, line)?;
+                        self.settled(outcome)
+                    }
                 };
-                self.convert(&found, &kind, line)?;
-                self.store(0, place);
+                let at = self.convert_at(&found, &variable.kind, at, line)?;
+                self.keep_in(at, &variable);
             }
             ExprKind::Index(list, index) => {
-                let kind = match self.expression(list, None)? {
+                // O que não muda entretanto pode ler-se só no fim, quando faz falta.
+                let steady = !self.calls_functions(value);
+                let late_index = self.simple(index).filter(|index| steady && index.kind() == Type::Int);
+                let late_list = self.simple(list).filter(|_| steady && !self.calls_functions(index));
+                let (found, list_at) = match &late_list {
+                    Some(list) => (list.kind(), None),
+                    None => self.value(list, None).map(|(kind, at)| (kind, Some(at)))?,
+                };
+                let kind = match found {
                     Type::List(kind) => *kind,
-                    map @ Type::Map(..) => return self.assign_key(&map, index, operator, value, line),
+                    map @ Type::Map(..) => {
+                        match (list_at, late_list) {
+                            (Some(at), _) => self.settle(at, X(0)),
+                            (None, Some(list)) => {
+                                let (_, at) = self.load_simple(list, 0, line);
+                                self.settle(at, X(0));
+                            }
+                            _ => {}
+                        }
+                        return self.assign_key(&map, index, operator, value, line);
+                    }
                     Type::Text => return mistake(line, "não se muda uma letra de um texto; faz um texto novo"),
                     other => return mistake(line, alloc::format!("isto não é uma lista, é {}", self.show(&other))),
                 };
-                self.emit(push(0));
-                self.index(index)?;
-                self.emit(push(0));
-                if operator.is_some() {
-                    self.emit(mov(2, 0));
-                    self.emit(ldr(1, SP, 2));
-                    self.item(line);
+                let mut list_waits = list_at.map(|at| self.wait(at));
+                let mut index_waits = None;
+                if late_index.is_none() {
+                    let at = self.index(index)?;
+                    index_waits = Some(self.wait(at));
                 }
-                self.change(operator, &kind, value, line)?;
-                self.emit(pop(2));
-                self.emit(pop(1));
-                self.bounds(line);
-                self.emit(str_at(0, 1, 2));
+                let mut now = None;
+                if operator.is_some() {
+                    let index = self.arrive(index_waits, late_index.as_ref(), 2, line);
+                    let list = self.arrive(list_waits, late_list.as_ref(), 1, line);
+                    // Continuam a ser precisos depois.
+                    list_waits = late_list.is_none().then(|| self.wait(X(list)));
+                    index_waits = late_index.is_none().then(|| self.wait(X(index)));
+                    self.bounds(list, index, line);
+                    now = Some(self.item(index, &kind));
+                }
+                let at = self.change(operator, &kind, now, value, line)?;
+                let index = self.arrive(index_waits, late_index.as_ref(), 2, line);
+                let list = self.arrive(list_waits, late_list.as_ref(), 1, line);
+                self.bounds(list, index, line);
+                self.emit(match at {
+                    X(register) => str_at(register, 1, index),
+                    D(register) => str_float_at(register, 1, index),
+                });
             }
             ExprKind::Field(object, name) => {
-                let (kind, field) = self.field(object, name, target.line)?;
-                self.emit(push(1));
+                let late = self.simple(object).filter(|_| !self.calls_functions(value));
+                let (found, at) = match &late {
+                    Some(object) => (object.kind(), None),
+                    None => self.value(object, None).map(|(kind, at)| (kind, Some(at)))?,
+                };
+                let (kind, field) = self.field(&found, name, target.line)?;
+                let waits = at.map(|at| self.wait(at));
+                let mut now = None;
                 if operator.is_some() {
-                    self.emit(ldr(0, 1, field));
+                    let object = match (at, &late) {
+                        (Some(at), _) => self.whole(at, 1),
+                        (None, _) => self.arrive(None, late.as_ref(), 1, line),
+                    };
+                    self.emit(ldr(1, object, 0));
+                    now = Some(self.read_field(&kind, field));
                 }
-                self.change(operator, &kind, value, line)?;
-                self.emit(pop(1));
-                self.emit(str(0, 1, field));
+                let at = self.change(operator, &kind, now, value, line)?;
+                let object = self.arrive(waits, late.as_ref(), 1, line);
+                self.emit(ldr(1, object, 0));
+                self.emit(match at {
+                    X(register) => str(register, 1, field),
+                    D(register) => str_float(register, 1, field),
+                });
             }
             _ => return mistake(line, "só se muda uma variável, um campo ou um lugar de uma lista"),
         }
         Ok(())
+    }
+
+    /// O registo com um valor que estava à espera, ou que se deixou para ler só agora.
+    fn arrive(&mut self, waiting: Option<Waiting>, late: Option<&Simple>, spare: Reg, line: u32) -> Reg {
+        let at = match (waiting, late) {
+            (Some(waiting), _) => self.take(waiting, spare),
+            (None, Some(late)) => self.load_simple(late.clone(), spare, line).1,
+            (None, None) => X(spare),
+        };
+        self.whole(at, spare)
     }
 
     /// Muda ou acrescenta uma chave do dicionário que está em x0.
@@ -896,8 +1278,8 @@ impl Compiler {
             self.number(2, number);
             self.call("@look", line);
         }
-        self.change(operator, kind, value, line)?;
-        self.emit(mov(2, 0));
+        let at = self.change(operator, kind, operator.map(|_| X(0)), value, line)?;
+        self.settle(at, X(2));
         self.emit(pop(1));
         self.emit(pop(0));
         self.number(3, number);
@@ -915,31 +1297,28 @@ impl Compiler {
         Ok(())
     }
 
-    /// O valor novo de um sítio cujo valor atual está em x0, se for preciso.
-    fn change(&mut self, operator: Option<Operator>, kind: &Type, value: &Expr, line: u32) -> Result<()> {
-        let found = match operator {
-            None => self.expression(value, Some(kind))?,
-            Some(operator) => {
-                self.emit(push(0));
-                let right = self.expression(value, None)?;
-                self.emit(pop(1));
-                self.operate(operator, kind, &right, line)?
+    /// O valor novo de um sítio. `now` é onde está o que lá está, se for preciso.
+    fn change(&mut self, operator: Option<Operator>, kind: &Type, now: Option<At>, value: &Expr, line: u32) -> Result<At> {
+        let (found, at) = match (operator, now) {
+            (Some(operator), Some(now)) => {
+                let outcome = self.combine(operator, kind, now, value, line)?;
+                self.settled(outcome)
             }
+            _ => self.value(value, Some(kind))?,
         };
-        self.convert(&found, kind, line)
+        self.convert_at(&found, kind, at, line)
     }
 
     // ---- Contas ----
 
-    /// Passa o que está em x0 de um tipo para outro. Só de int para float; o resto
-    /// tem de ser igual.
-    fn convert(&mut self, found: &Type, wanted: &Type, line: u32) -> Result<()> {
+    /// Passa um valor de um tipo para outro. Só de int para float; o resto tem de ser igual.
+    fn convert_at(&mut self, found: &Type, wanted: &Type, at: At, line: u32) -> Result<At> {
         if found == wanted {
-            return Ok(());
+            return Ok(at);
         }
         if (found, wanted) == (&Type::Int, &Type::Float) {
-            self.int_to_float(0);
-            return Ok(());
+            let register = self.whole(at, 0);
+            return Ok(self.give(int_to_float(0, register), D(0)));
         }
         let advice = match (found, wanted) {
             (Type::Float, Type::Int) => "; usa int(...) ou round(...)",
@@ -949,55 +1328,96 @@ impl Compiler {
         mistake(line, alloc::format!("aqui é preciso {} e isto é {}{advice}", self.show(wanted), self.show(found)))
     }
 
-    fn int_to_float(&mut self, register: Reg) {
-        self.emit(int_to_float(0, register));
-        self.emit(from_float_register(register, 0));
+    /// O mesmo com o que está em x0, que lá fica.
+    fn convert(&mut self, found: &Type, wanted: &Type, line: u32) -> Result<()> {
+        let at = self.convert_at(found, wanted, X(0), line)?;
+        self.settle(at, X(0));
+        Ok(())
     }
 
-    fn condition(&mut self, value: &Expr) -> Result<()> {
-        let found = self.expression(value, None)?;
-        if found != Type::Bool {
-            return mistake(value.line, alloc::format!("aqui é preciso verdadeiro ou falso e isto é {}", self.show(&found)));
+
+    /// Salta se a condição for `when`. Devolve os saltos, por acertar.
+    fn jump(&mut self, value: &Expr, when: bool) -> Result<Vec<usize>> {
+        Ok(match &value.kind {
+            ExprKind::Not(inside) => self.jump(inside, !when)?,
+            ExprKind::Binary(operator @ (Operator::And | Operator::Or), left, right) => {
+                // Num `and` basta um falso para se saber o resultado; num `or`, um verdadeiro.
+                let enough = *operator == Operator::Or;
+                let decided = self.jump(left, enough)?;
+                let mut jumps = self.jump(right, when)?;
+                if when == enough {
+                    jumps.extend(decided);
+                } else {
+                    self.land(&decided, value.line)?;
+                }
+                jumps
+            }
+            _ => match self.outcome(value, None)? {
+                Outcome::Flags(condition) => Vec::from([self.hole(b_if(if when { condition } else { condition ^ 1 }, 0))]),
+                Outcome::Value(Type::Bool, at) => {
+                    let register = self.whole(at, 0);
+                    Vec::from([self.hole(if when { cbnz(register, 0) } else { cbz(register, 0) })])
+                }
+                Outcome::Value(found, _) => return self.not_bool(&found, value.line),
+            },
+        })
+    }
+
+    fn not_bool<T>(&self, found: &Type, line: u32) -> Result<T> {
+        mistake(line, alloc::format!("aqui é preciso verdadeiro ou falso e isto é {}", self.show(found)))
+    }
+
+    /// Um valor verdadeiro ou falso.
+    fn condition(&mut self, value: &Expr) -> Result<At> {
+        match self.value(value, None)? {
+            (Type::Bool, at) => Ok(at),
+            (found, _) => self.not_bool(&found, value.line),
         }
-        Ok(())
     }
 
     /// Um número para escolher um lugar.
-    fn index(&mut self, value: &Expr) -> Result<()> {
-        let found = self.expression(value, None)?;
-        if found != Type::Int {
-            return mistake(value.line, alloc::format!("o lugar numa lista é um int e isto é {}", self.show(&found)));
+    fn index(&mut self, value: &Expr) -> Result<At> {
+        match self.value(value, None)? {
+            (Type::Int, at) => Ok(at),
+            (found, _) => mistake(value.line, alloc::format!("o lugar numa lista é um int e isto é {}", self.show(&found))),
         }
-        Ok(())
     }
 
-    /// A lista está em x1 e o lugar em x2. Confirma que existe e deixa em x1 os dados.
-    fn bounds(&mut self, line: u32) {
-        self.emit(ldr(3, 1, 1));
-        self.emit(cmp(2, 3));
-        self.fail_if(b_if(HS, 0), builtins::FAIL_INDEX, line);
-        self.emit(ldr(1, 1, 0));
+    /// Confirma que o lugar existe na lista e deixa em x1 os dados dela.
+    fn bounds(&mut self, list: Reg, index: Reg, line: u32) {
+        self.emit(ldr(3, list, 1));
+        self.emit(cmp(index, 3));
+        self.fail_with(b_if(HS, 0), builtins::FAIL_INDEX, line, index);
+        self.emit(ldr(1, list, 0));
     }
 
-    fn item(&mut self, line: u32) {
-        self.bounds(line);
-        self.emit(ldr_at(0, 1, 2));
+    /// Lê um lugar dos dados que estão em x1.
+    fn item(&mut self, index: Reg, kind: &Type) -> At {
+        match kind {
+            Type::Float => self.give(ldr_float_at(0, 1, index), D(0)),
+            _ => self.give(ldr_at(0, 1, index), X(0)),
+        }
     }
 
-    /// Deixa em x1 os dados do objeto. Devolve o tipo do campo e onde está.
-    fn field(&mut self, object: &Expr, name: &str, line: u32) -> Result<(Type, u32)> {
-        let found = self.expression(object, None)?;
+    /// O mesmo com um campo de uma estrutura.
+    fn read_field(&mut self, kind: &Type, field: u32) -> At {
+        match kind {
+            Type::Float => self.give(ldr_float(0, 1, field), D(0)),
+            _ => self.give(ldr(0, 1, field), X(0)),
+        }
+    }
+
+    /// O tipo do campo `name` de um valor deste tipo, e onde está.
+    fn field(&self, found: &Type, name: &str, line: u32) -> Result<(Type, u32)> {
         let Type::Structure(number) = found else {
-            return mistake(line, alloc::format!("um {} não tem campos", self.show(&found)));
+            return mistake(line, alloc::format!("um {} não tem campos", self.show(found)));
         };
-        let fields = &self.structures[number].fields;
+        let fields = &self.structures[*number].fields;
         let Some(index) = fields.iter().position(|(field, _)| field == name) else {
             let names: Vec<_> = fields.iter().map(|(field, _)| field.as_str()).collect();
-            return mistake(line, alloc::format!("{} não tem {name}; tem {}", self.structures[number].name, names.join(", ")));
+            return mistake(line, alloc::format!("{} não tem {name}; tem {}", self.structures[*number].name, names.join(", ")));
         };
-        let kind = fields[index].1.clone();
-        self.emit(ldr(1, 0, 0));
-        Ok((kind, index as u32))
+        Ok((fields[index].1.clone(), index as u32))
     }
 
     fn text_slot(&mut self, text: &str) -> usize {
@@ -1011,14 +1431,20 @@ impl Compiler {
     }
 
     fn simple(&self, value: &Expr) -> Option<Simple> {
+        // Fora das funções, um nome só existe a partir do `let` dele.
+        let is_other = |name: &str| {
+            self.scopes.iter().flatten().any(|variable| variable.name == name) || self.in_main && !self.globals.iter().any(|variable| variable.name == name)
+        };
+        if let Some((number, kind)) = constant(value, &|name| self.constants.get(name).filter(|_| !is_other(name)).cloned()) {
+            return Some(Simple::Number(number, kind));
+        }
         Some(match &value.kind {
-            ExprKind::Int(value) => Simple::Number(*value, Type::Int),
-            ExprKind::Float(value) => Simple::Number(value.to_bits() as i64, Type::Float),
-            ExprKind::Bool(value) => Simple::Number((*value).into(), Type::Bool),
             ExprKind::Text(text) => Simple::Text(text.clone()),
             ExprKind::Name(name) => match self.find_variable(name) {
-                Some((_, Place::Table(_, true))) => return None,
-                Some((kind, place)) => Simple::Variable(kind, place),
+                Some(variable) => {
+                    let unsure = matches!(variable.place, Place::Table(_, true));
+                    Simple::Variable(variable, unsure)
+                }
                 None if name == "pi" => Simple::Number(core::f64::consts::PI.to_bits() as i64, Type::Float),
                 None => Simple::Number(COLORS.iter().find(|(color, _)| color == name)?.1, Type::Int),
             },
@@ -1026,73 +1452,148 @@ impl Compiler {
         })
     }
 
-    fn load_simple(&mut self, register: Reg, value: Simple) -> Type {
-        match value {
-            Simple::Number(value, kind) => {
-                self.number(register, value);
-                kind
+    /// Diz onde está um valor destes; `spare` é o registo a usar se for preciso ir buscá-lo.
+    fn load_simple(&mut self, value: Simple, spare: Reg, line: u32) -> (Type, At) {
+        let kind = value.kind();
+        let at = match value {
+            Simple::Number(value, Type::Float) => {
+                let at = self.hole(ldr_float_near(spare, 0));
+                self.numbers.push((at, value as u64));
+                D(spare)
+            }
+            Simple::Number(value, _) => {
+                let start = self.code.len();
+                self.number(spare, value);
+                if spare == 0 && self.code.len() == start + 1 {
+                    self.fresh = Some((start, X(0)));
+                }
+                X(spare)
             }
             Simple::Text(text) => {
                 let slot = self.text_slot(&text);
-                self.table_load(register, slot);
-                Type::Text
+                self.table_load(spare, slot);
+                X(spare)
             }
-            Simple::Variable(kind, place) => {
-                self.load(register, place);
-                kind
+            Simple::Variable(variable, unsure) => {
+                let at = self.reach(&variable, spare);
+                if let (true, X(register)) = (unsure, at) {
+                    self.fail_if(cbz(register, 0), builtins::FAIL_UNSET, line);
+                }
+                at
             }
+        };
+        (kind, at)
+    }
+
+    /// Onde está uma variável; `spare` é o registo a usar se ela não tiver um.
+    fn reach(&mut self, variable: &Variable, spare: Reg) -> At {
+        if let Some(at) = variable.held {
+            return at;
         }
+        let at = if variable.kind == Type::Float { D(spare) } else { X(spare) };
+        self.load_at(at, variable.place);
+        if spare == 0 {
+            self.fresh = Some((self.code.len() - 1, at));
+        }
+        at
+    }
+
+    fn calls_functions(&self, value: &Expr) -> bool {
+        registers::calls_functions(value, &|name| self.is_function(name))
     }
 
     /// Faz a conta e deixa o resultado em x0. `hint` é o tipo de que se está à
     /// espera; só ajuda onde o valor não diz tudo, como numa lista vazia.
     fn expression(&mut self, value: &Expr, hint: Option<&Type>) -> Result<Type> {
-        if let Some(simple) = self.simple(value) {
-            return Ok(self.load_simple(0, simple));
+        let (kind, at) = self.value(value, hint)?;
+        self.settle(at, X(0));
+        Ok(kind)
+    }
+
+    /// Faz a conta e diz onde ficou: em x0, em d0, ou no registo de uma variável.
+    fn value(&mut self, value: &Expr, hint: Option<&Type>) -> Result<(Type, At)> {
+        let outcome = self.outcome(value, hint)?;
+        Ok(self.settled(outcome))
+    }
+
+    /// Passa as marcas de uma comparação a um valor.
+    fn settled(&mut self, outcome: Outcome) -> (Type, At) {
+        match outcome {
+            Outcome::Value(kind, at) => (kind, at),
+            Outcome::Flags(condition) => (Type::Bool, self.give(cset(0, condition), X(0))),
         }
+    }
+
+    fn outcome(&mut self, value: &Expr, hint: Option<&Type>) -> Result<Outcome> {
         let line = value.line;
-        match &value.kind {
-            ExprKind::Name(name) => match self.find_variable(name) {
-                Some((kind, place)) => {
-                    self.load(0, place);
-                    self.fail_if(cbz(0, 0), builtins::FAIL_UNSET, line);
-                    Ok(kind)
-                }
-                None if self.functions.iter().any(|function| function.name == *name) || BUILTINS.iter().any(|builtin| builtin.name == name) => {
-                    mistake(line, alloc::format!("{name} é uma função; faltam os parênteses"))
-                }
-                None => mistake(line, alloc::format!("não conheço {name}")),
-            },
-            ExprKind::Join(parts) => self.join(parts, "", line),
-            ExprKind::List(items) => self.list(items, hint, line),
-            ExprKind::Map(pairs) => self.map(pairs, hint, line),
-            ExprKind::Make(name, fields) => self.make(name, fields, line),
+        if let Some(simple) = self.simple(value) {
+            let (kind, at) = self.load_simple(simple, 0, line);
+            return Ok(Outcome::Value(kind, at));
+        }
+        let kind = match &value.kind {
+            ExprKind::Name(name) if self.is_function(name) || BUILTINS.iter().any(|builtin| builtin.name == name) => {
+                return mistake(line, alloc::format!("{name} é uma função; faltam os parênteses"));
+            }
+            ExprKind::Name(name) => return mistake(line, alloc::format!("não conheço {name}")),
+            ExprKind::Join(parts) => self.join(parts, "", line)?,
+            ExprKind::List(items) => self.list(items, hint, line)?,
+            ExprKind::Map(pairs) => self.map(pairs, hint, line)?,
+            ExprKind::Make(name, fields) => self.make(name, fields, line)?,
             ExprKind::Negate(inside) => {
-                let kind = self.expression(inside, hint)?;
-                match kind {
-                    Type::Int => self.emit(sub(0, ZERO, 0)),
-                    Type::Float => [to_float_register(0, 0), fneg(0, 0), from_float_register(0, 0)].into_iter().for_each(|code| self.emit(code)),
+                let (kind, at) = self.value(inside, hint)?;
+                let at = match kind {
+                    Type::Int => {
+                        let register = self.whole(at, 0);
+                        self.give(sub(0, ZERO, register), X(0))
+                    }
+                    Type::Float => {
+                        let register = self.float(at, &kind, 0);
+                        self.give(fneg(0, register), D(0))
+                    }
                     _ => return mistake(line, alloc::format!("o sinal - é para números e isto é {}", self.show(&kind))),
-                }
-                Ok(kind)
+                };
+                return Ok(Outcome::Value(kind, at));
             }
             ExprKind::Not(inside) => {
-                self.condition(inside)?;
-                self.emit(flip(0));
-                Ok(Type::Bool)
+                return Ok(match self.outcome(inside, None)? {
+                    Outcome::Flags(condition) => Outcome::Flags(condition ^ 1),
+                    Outcome::Value(Type::Bool, at) => {
+                        self.settle(at, X(0));
+                        self.emit(flip(0));
+                        Outcome::Value(Type::Bool, X(0))
+                    }
+                    Outcome::Value(found, _) => return self.not_bool(&found, inside.line),
+                });
             }
             ExprKind::Binary(operator @ (Operator::And | Operator::Or), left, right) => {
-                self.condition(left)?;
+                let at = self.condition(left)?;
+                self.settle(at, X(0));
                 let skip = self.hole(if *operator == Operator::And { cbz(0, 0) } else { cbnz(0, 0) });
-                self.condition(right)?;
+                let at = self.condition(right)?;
+                self.settle(at, X(0));
                 self.land(&[skip], line)?;
-                Ok(Type::Bool)
+                Type::Bool
             }
-            ExprKind::Binary(operator, left, right) => self.binary(*operator, left, right, line),
-            ExprKind::Call(name, arguments) => self.call_named(name, arguments, line),
+            ExprKind::Binary(operator, left, right) => return self.binary(*operator, left, right, line),
+            ExprKind::Call(name, arguments) => {
+                if let Some((kind, at)) = self.short(name, arguments, line)? {
+                    return Ok(Outcome::Value(kind, at));
+                }
+                self.call_named(name, arguments, line)?
+            }
             ExprKind::Index(list, index) => {
-                let kind = self.expression(list, None)?;
+                // A lista só se lê depois do lugar, se entretanto ninguém a puder trocar.
+                let late = self.simple(list).filter(|_| !self.calls_functions(index));
+                let (kind, at) = match &late {
+                    Some(list) => (list.kind(), None),
+                    None => self.value(list, None).map(|(kind, at)| (kind, Some(at)))?,
+                };
                 if let Type::Map(_, value) = &kind {
+                    let at = match (at, late) {
+                        (None, Some(list)) => self.load_simple(list, 0, line).1,
+                        (at, _) => at.unwrap_or(X(0)),
+                    };
+                    self.settle(at, X(0));
                     self.emit(push(0));
                     self.key(&kind, index)?;
                     self.emit(mov(1, 0));
@@ -1100,150 +1601,282 @@ impl Compiler {
                     let number = self.type_number(&kind);
                     self.number(2, number as i64);
                     self.call("@look", line);
-                    return Ok((**value).clone());
+                    return Ok(Outcome::Value((**value).clone(), X(0)));
                 }
-                if let Some(simple) = self.simple(index) {
-                    self.emit(mov(1, 0));
-                    let found = self.load_simple(2, simple);
-                    if found != Type::Int {
-                        return mistake(line, alloc::format!("o lugar numa lista é um int e isto é {}", self.show(&found)));
-                    }
-                } else {
-                    self.emit(push(0));
-                    self.index(index)?;
-                    self.emit(mov(2, 0));
-                    self.emit(pop(1));
-                }
+                let waits = at.map(|at| self.wait(at));
+                let index = self.index(index)?;
+                let list = self.arrive(waits, late.as_ref(), 1, line);
                 match kind {
                     Type::List(inside) => {
-                        self.item(line);
-                        Ok(*inside)
+                        let index = self.whole(index, 2);
+                        self.bounds(list, index, line);
+                        let at = self.item(index, &inside);
+                        return Ok(Outcome::Value(*inside, at));
                     }
                     Type::Text => {
-                        self.emit(mov(0, 1));
-                        self.emit(mov(1, 2));
+                        self.pair(X(list), index);
                         self.call("@letter", line);
-                        Ok(Type::Text)
+                        Type::Text
                     }
-                    other => mistake(line, alloc::format!("isto não é uma lista, é {}", self.show(&other))),
+                    other => return mistake(line, alloc::format!("isto não é uma lista, é {}", self.show(&other))),
                 }
             }
             ExprKind::Field(object, name) => {
-                let (kind, field) = self.field(object, name, line)?;
-                self.emit(ldr(0, 1, field));
-                Ok(kind)
+                let (found, at) = self.value(object, None)?;
+                let (kind, field) = self.field(&found, name, line)?;
+                let object = self.whole(at, 1);
+                self.emit(ldr(1, object, 0));
+                let at = self.read_field(&kind, field);
+                return Ok(Outcome::Value(kind, at));
             }
             // Os outros são todos simples.
-            _ => mistake(line, "não percebo este valor"),
+            _ => return mistake(line, "não percebo este valor"),
+        };
+        Ok(Outcome::Value(kind, X(0)))
+    }
+
+    /// As funções da linguagem que cabem em poucas instruções escrevem-se logo ali. `None`
+    /// se não for uma delas; se afinal não servir para estes tipos, chama-se a normal.
+    fn short(&mut self, name: &str, arguments: &[Expr], line: u32) -> Result<Option<(Type, At)>> {
+        use Type::{Float, Int};
+        if self.is_function(name) {
+            return Ok(None);
+        }
+        match (name, arguments) {
+            ("min" | "max", [first, second]) => {
+                let (first, a) = self.value(first, None)?;
+                let waits = self.wait(a);
+                let (second, b) = self.value(second, None)?;
+                let a = self.take(waits, 1);
+                match (&first, &second) {
+                    (Int, Int) => {
+                        let (a, b) = (self.whole(a, 1), self.whole(b, 0));
+                        self.emit(cmp(a, b));
+                        Ok(Some((Int, self.give(csel(0, a, b, if name == "min" { LT } else { GT }), X(0)))))
+                    }
+                    (Int | Float, Int | Float) => {
+                        let (a, b) = (self.float(a, &first, 3), self.float(b, &second, 2));
+                        Ok(Some((Float, self.give(if name == "min" { fmin(0, a, b) } else { fmax(0, a, b) }, D(0)))))
+                    }
+                    _ => {
+                        // Não há nenhuma que sirva: o erro diz o que recebe.
+                        self.call_pushed(name, Vec::from([first, second]), line)?;
+                        Ok(None)
+                    }
+                }
+            }
+            ("abs" | "sqrt" | "int" | "float" | "floor" | "round" | "len", [only]) => {
+                let (kind, at) = self.value(only, None)?;
+                let result = match (name, &kind) {
+                    ("int", Int) | ("float", Float) => return Ok(Some((kind, at))),
+                    ("float", Int) => Float,
+                    ("abs", Int) => {
+                        let register = self.whole(at, 0);
+                        self.emit(cmp_number(register, 0));
+                        return Ok(Some((Int, self.give(csneg(0, register, register, GE), X(0)))));
+                    }
+                    ("abs", Float) | ("sqrt", Int | Float) => {
+                        let register = self.float(at, &kind, 0);
+                        return Ok(Some((Float, self.give(if name == "abs" { fabs(0, register) } else { fsqrt(0, register) }, D(0)))));
+                    }
+                    ("floor" | "round", Int) => return Ok(Some((Int, at))),
+                    ("int" | "floor" | "round", Float) => {
+                        let register = self.float(at, &kind, 0);
+                        self.emit(fcmp(register, register));
+                        self.fail_if(b_if(VS, 0), builtins::FAIL_NOT_NUMBER, line);
+                        let instruction = match name {
+                            "int" => truncate(0, register),
+                            "floor" => floor(0, register),
+                            _ => round(0, register),
+                        };
+                        return Ok(Some((Int, self.give(instruction, X(0)))));
+                    }
+                    ("len", Type::List(_)) => {
+                        let register = self.whole(at, 0);
+                        return Ok(Some((Int, self.give(ldr(0, register, 1), X(0)))));
+                    }
+                    _ => {
+                        self.settle(at, X(0));
+                        self.emit(push(0));
+                        return self.call_pushed(name, Vec::from([kind]), line).map(|kind| Some((kind, X(0))));
+                    }
+                };
+                let register = self.whole(at, 0);
+                Ok(Some((result, self.give(int_to_float(0, register), D(0)))))
+            }
+            ("rgb", [_, _, _]) => {
+                let mut color = None;
+                for part in arguments {
+                    let waits = color.map(|at| self.wait(at));
+                    let (kind, at) = self.value(part, None)?;
+                    if kind != Int {
+                        return mistake(line, alloc::format!("rgb recebe (int, int, int) e aqui tem um {}", self.show(&kind)));
+                    }
+                    // Cada parte fica entre 0 e 255.
+                    let part = self.whole(at, 0);
+                    self.emit(no_less_than_zero(0, part));
+                    self.emit(movz(2, 255, 0));
+                    self.emit(cmp(0, 2));
+                    self.emit(csel(0, 0, 2, LT));
+                    if let Some(waits) = waits {
+                        let before = self.take(waits, 1);
+                        let before = self.whole(before, 1);
+                        self.emit(or_shifted(0, 0, before, 8));
+                    }
+                    color = Some(X(0));
+                }
+                Ok(color.map(|at| (Int, at)))
+            }
+            _ => Ok(None),
         }
     }
 
-    fn binary(&mut self, operator: Operator, left: &Expr, right: &Expr, line: u32) -> Result<Type> {
-        let first = self.expression(left, None)?;
-        let second = if let Some(simple) = self.simple(right) {
-            self.emit(mov(1, 0));
-            self.load_simple(0, simple)
-        } else {
-            self.emit(push(0));
-            // `lista == []` só se percebe pelo outro lado.
-            let second = self.expression(right, Some(&first))?;
-            self.emit(pop(1));
-            second
-        };
-        self.operate(operator, &first, &second, line)
+    fn binary(&mut self, operator: Operator, left: &Expr, right: &Expr, line: u32) -> Result<Outcome> {
+        let (first, at) = self.value(left, None)?;
+        self.combine(operator, &first, at, right, line)
     }
 
-    /// Uma conta entre x1, à esquerda, e x0, à direita.
-    fn operate(&mut self, operator: Operator, left: &Type, right: &Type, line: u32) -> Result<Type> {
+    /// Uma conta entre um valor já feito e outro por fazer.
+    fn combine(&mut self, operator: Operator, first: &Type, at: At, right: &Expr, line: u32) -> Result<Outcome> {
+        if let Some(simple) = self.simple(right) {
+            if let (Type::Int, X(register), Simple::Number(number, Type::Int)) = (first, at, &simple) {
+                if let Some(outcome) = self.with_number(operator, register, *number) {
+                    return Ok(outcome);
+                }
+            }
+            let (second, other) = self.load_simple(simple, 1, right.line);
+            return self.operate(operator, first, at, &second, other, line);
+        }
+        let waits = self.wait(at);
+        // `lista == []` só se percebe pelo outro lado.
+        let (second, other) = self.value(right, Some(first))?;
+        let at = self.take(waits, 1);
+        self.operate(operator, first, at, &second, other, line)
+    }
+
+    /// Uma conta entre um inteiro e um número que já se sabe qual é. `None` se não houver
+    /// uma maneira melhor do que a normal.
+    fn with_number(&mut self, operator: Operator, left: Reg, number: i64) -> Option<Outcome> {
+        use Operator::*;
+        let small = u32::try_from(number.unsigned_abs()).ok().filter(|small| *small < 4096);
+        let power = (number > 1 && number & (number - 1) == 0).then(|| number.trailing_zeros());
+        let instruction = match (operator, small, power) {
+            (Add | Subtract, Some(small), _) if (operator == Add) == (number >= 0) => add_number(0, left, small),
+            (Add | Subtract, Some(small), _) => sub_number(0, left, small),
+            (Multiply, _, Some(power)) => shift_left(0, left, power),
+            (Divide | Remainder, _, Some(power)) => {
+                // Um negativo arredonda para cima, para zero: junta-se-lhe o divisor menos um.
+                self.emit(shift_right(1, left, 63));
+                self.emit(add_high(1, left, 1, 64 - power));
+                if operator == Divide {
+                    shift_right(0, 1, power)
+                } else {
+                    self.emit(shift_right(1, 1, power));
+                    sub_shifted(0, left, 1, power)
+                }
+            }
+            (Divide | Remainder, ..) if number != 0 => {
+                self.number(1, number);
+                if operator == Divide {
+                    sdiv(0, left, 1)
+                } else {
+                    self.emit(sdiv(2, left, 1));
+                    msub(0, 2, 1, left)
+                }
+            }
+            (Equal | Different | Less | LessOrEqual | Greater | GreaterOrEqual, Some(small), _) if number >= 0 => {
+                self.emit(cmp_number(left, small));
+                return Some(Outcome::Flags(condition(operator)));
+            }
+            _ => return None,
+        };
+        Some(Outcome::Value(Type::Int, self.give(instruction, X(0))))
+    }
+
+    /// Uma conta entre dois valores já feitos.
+    fn operate(&mut self, operator: Operator, left: &Type, a: At, right: &Type, b: At, line: u32) -> Result<Outcome> {
         use Operator::*;
         let compares = matches!(operator, Equal | Different | Less | LessOrEqual | Greater | GreaterOrEqual);
         let equality = matches!(operator, Equal | Different);
-        let whole = match operator {
-            Equal => EQ,
-            Different => NE,
-            Less => LT,
-            LessOrEqual => LE,
-            Greater => GT,
-            _ => GE,
-        };
+        let whole = condition(operator);
         match (left, right) {
-            (Type::Int, Type::Int) => match operator {
-                Add => self.emit(add(0, 1, 0)),
-                Subtract => self.emit(sub(0, 1, 0)),
-                Multiply => self.emit(mul(0, 1, 0)),
-                Divide | Remainder => {
-                    self.fail_if(cbz(0, 0), builtins::FAIL_DIVISION, line);
-                    if operator == Divide {
-                        self.emit(sdiv(0, 1, 0));
-                    } else {
-                        self.emit(sdiv(2, 1, 0));
-                        self.emit(msub(0, 2, 0, 1));
-                    }
-                }
-                _ => {
-                    self.emit(cmp(1, 0));
-                    self.emit(cset(0, whole));
-                }
-            },
-            (Type::Int | Type::Float, Type::Int | Type::Float) => {
-                for (number, register, kind) in [(0, 1, left), (1, 0, right)] {
-                    self.emit(if *kind == Type::Int { int_to_float(number, register) } else { to_float_register(number, register) });
-                }
-                match operator {
-                    Add => self.emit(fadd(0, 0, 1)),
-                    Subtract => self.emit(fsub(0, 0, 1)),
-                    Multiply => self.emit(fmul(0, 0, 1)),
-                    Divide => self.emit(fdiv(0, 0, 1)),
-                    Remainder => {
-                        self.emit(from_float_register(0, 0));
-                        self.emit(from_float_register(1, 1));
-                        self.call("@remainder", line);
-                        return Ok(Type::Float);
+            (Type::Int, Type::Int) => {
+                let (a, b) = (self.whole(a, 1), self.whole(b, 0));
+                let instruction = match operator {
+                    Add => add(0, a, b),
+                    Subtract => sub(0, a, b),
+                    Multiply => mul(0, a, b),
+                    Divide | Remainder => {
+                        self.fail_if(cbz(b, 0), builtins::FAIL_DIVISION, line);
+                        if operator == Divide {
+                            sdiv(0, a, b)
+                        } else {
+                            self.emit(sdiv(2, a, b));
+                            msub(0, 2, b, a)
+                        }
                     }
                     _ => {
-                        self.emit(fcmp(0, 1));
+                        self.emit(cmp(a, b));
+                        return Ok(Outcome::Flags(whole));
+                    }
+                };
+                Ok(Outcome::Value(Type::Int, self.give(instruction, X(0))))
+            }
+            (Type::Int | Type::Float, Type::Int | Type::Float) => {
+                let (a, b) = (self.float(a, left, 3), self.float(b, right, 2));
+                let instruction = match operator {
+                    Add => fadd(0, a, b),
+                    Subtract => fsub(0, a, b),
+                    Multiply => fmul(0, a, b),
+                    Divide => fdiv(0, a, b),
+                    Remainder => {
+                        self.emit(from_float_register(0, a));
+                        self.emit(from_float_register(1, b));
+                        self.call("@remainder", line);
+                        return Ok(Outcome::Value(Type::Float, X(0)));
+                    }
+                    _ => {
+                        self.emit(fcmp(a, b));
                         // Estas duas dão falso quando um dos lados não é um número.
-                        self.emit(cset(0, match operator {
+                        return Ok(Outcome::Flags(match operator {
                             Less => MI,
                             LessOrEqual => LS,
                             _ => whole,
                         }));
-                        return Ok(Type::Bool);
                     }
-                }
-                self.emit(from_float_register(0, 0));
-                return Ok(Type::Float);
+                };
+                Ok(Outcome::Value(Type::Float, self.give(instruction, D(0))))
             }
             (Type::Text, Type::Text) if operator == Add || compares => {
-                for code in [mov(2, 0), mov(0, 1), mov(1, 2)] {
-                    self.emit(code);
-                }
+                self.pair(a, b);
                 if operator == Add {
                     self.call("@concat", line);
-                    return Ok(Type::Text);
+                    return Ok(Outcome::Value(Type::Text, X(0)));
                 }
                 self.call("@compare", line);
-                self.emit(cmp(0, ZERO));
-                self.emit(cset(0, whole));
+                self.emit(cmp_number(0, 0));
+                Ok(Outcome::Flags(whole))
             }
             (Type::Bool, Type::Bool) if equality => {
-                self.emit(cmp(1, 0));
-                self.emit(cset(0, whole));
+                let (a, b) = (self.whole(a, 1), self.whole(b, 0));
+                self.emit(cmp(a, b));
+                Ok(Outcome::Flags(whole))
             }
             (Type::List(_) | Type::Map(..) | Type::Structure(_), _) if equality && left == right => {
+                self.pair(a, b);
                 let number = self.type_number(left);
                 self.number(2, number as i64);
                 self.call("@equal", line);
                 if operator == Different {
                     self.emit(flip(0));
                 }
+                Ok(Outcome::Value(Type::Bool, X(0)))
             }
             (Type::Text, _) | (_, Type::Text) if operator == Add => {
-                return mistake(line, "para juntar outra coisa a um texto usa chavetas: \"tens {pontos} pontos\"");
+                mistake(line, "para juntar outra coisa a um texto usa chavetas: \"tens {pontos} pontos\"")
             }
-            _ => return mistake(line, alloc::format!("não se pode fazer esta conta entre {} e {}", self.show(left), self.show(right))),
+            _ => mistake(line, alloc::format!("não se pode fazer esta conta entre {} e {}", self.show(left), self.show(right))),
         }
-        Ok(if compares { Type::Bool } else { Type::Int })
     }
 
     /// Passa a texto o que está em x0.
@@ -1434,6 +2067,13 @@ impl Compiler {
             self.emit(push(0));
             kinds.push(kind);
         }
+        self.call_pushed(name, kinds, line)
+    }
+
+    /// Chama a função da linguagem que serve a estes valores, que já estão na pilha.
+    fn call_pushed(&mut self, name: &str, kinds: Vec<Type>, line: u32) -> Result<Type> {
+        let candidates: Vec<(usize, &'static Builtin)> =
+            BUILTINS.iter().enumerate().filter(|(_, builtin)| builtin.name == name && builtin.parameters.len() == kinds.len()).collect();
         let exact = candidates.iter().find(|(_, builtin)| fits(builtin, &kinds, false).is_some());
         let Some((number, builtin, item)) = exact
             .or_else(|| candidates.iter().find(|(_, builtin)| fits(builtin, &kinds, true).is_some()))
@@ -1452,7 +2092,8 @@ impl Compiler {
                 _ => false,
             };
             if wants_float && *kind == Type::Int {
-                self.int_to_float(index as Reg);
+                self.emit(int_to_float(0, index as Reg));
+                self.emit(from_float_register(index as Reg, 0));
             }
         }
         if let Some(item) = &item {
@@ -1493,6 +2134,7 @@ impl Compiler {
             self.convert(&found, wanted, argument.line)?;
             self.emit(push(0));
         }
+        self.calls_made += 1;
         if self.live {
             self.table_load(CALL, slot);
             self.emit(blr(CALL));
@@ -1501,7 +2143,67 @@ impl Compiler {
             self.calls.push((at, number));
         }
         self.release(arguments.len());
+        // Ela usou os mesmos registos.
+        self.fetch();
         Ok(result)
+    }
+}
+
+/// A condição que dá verdade a uma comparação de inteiros.
+fn condition(operator: Operator) -> u32 {
+    match operator {
+        Operator::Equal => EQ,
+        Operator::Different => NE,
+        Operator::Less => LT,
+        Operator::LessOrEqual => LE,
+        Operator::Greater => GT,
+        _ => GE,
+    }
+}
+
+/// O valor de uma conta que dá sempre o mesmo, e o tipo dele. `known` diz o de um nome.
+fn constant(value: &Expr, known: &dyn Fn(&str) -> Option<(i64, Type)>) -> Option<(i64, Type)> {
+    use Operator::*;
+    let float = |value: f64| Some((value.to_bits() as i64, Type::Float));
+    match &value.kind {
+        ExprKind::Int(value) => Some((*value, Type::Int)),
+        ExprKind::Float(value) => float(*value),
+        ExprKind::Bool(value) => Some(((*value).into(), Type::Bool)),
+        ExprKind::Name(name) => known(name),
+        ExprKind::Negate(inside) => match constant(inside, known)? {
+            (value, Type::Int) => Some((value.wrapping_neg(), Type::Int)),
+            (value, Type::Float) => float(-f64::from_bits(value as u64)),
+            _ => None,
+        },
+        ExprKind::Binary(operator @ (Add | Subtract | Multiply | Divide), left, right) => {
+            // Primeiro a da direita: numa conta comprida é ela que diz logo que não.
+            let (b, right) = constant(right, known)?;
+            let (a, left) = constant(left, known)?;
+            let real = |value: i64, kind: &Type| match kind {
+                Type::Int => Some(value as f64),
+                Type::Float => Some(f64::from_bits(value as u64)),
+                _ => None,
+            };
+            if (&left, &right) == (&Type::Int, &Type::Int) {
+                let result = match operator {
+                    Add => a.wrapping_add(b),
+                    Subtract => a.wrapping_sub(b),
+                    Multiply => a.wrapping_mul(b),
+                    // Por zero é um erro, mas só quando lá se chegar.
+                    _ if b == 0 => return None,
+                    _ => a.wrapping_div(b),
+                };
+                return Some((result, Type::Int));
+            }
+            let (a, b) = (real(a, &left)?, real(b, &right)?);
+            float(match operator {
+                Add => a + b,
+                Subtract => a - b,
+                Multiply => a * b,
+                _ => a / b,
+            })
+        }
+        _ => None,
     }
 }
 

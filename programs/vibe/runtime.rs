@@ -115,11 +115,13 @@ global_asm!(
     "mov x9, sp",
     "str x9, [x2, #160]",
     "stp x29, x30, [sp, #-16]!",
+    "str x2, [sp, #-16]!",
     "mov x9, x0",
     "mov x0, x1",
     "blr x9",
-    "ldp x29, x30, [sp], #16",
-    "ret",
+    "ldr x0, [sp]",
+    // O programa usa os registos como quer. Segue para baixo, que os devolve.
+    //
     // leave_code(regresso): como se `enter_code` tivesse acabado agora.
     ".global leave_code",
     "leave_code:",
@@ -268,6 +270,7 @@ extern "C" fn fail_at(reason: u32, line: u64, index: i64, len: i64) {
             fail_line(line, &alloc::format!("não há lugar {index}; a lista tem {len}, do 0 ao {}", len - 1))
         }
         builtins::FAIL_STACK => fail_line(line, "a função chamou-se a si própria vezes a mais"),
+        builtins::FAIL_NOT_NUMBER => fail_line(line, NOT_NUMBER),
         _ => fail_line(line, "esta variável ainda não tem valor"),
     }
 }
@@ -708,9 +711,11 @@ extern "C" fn float_same(value: u64) -> u64 {
     value
 }
 
+const NOT_NUMBER: &str = "isto não é um número que se possa passar a int";
+
 fn whole(value: f64) -> i64 {
     if value.is_nan() {
-        fail("isto não é um número que se possa passar a int");
+        fail(NOT_NUMBER);
     }
     value as i64
 }

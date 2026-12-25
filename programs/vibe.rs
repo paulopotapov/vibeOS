@@ -33,6 +33,8 @@ mod maths;
 mod music;
 #[path = "vibe/parser.rs"]
 mod parser;
+#[path = "vibe/registers.rs"]
+mod registers;
 #[path = "vibe/runtime.rs"]
 mod runtime;
 #[path = "vibe/sources.rs"]

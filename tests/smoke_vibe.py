@@ -3,8 +3,10 @@ lado de cada linha, depois de #=, o que ela mostra."""
 
 import re
 import sys
+import tempfile
 from pathlib import Path
 
+from vibe_random import program
 from vm import VM, check
 
 # Programas errados, em que linha e porquê.
@@ -125,6 +127,22 @@ LIVE = [
 ]
 
 
+def by_chance(qemu: str, image: str, folder: Path, seeds: range) -> None:
+    """Programas ao calhas, que vão para lá pela pasta partilhada. Têm de mostrar o mesmo
+    que em Python."""
+    programs = {seed: program(seed) for seed in seeds}
+    for seed, (source, _) in programs.items():
+        (folder / f"{seed}.vibe").write_text(source)
+    share = ("-global", "virtio-mmio.force-legacy=false", "-fsdev", f"local,id=partilha,path={folder},security_model=none", "-device", "virtio-9p-device,fsdev=partilha,mount_tag=partilha")
+    with VM(qemu, image, extra=share) as vm:
+        vm.boot()
+        vm.run("share get / /acaso", timeout=60)
+        for seed, (_, wanted) in programs.items():
+            shown = vm.run(f"/acaso/{seed}.vibe", timeout=60)
+            wrong = [pair for pair in zip(wanted.splitlines(), shown.splitlines()) if pair[0] != pair[1]]
+            check(f"programa ao calhas {seed}", shown == wanted, wrong[:3] or shown[-300:])
+
+
 def language(qemu: str, image: str) -> None:
     with VM(qemu, image) as vm:
         vm.boot()
@@ -163,12 +181,12 @@ def language(qemu: str, image: str) -> None:
         vm.until("vibeOS> ")
 
         # O relógio vai vendo em que linha o programa está; a dormir não conta.
-        vm.save("lento.vibe", "fn pouco() { sleep(300) }\nlet soma = 0\nfor i in 0..60000000 {\nsoma += i % 7\n}\npouco()\nprint(1 / 0)")
+        vm.save("lento.vibe", "fn pouco() { sleep(300) }\nlet soma = 0\nfor i in 0..1500000 {\nsoma += int(sin(i) * 5)\nsoma += int(cos(i) * 5)\n}\npouco()\nprint(1 / 0)")
         vm.run("lento.vibe")
         shown = vm.run("profile")
         busy, total = (float(part.replace(",", ".")) for part in re.search(r"/lento.vibe: (\S+) s a trabalhar em (\S+) s", shown).groups())
         shares = {int(line): int(share) for share, line in re.findall(r"(\d+)%  linha (\d+)", shown)}
-        check("profile diz onde se gastou o tempo", shares.get(3, 0) + shares.get(4, 0) >= 90 and min(shares.get(3, 0), shares.get(4, 0)) > 1, shown)
+        check("profile diz onde se gastou o tempo", min(shares.get(4, 0), shares.get(5, 0)) >= 25 and shares.get(4, 0) + shares.get(5, 0) >= 80, shown)
         check("e não conta o que se dormiu", total - busy > 0.2, shown)
         vm.run("append lento.vibe print(2)")
         check("se o programa mudar, já não serve", "mudou entretanto" in vm.run("profile"))
@@ -195,3 +213,5 @@ def language(qemu: str, image: str) -> None:
 
 if __name__ == "__main__":
     language(sys.argv[1], sys.argv[2])
+    with tempfile.TemporaryDirectory() as folder:
+        by_chance(sys.argv[1], sys.argv[2], Path(folder), range(20))

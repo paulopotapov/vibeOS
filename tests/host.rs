@@ -59,6 +59,8 @@ mod vibe {
     pub mod lexer;
     #[path = "../../programs/vibe/parser.rs"]
     pub mod parser;
+    #[path = "../../programs/vibe/registers.rs"]
+    mod registers;
     #[path = "../../programs/vibe/sources.rs"]
     pub mod sources;
     use crate::abi;
