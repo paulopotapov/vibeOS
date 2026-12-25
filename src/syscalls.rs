@@ -315,6 +315,7 @@ fn watch(program: &mut Program, names: (u64, u64), places: (u64, u64), code: u64
         program.watch.replace(watch)
     };
     drop(old);
+    program.begin_walk();
     Ok(0)
 }
 
@@ -347,6 +348,9 @@ fn window_open(program: &mut Program, title: u64, len: u64, width: u64, height: 
         return Err(BAD_ARGUMENT);
     }
     let window = Window::open(&clean_title(&title), width as i32, height as i32).ok_or(REFUSED)?;
+    if program.is_walked() {
+        window.move_aside();
+    }
     program.window = Some(ManuallyDrop::new(window));
     Ok(0)
 }

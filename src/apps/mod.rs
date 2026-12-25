@@ -20,6 +20,7 @@ mod search;
 mod sheet;
 mod snake;
 mod terminal;
+mod walker;
 
 pub use paint::read_picture;
 pub use pinned::Pin;

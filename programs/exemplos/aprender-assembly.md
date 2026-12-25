@@ -92,6 +92,12 @@ ret
 
 - [ ] Põe `brk #0` no lugar de `ldr`: para sempre ali
 
+## 6. Devagar, linha a linha
+
+Abre [bola.s](/exemplos/bola.s) no Editor e carrega em Ctrl+P, ou no botão **Uma linha**, várias vezes. O programa só faz a linha verde quando carregas, e à direita vês as gavetas a mudar. É a melhor maneira de perceber um programa, ou porque é que ele não faz o que querias.
+
+- [ ] Clica no número da linha do primeiro `bl anda` e depois em **Continuar**: a bola só dá um passo de cada vez
+
 ## E agora?
 
 Em [bola.s](/exemplos/bola.s) está uma janela com uma bola aos saltos, em [raquete.s](/exemplos/raquete.s) um jogo inteiro, e em [assembly.md](/exemplos/assembly.md) está tudo o que se pode usar. Escreve o teu no Editor, com um nome acabado em `.s`, e carrega em Ctrl+R.

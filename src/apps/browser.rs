@@ -499,7 +499,7 @@ impl State {
             }
             match &self.peek {
                 Some(peek) => peek.draw(canvas, &mut glyphs, area),
-                None => draw_scroll_bar(canvas, self.top, rows, self.count()),
+                None => draw_scroll_bar(canvas, canvas.bounds().w, self.top, rows, self.count()),
             }
             draw_toolbar(canvas, &mut glyphs, &self.buttons());
             let space = files::with(|fs| Ok(fs.usage())).map_or(String::new(), |(used, total)| alloc::format!("{} livres", size(total - used)));

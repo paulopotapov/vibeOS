@@ -65,6 +65,8 @@ mod registers;
 #[path = "../src/rights.rs"]
 mod rights;
 mod sound;
+#[path = "../src/step.rs"]
+mod step;
 #[path = "../src/tls/mod.rs"]
 mod tls;
 /// O assembler, sem a parte que põe o programa a correr.
@@ -1892,6 +1894,88 @@ fn assembler_survives_garbage() {
     let deep = format!(".quad {}1{}", "(".repeat(100_000), ")".repeat(100_000));
     assert!(asm::assemble(&deep).is_err());
     assert!(asm::assemble(&format!(".quad {}1", "-".repeat(100_000))).is_err());
+}
+
+/// As instruções de um programa que começa em zero.
+fn words(source: &str) -> Vec<u32> {
+    let made = asm::assembler::assemble("a.s", source, &[], 0, &mut Vec::new(), &mut |_| Err(String::new())).unwrap();
+    made.text.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect()
+}
+
+#[test]
+fn a_step_goes_where_the_instruction_goes() {
+    const Z: u64 = 1 << 30;
+    const N: u64 = 1 << 31;
+    const C: u64 = 1 << 29;
+    let x: Vec<u64> = (0..31).map(|index| index * 0x100).collect();
+    // Sempre a partir da terceira instrução; `cima` fica em 0 e `baixo` em 16.
+    let to = |line: &str, spsr: u64| {
+        let word = words(&format!("cima: nop\nnop\n{line}\nnop\nbaixo: nop"))[2];
+        let next = step::next(8, word, &x, spsr);
+        (next.to, next.back)
+    };
+    for (line, spsr, wanted) in [
+        ("add x0, x1, x2", 0, 12),
+        ("svc #0", 0, 12),
+        ("ldr x0, [x1]", 0, 12),
+        ("b cima", 0, 0),
+        ("b baixo", 0, 16),
+        ("br x3", 0, 0x300),
+        ("ret", 0, 0x1e00),
+        ("ret x2", 0, 0x200),
+        ("b.eq cima", Z, 0),
+        ("b.eq cima", 0, 12),
+        ("b.ne baixo", 0, 16),
+        ("b.lt baixo", N, 16),
+        ("b.ge baixo", N, 12),
+        ("b.gt baixo", Z, 12),
+        ("b.le cima", Z, 0),
+        ("b.hi baixo", C, 16),
+        ("b.hi baixo", C | Z, 12),
+        ("b.lo baixo", C, 12),
+        ("cbz x0, cima", 0, 0),
+        ("cbz x1, cima", 0, 12),
+        ("cbz xzr, cima", 0, 0),
+        ("cbnz w1, baixo", 0, 16),
+        ("cbnz x0, baixo", 0, 12),
+        ("tbz x1, #8, baixo", 0, 12),
+        ("tbz x1, #40, baixo", 0, 16),
+        ("tbnz x1, #8, cima", 0, 0),
+    ] {
+        assert_eq!(to(line, spsr), (wanted, None), "{line}");
+    }
+    assert_eq!(to("bl cima", 0), (0, Some(12)));
+    assert_eq!(to("blr x4", 0), (0x400, Some(12)));
+    let high = words("cbz w0, fim\ncbz x0, fim\nfim: nop");
+    assert_eq!(step::next(0, high[0], &[1 << 32], 0).to, 8);
+    assert_eq!(step::next(4, high[1], &[1 << 32], 0).to, 8);
+}
+
+#[test]
+fn a_step_does_not_break_an_exclusive_pair() {
+    let code = words("tenta: ldxr x1, [x0]\ncmp x1, x2\nb.ne sai\ncbz x1, tenta\nstxr w3, x2, [x0]\ncbnz w3, tenta\nsai: ret");
+    let read = |at: u64| code.get(at as usize / 4).copied();
+    let mut exits = step::past_exclusive(0, read).unwrap();
+    exits.sort_unstable();
+    assert_eq!(exits, [20, 24]);
+    assert_eq!(step::past_exclusive(4, read), None);
+    // Sem um `stxr` à vista não há nada a proteger.
+    assert_eq!(step::past_exclusive(0, |at| read(at).filter(|_| at < 16)), None);
+}
+
+#[test]
+fn what_registers_mean() {
+    assert_eq!(registers::pointed("Olá, mundo\n\0".as_bytes()), "“Olá, mundo”");
+    assert_eq!(registers::pointed(&[42, 0, 0, 0, 0, 0, 0, 0, 9]), "→ 42");
+    assert_eq!(registers::pointed(&[b'a', 0xff]), "");
+    let mut vectors = [0u128; 32];
+    (vectors[0], vectors[9]) = (u128::from(1.5f64.to_bits()), u128::from(0.25f32.to_bits()));
+    assert_eq!(registers::fractions(&vectors), [("d0".into(), "1.5".into()), ("s9".into(), "0.25".into())]);
+    let lines = ["bola .req x19  // a bola", "pontos .req x25// quantos", "mov bola, #1", ""].map(String::from);
+    assert_eq!(registers::aliases(&lines), [("x19", "bola"), ("x25", "pontos")]);
+    assert_eq!(step::compared(0b0110 << 28), ("ZC", "igual"));
+    assert_eq!(step::compared(0b1000 << 28), ("N", "menor"));
+    assert_eq!(step::compared(0b1001 << 28), ("NV", "maior"));
 }
 
 #[test]

@@ -567,7 +567,7 @@ impl State {
         self.draw_text(canvas, &mut glyphs, &rows);
         canvas.set_clip(bounds);
         let visible = rows.iter().filter(|row| row.y + row.height <= view.bottom()).count().max(1);
-        draw_scroll_bar(canvas, self.editor.top, visible, self.editor.lines().len());
+        draw_scroll_bar(canvas, canvas.bounds().w, self.editor.top, visible, self.editor.lines().len());
         self.draw_panel(canvas, &mut glyphs);
         draw_toolbar(canvas, &mut glyphs, &BUTTONS);
         match (&self.asking, &self.message) {

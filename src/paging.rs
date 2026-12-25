@@ -366,6 +366,20 @@ impl Space {
         })
     }
 
+    /// Troca uma instrução do código do programa. Devolve a que lá estava. Não pede memória:
+    /// pode ser numa IRQ.
+    pub fn patch(&mut self, address: usize, instruction: u32) -> Option<u32> {
+        let holds = |region: &&Region| (region.start..region.start + region.pages.count() * PAGE).contains(&address);
+        let region = self.regions.iter().find(holds).filter(|region| region.access == Access::ProgramCode && address % 4 == 0)?;
+        let place = (region.pages.address() + address - region.start) as *mut u32;
+        unsafe {
+            let old = place.read_volatile();
+            place.write_volatile(instruction);
+            publish_code(place as usize, place as usize + 4);
+            Some(old)
+        }
+    }
+
     /// Bytes que este espaço ocupa.
     pub fn size(&self) -> usize {
         self.regions.iter().map(|region| region.pages.count() * PAGE).sum()

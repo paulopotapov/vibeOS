@@ -320,6 +320,16 @@ pub fn wake_window(id: WindowId) {
     scheduler::wake(window_address(id));
 }
 
+/// Põe esta janela à frente das outras da mesa dela.
+pub fn bring_forward(id: WindowId) {
+    with(|desktop| {
+        if let Some(index) = desktop.position(id).filter(|index| desktop.windows[*index].table == desktop.table) {
+            desktop.raise(index);
+        }
+    });
+    signal();
+}
+
 fn with<T>(action: impl FnOnce(&mut Desktop) -> T) -> Option<T> {
     DESKTOP.lock().as_mut().map(action)
 }
@@ -1443,6 +1453,15 @@ impl Window {
                 let items = items.iter().map(|(name, event)| (name.clone(), Action::Send(self.id, *event))).collect();
                 desktop.open_menu(place, desktop.free_area(), items);
             }
+        });
+        signal();
+    }
+
+    /// Encosta-a à direita, para deixar ver as que já lá estavam.
+    pub fn move_aside(&self) {
+        self.with(|desktop, index| {
+            let (limits, area) = (desktop.free_area(), desktop.windows[index].area);
+            desktop.set_area(index, Rect { x: (limits.right() - area.w).max(0), ..area });
         });
         signal();
     }

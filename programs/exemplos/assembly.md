@@ -9,6 +9,9 @@ O programa começa em `_start`, em `main` ou, se não houver nenhum, na primeira
 
 ## Ver o que se passa
 
+- **Ctrl+P** corre uma linha de cada vez: à direita estão os registos, com os que mudaram a amarelo, e ao lado de cada linha o que ela fez. Com um programa já a correr, para-o onde estiver.
+- Ctrl+Shift+P faz o mesmo sem entrar nas funções que a linha chamar.
+- Um clique no número de uma linha marca-a, e o programa para sempre que lá chegar. Ctrl+R deixa-o seguir, e Ctrl+K leva-o até à linha onde está o cursor.
 - `brk #1` mostra os registos que não estão a zero, e continua. O Editor mostra-os ao lado da linha.
 - `brk #0` para o programa ali.
 - Se ele rebentar, aparece a linha, a razão e os registos.

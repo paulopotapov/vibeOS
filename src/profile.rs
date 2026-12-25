@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::abi::LINE_BITS;
 use crate::arch::IrqGuard;
+use crate::debug::Session;
 use crate::fs::Node;
 use crate::interrupts::TICK_MS;
 use crate::sync::Mutex;
@@ -36,6 +37,8 @@ pub struct Profile {
     failure: RefCell<Option<(u32, String)>>,
     /// Quanto valiam as variáveis da última vez que o programa disse.
     values: RefCell<Vec<(u32, String)>>,
+    /// Para andar nele linha a linha.
+    pub session: Session,
 }
 
 // `failure` e `values` só se usam com as IRQs bloqueadas.
@@ -92,6 +95,7 @@ impl Watch {
             ended: AtomicU64::new(0),
             failure: RefCell::new(None),
             values: RefCell::new(Vec::new()),
+            session: Session::new(),
         });
         let mut recent = RECENT.lock();
         // Do mesmo programa só interessa a última vez.
@@ -145,6 +149,11 @@ impl Profile {
         self.files.iter().position(|(name, node)| name == path && *node == now)
     }
 
+    /// Continua este ficheiro como estava quando o programa começou?
+    pub fn is_same(&self, path: &str, now: Option<Node>) -> bool {
+        self.file(path, now).is_some()
+    }
+
     pub fn heat(&self, path: &str, now: Option<Node>) -> Option<Heat> {
         let file = self.file(path, now)?;
         let time = |count: &AtomicU32| u64::from(count.load(Ordering::Relaxed)) * TICK_MS;
@@ -186,6 +195,38 @@ impl Profile {
         let instruction = (address.checked_sub(self.code.start).filter(|_| self.code.contains(&address))? / 4) as u32;
         let index = self.places.binary_search_by_key(&instruction, |(start, _)| *start).ok()?;
         Some(self.places[index].1)
+    }
+
+    /// A linha em que está esta instrução, mesmo que não comece nela.
+    pub fn line_at(&self, address: u64) -> Option<u32> {
+        let instruction = (address.checked_sub(self.code.start).filter(|_| self.code.contains(&address))? / 4) as u32;
+        let next = self.places.partition_point(|(start, _)| *start <= instruction);
+        Some(self.places[next.checked_sub(1)?].1)
+    }
+
+    /// O ficheiro de uma destas linhas e a linha dele, a contar do zero.
+    pub fn place(&self, line: u32) -> Option<(&str, usize)> {
+        Some((self.files.get((line >> LINE_BITS) as usize)?.0.as_str(), place(line)))
+    }
+
+    pub fn has(&self, path: &str) -> bool {
+        self.files.iter().any(|(name, _)| name == path)
+    }
+
+    /// Esta linha de um ficheiro, a contar do zero, escrita como aqui se guarda.
+    pub fn line_in(&self, path: &str, line: usize) -> Option<u32> {
+        let file = self.files.iter().position(|(name, _)| name == path)?;
+        Some((file << LINE_BITS | line + 1) as u32)
+    }
+
+    /// Onde começa esta linha do ficheiro ou, se ela não tiver código, a primeira a seguir que
+    /// tenha. Pode ser em vários sítios, se for uma que se repete.
+    pub fn starts(&self, path: &str, line: usize) -> Vec<u64> {
+        let Some(wanted) = self.line_in(path, line) else { return Vec::new() };
+        let next = self.lines.partition_point(|line| *line < wanted);
+        let Some(line) = self.lines.get(next).filter(|line| *line >> LINE_BITS == wanted >> LINE_BITS) else { return Vec::new() };
+        let begins = |index: usize| self.places[index].1 == *line && (index == 0 || self.places[index - 1].1 != *line);
+        (0..self.places.len()).filter(|index| begins(*index)).map(|index| self.code.start + u64::from(self.places[index].0) * 4).collect()
     }
 
     /// Só o que se vê ao lado desta linha.

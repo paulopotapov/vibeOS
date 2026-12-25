@@ -7,17 +7,21 @@ use alloc::vec::Vec;
 use super::checker::Checker;
 use super::field::{Answer, Field};
 use super::knob::{Change, Knob};
+use super::walker::{self, Button};
 use super::{draw_status, draw_toolbar, ink_color, store, take_path, toolbar_hit, Clicks, STATUS, TOOLBAR};
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
-use crate::desktop::{self, theme, Event, Window};
+use crate::debug::{self, Order, Stopped};
+use crate::desktop::{self, theme, Event, Window, WindowId};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::Node;
 use crate::keys::Key;
 use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
-use crate::{clipboard, clock, files, literal, rights, scheduler, tidy};
+use crate::{clipboard, clock, files, literal, registers, rights, scheduler, tidy};
 
 const BUTTONS: [&str; 8] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar", "Tempo"];
+/// Num programa em Assembly dá mais jeito andar nele do que contar o tempo.
+const ASSEMBLY_BUTTONS: [&str; 8] = ["Correr", "Uma linha", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
 const LETTER: i32 = 8;
 const LINE: i32 = 19;
 /// De quanto em quanto se vê como vai o programa que se pôs a correr, em milissegundos, e
@@ -26,6 +30,12 @@ const GLANCE: u64 = 300;
 /// A cor do que valem as variáveis, ao lado da linha onde se fizeram.
 const VALUE: Color = 0x4aa3a8;
 const START: u64 = 4000;
+/// Durante este tempo depois de o lançar, outra ordem para andar não o lança outra vez.
+const PATIENCE: u64 = 1500;
+/// O fundo da linha onde o programa parou.
+const HERE: Color = 0x1c3a2e;
+/// O número de uma linha onde ele deve parar.
+const STOP: Color = 0xc2413b;
 /// De quanto em quanto o programa a correr vê o número por que se puxa, em milissegundos.
 const PULL: u64 = 120;
 
@@ -35,6 +45,7 @@ enum Asking {
 }
 
 struct State {
+    window: WindowId,
     editor: Editor,
     /// Onde se guarda; `None` se ainda não tem nome.
     path: Option<String>,
@@ -62,6 +73,10 @@ struct State {
     knob: Option<Knob>,
     /// Quando se guardou o que o rato mudou, se há um programa a correr que o mostre já.
     live: Option<u64>,
+    /// As linhas em que o programa deve parar, a contar do zero.
+    stops: Vec<usize>,
+    /// Quantas vezes o programa tinha parado ou seguido da última vez que se viu.
+    seen: u32,
     /// Fecha-se a janela assim que ficar guardado.
     closing: bool,
 }
@@ -77,6 +92,7 @@ pub fn draw_icon(canvas: &mut Canvas, area: Rect) {
 impl State {
     fn new(path: Option<String>) -> Self {
         let mut state = Self {
+            window: 0,
             editor: Editor::new(""),
             path: None,
             known: None,
@@ -93,6 +109,8 @@ impl State {
             failure: None,
             knob: None,
             live: None,
+            stops: Vec::new(),
+            seen: 0,
             closing: false,
         };
         // Pode vir com uma linha, a contar do zero, a seguir ao nome.
@@ -129,7 +147,7 @@ impl State {
 
     /// O que se vê do texto: colunas e linhas.
     fn view(&self, bounds: Rect) -> (usize, usize) {
-        let width = bounds.w - self.gutter() - 8;
+        let width = bounds.w - self.gutter() - 8 - if self.walked().is_some() { walker::WIDTH } else { 0 };
         ((width / LETTER).max(1) as usize, ((bounds.h - TOOLBAR - STATUS - 8) / LINE).max(1) as usize)
     }
 
@@ -141,6 +159,114 @@ impl State {
     /// O que se sabe da última vez que isto correu, se o texto ainda é o mesmo.
     fn profile(&self) -> Option<Arc<Profile>> {
         (!self.editor.is_changed()).then(|| profile::of(self.path.as_deref()?)).flatten()
+    }
+
+    fn is_assembly(&self) -> bool {
+        self.path.as_deref().is_some_and(|path| path.ends_with(".s"))
+    }
+
+    fn buttons(&self) -> &'static [&'static str] {
+        if self.is_assembly() { &ASSEMBLY_BUTTONS } else { &BUTTONS }
+    }
+
+    /// O programa em Assembly que está a correr, mesmo que entretanto se tenha mudado o texto.
+    fn running(&self) -> Option<Arc<Profile>> {
+        let path = self.path.as_deref().filter(|_| self.is_assembly())?;
+        profile::of(path).filter(|profile| profile.is_running())
+    }
+
+    /// O mesmo, se já se andou nele linha a linha.
+    fn walked(&self) -> Option<Arc<Profile>> {
+        self.running().filter(|profile| profile.session.is_used())
+    }
+
+    fn stopped(&self) -> Option<(Arc<Profile>, Arc<Stopped>)> {
+        let profile = self.walked()?;
+        let stopped = profile.session.stopped()?;
+        Some((profile, stopped))
+    }
+
+    /// O texto é o do programa que está a correr?
+    fn is_same(&self, profile: &Profile) -> bool {
+        !self.editor.is_changed() && self.path.as_deref().is_some_and(|path| profile.is_same(path, self.known))
+    }
+
+    /// Onde parou, se foi neste ficheiro e ele ainda está igual.
+    fn here(&self) -> Option<usize> {
+        let (profile, stopped) = self.stopped()?;
+        let (path, line) = profile.place(stopped.line)?;
+        (self.path.as_deref() == Some(path) && self.is_same(&profile)).then_some(line)
+    }
+
+    /// O programa acabou de parar? Então vai-se ter com a linha.
+    fn arrive(&mut self) -> bool {
+        let changes = self.walked().map_or(0, |profile| profile.session.changes());
+        if changes == self.seen {
+            return false;
+        }
+        self.seen = changes;
+        let Some(line) = self.here() else { return false };
+        self.message = None;
+        self.editor.point(line, 0, false);
+        true
+    }
+
+    /// Diz em que linhas o programa deve parar.
+    fn tell_stops(&self, hold: bool) {
+        if let Some(path) = self.path.as_deref().filter(|_| self.is_assembly()) {
+            debug::follow(self.window, path, &self.stops, hold);
+        }
+    }
+
+    fn toggle_stop(&mut self, line: usize) {
+        match self.stops.iter().position(|stop| *stop == line) {
+            Some(index) => drop(self.stops.remove(index)),
+            None => self.stops.push(line),
+        }
+        // Se o texto mudou, as linhas do programa que está a correr são outras.
+        if !self.editor.is_changed() {
+            self.tell_stops(false);
+        }
+    }
+
+    /// Anda uma linha. Se o programa ainda não corre, começa-o e para logo no princípio.
+    fn step(&mut self, order: Order) {
+        if !self.is_assembly() {
+            return self.complain("Só sei andar linha a linha em programas acabados em .s.");
+        }
+        match self.running().filter(|profile| self.is_same(profile)) {
+            Some(profile) if profile.session.stopped().is_some() => profile.session.order(order),
+            Some(profile) if !profile.session.is_stepping() => profile.session.pause(),
+            // A linha ainda não acabou: quem deixa a tecla em baixo não quer mais nada.
+            Some(_) => {}
+            // Ainda está a começar.
+            None if clock::milliseconds() + START < self.launched + PATIENCE => {}
+            None => self.run(true),
+        }
+    }
+
+    /// Carregou-se na coluna com os registos? E em que botão?
+    fn panel(&self, bounds: Rect, x: i32, y: i32) -> Option<Option<Button>> {
+        let profile = self.walked()?;
+        walker::hit(bounds, profile.session.stopped().is_some(), x, y)
+    }
+
+    fn walk(&mut self, button: Button) {
+        let Some(profile) = self.walked() else { return };
+        match button {
+            Button::Step => profile.session.order(Order::Step),
+            Button::Over => profile.session.order(Order::Over),
+            Button::Continue => profile.session.order(Order::Continue),
+            Button::Pause => profile.session.pause(),
+            Button::End => drop(scheduler::kill(profile.session.task)),
+            Button::Until if !self.is_same(&profile) => self.complain("O texto já não é o do programa que está a correr."),
+            Button::Until => {
+                let line = self.editor.cursor().line;
+                if let Some(line) = self.path.as_deref().and_then(|path| profile.line_in(path, line)) {
+                    profile.session.order(Order::Until(line));
+                }
+            }
+        }
     }
 
     /// Vê se o programa que se lançou já parou com um erro, e vai ter com ele.
@@ -168,10 +294,14 @@ impl State {
         let bounds = window.canvas.bounds();
         let (columns, rows) = self.view(bounds);
         let gutter = self.gutter();
+        let (walked, here) = (self.walked(), self.here());
+        let full = bounds;
+        // O texto acaba onde começa a coluna com os registos.
+        let bounds = Rect { w: bounds.w - if walked.is_some() { walker::WIDTH } else { 0 }, ..bounds };
         {
             let mut glyphs = desktop::glyphs();
             let canvas = &mut window.canvas;
-            canvas.fill(bounds, theme::PAPER);
+            canvas.fill(full, theme::PAPER);
             let cursor = self.editor.cursor();
             let selection = self.editor.selection();
             let mistake = self.checker.mistake();
@@ -194,7 +324,15 @@ impl State {
                     canvas.fill(Rect::new(0, y, bounds.w, LINE), 0x3a1f2b);
                     canvas.fill(Rect::new(0, y, 4, LINE), theme::BAD);
                 }
-                let number = Style::new(16, if is_wrong { theme::BAD } else if index == cursor.line { theme::TEXT } else { 0x555b72 });
+                if here == Some(index) {
+                    canvas.fill(Rect::new(0, y, bounds.w, LINE), HERE);
+                    canvas.fill(Rect::new(0, y, 4, LINE), theme::GOOD);
+                }
+                let is_stop = self.is_assembly() && self.stops.contains(&index);
+                if is_stop {
+                    canvas.rounded(Rect::new(5, y + 1, gutter - 14, LINE - 2), 5, STOP, 255);
+                }
+                let number = Style::new(16, if is_stop { theme::TEXT } else if is_wrong { theme::BAD } else if index == cursor.line { theme::TEXT } else { 0x555b72 });
                 let label = (index + 1).to_string();
                 canvas.text(&mut glyphs, gutter - 14 - number.width(&label), y + 1, &label, number);
                 let x = |column: usize| gutter + (column as i32 - self.editor.left as i32) * LETTER;
@@ -229,8 +367,18 @@ impl State {
                 let x = gutter + (cursor.column - self.editor.left) as i32 * LETTER;
                 canvas.fill(Rect::new(x - 1, TOOLBAR + 4 + (cursor.line - self.editor.top) as i32 * LINE, 2, LINE), 0xa99cff);
             }
-            draw_scroll_bar(canvas, self.editor.top, rows, self.editor.lines().len());
-            draw_toolbar(canvas, &mut glyphs, &BUTTONS);
+            draw_scroll_bar(canvas, bounds.w, self.editor.top, rows, self.editor.lines().len());
+            if let Some(profile) = &walked {
+                let stopped = profile.session.stopped();
+                let place = match stopped.as_ref().and_then(|stopped| profile.place(stopped.line)) {
+                    _ if !self.is_same(profile) => "Este é o de antes de mudares.".to_string(),
+                    None => "A correr...".to_string(),
+                    Some((path, line)) if self.path.as_deref() == Some(path) => alloc::format!("Vai fazer a linha {}", line + 1),
+                    Some((path, line)) => alloc::format!("Linha {} de {}", line + 1, path.rsplit('/').next().unwrap_or(path)),
+                };
+                walker::draw(canvas, &mut glyphs, stopped.as_ref(), &place, &registers::aliases(self.editor.lines()));
+            }
+            draw_toolbar(canvas, &mut glyphs, self.buttons());
             if visible && !self.suggestions.is_empty() {
                 let start = cursor.column - completion::prefix(&self.editor.lines()[cursor.line], cursor.column);
                 let x = gutter + (start as i32 - self.editor.left as i32) * LETTER;
@@ -343,10 +491,17 @@ impl State {
         }
     }
 
-    /// Guarda e corre, para se ver sempre o que está escrito.
-    fn run(&mut self) {
+    /// Guarda e corre, para se ver sempre o que está escrito. Com `hold`, para logo no princípio.
+    fn run(&mut self, hold: bool) {
         if !self.path.as_deref().is_some_and(|path| rights::language(path).is_some()) {
             return self.complain("Só corro programas guardados com um nome acabado em .vibe ou .s.");
+        }
+        if let Some((profile, _)) = self.stopped() {
+            if self.is_same(&profile) {
+                return profile.session.order(Order::Continue);
+            }
+            // Ficou parado a meio e já não é este.
+            scheduler::kill(profile.session.task);
         }
         if self.editor.is_changed() {
             self.save();
@@ -368,6 +523,7 @@ impl State {
             self.message = None;
             return;
         }
+        self.tell_stops(hold);
         if let Some(path) = self.path.as_deref() {
             self.launched = clock::milliseconds() + START;
             super::run_program(path);
@@ -457,7 +613,10 @@ impl State {
             Key::Ctrl('s') => self.save(),
             Key::Ctrl('f') => self.ask(Asking::Find),
             Key::Ctrl('g') => self.find(),
-            Key::Ctrl('r') => self.run(),
+            Key::Ctrl('r') => self.run(false),
+            Key::Ctrl('p') => self.step(if shift { Order::Over } else { Order::Step }),
+            Key::Ctrl('l') if self.is_assembly() => self.toggle_stop(self.editor.cursor().line),
+            Key::Ctrl('k') => self.walk(Button::Until),
             Key::Ctrl('e') => drop(self.go_to_mistake()),
             Key::Ctrl('b') if shift => {
                 if let Some(place) = self.trail.pop() {
@@ -470,13 +629,26 @@ impl State {
             Key::Ctrl('n') => super::launch(super::EDITOR),
             key => {
                 self.warned = false;
+                let (before, count) = (self.editor.cursor().line, self.editor.lines().len());
                 self.editor.press(key, shift, rows, &mut clipboard::open());
+                self.move_stops(before, count);
                 // Só se sugere enquanto se escreve: andar pelo texto não mostra nada.
                 if matches!(key, Key::Char(_) | Key::Backspace) && self.is_vibe() {
                     let Place { line, column } = self.editor.cursor();
                     (self.suggestions, self.chosen) = (completion::suggest(self.editor.lines(), line, column), 0);
                 }
             }
+        }
+    }
+
+    /// As linhas onde se para seguem o texto, quando se escreve ou apaga por cima delas.
+    fn move_stops(&mut self, before: usize, count: usize) {
+        let change = self.editor.lines().len() as isize - count as isize;
+        if change != 0 {
+            let first = before.min(self.editor.cursor().line);
+            let moved = self.stops.iter().map(|stop| if *stop > first { stop.saturating_add_signed(change).max(first) } else { *stop });
+            self.stops = moved.collect();
+            self.stops.dedup();
         }
     }
 
@@ -510,6 +682,7 @@ impl State {
             "Guardar como" => self.key(Key::Ctrl('s'), true, rows),
             "Desfazer" => self.key(Key::Ctrl('z'), false, rows),
             "Refazer" => self.key(Key::Ctrl('y'), false, rows),
+            "Uma linha" => self.key(Key::Ctrl('p'), false, rows),
             "Tempo" => self.key(Key::Ctrl('t'), false, rows),
             _ => self.key(Key::Ctrl('f'), false, rows),
         }
@@ -589,30 +762,42 @@ fn draw_suggestions(canvas: &mut Canvas, glyphs: &mut Glyphs, suggestions: &[Sug
 }
 
 /// Uma barra fina à direita, com o tamanho e o sítio da parte que se vê.
-pub fn draw_scroll_bar(canvas: &mut Canvas, top: usize, rows: usize, total: usize) {
+pub fn draw_scroll_bar(canvas: &mut Canvas, right: i32, top: usize, rows: usize, total: usize) {
     if total <= rows {
         return;
     }
     let track = canvas.bounds().h - TOOLBAR - STATUS - 8;
     let height = (track * rows as i32 / total as i32).max(24);
     let y = (track - height) * top.min(total - rows) as i32 / (total - rows) as i32;
-    canvas.rounded(Rect::new(canvas.bounds().w - 8, TOOLBAR + 4 + y, 4, height), 2, 0x555b72, 255);
+    canvas.rounded(Rect::new(right - 8, TOOLBAR + 4 + y, 4, height), 2, 0x555b72, 255);
 }
 
 pub extern "C" fn run(argument: usize) {
     let mut state = State::new(take_path(argument));
     let Some(mut window) = Window::open(&state.title(), 760, 520) else { return };
+    state.window = window.id();
     let mut clicks = Clicks::default();
     loop {
         state.check();
         state.glance();
-        state.draw(&mut window);
+        let arrived = state.arrive();
         let (columns, rows) = state.view(window.canvas.bounds());
-        match window.wait(state.pause()) {
+        if arrived {
+            state.editor.follow(columns, rows);
+        }
+        state.draw(&mut window);
+        let (program, seen) = (state.running(), state.seen);
+        let has_changed = || program.as_ref().is_some_and(|profile| profile.session.changes() != seen);
+        match window.wait_unless(state.pause(), has_changed) {
             // Só passou o tempo: pode já haver resposta sobre o programa.
             None => continue,
             Some(Event::Close) => {
                 if !state.editor.is_changed() || state.closing {
+                    debug::forget(state.window);
+                    if let Some((profile, _)) = state.stopped() {
+                        // Já ninguém lhe pode dizer para seguir.
+                        scheduler::kill(profile.session.task);
+                    }
                     return;
                 }
                 window.stay_open();
@@ -631,8 +816,12 @@ pub extern "C" fn run(argument: usize) {
             }
             Some(Event::Menu(x, y)) => {
                 let is_program = state.path.as_deref().is_some_and(|path| rights::language(path).is_some());
-                let own = [("Correr", Event::Key(Key::Ctrl('r'), false)), ("", Event::Chosen(""))];
-                window.menu(x, y, &[if is_program { &own[..] } else { &[] }, &desktop::TEXT_MENU].concat());
+                let key = |key| Event::Key(Key::Ctrl(key), false);
+                let run = ("Correr", key('r'));
+                let line = ("", Event::Chosen(""));
+                let walk = [run, ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), line];
+                let own = if state.is_assembly() { &walk[..] } else { &[run, line] };
+                window.menu(x, y, &[if is_program { own } else { &[] }, &desktop::TEXT_MENU].concat());
             }
             Some(Event::Press(x, y)) if state.hold(x, y) => {}
             Some(Event::Drag(x, y)) if state.knob.as_ref().is_some_and(Knob::is_held) => {
@@ -642,9 +831,21 @@ pub extern "C" fn run(argument: usize) {
             Some(Event::Release(..)) => state.let_go(),
             Some(Event::Press(x, y)) if y < TOOLBAR => {
                 state.knob = None;
-                if let Some(label) = toolbar_hit(&BUTTONS, x, y) {
+                if let Some(label) = toolbar_hit(state.buttons(), x, y) {
                     state.button(label, rows);
                     state.editor.follow(columns, rows);
+                }
+            }
+            Some(Event::Press(x, y)) if state.panel(window.canvas.bounds(), x, y).is_some() => {
+                if let Some(button) = state.panel(window.canvas.bounds(), x, y).flatten() {
+                    state.walk(button);
+                }
+            }
+            // Os números das linhas.
+            Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS && x < state.gutter() - 8 && state.is_assembly() => {
+                let line = state.place(x, y).line;
+                if line < state.editor.lines().len() {
+                    state.toggle_stop(line);
                 }
             }
             Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS => {

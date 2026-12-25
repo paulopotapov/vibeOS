@@ -19,6 +19,7 @@ mod crc;
 mod crypto;
 #[cfg(crash_test)]
 mod crash_test;
+mod debug;
 mod desktop;
 mod disk;
 mod dtb;
@@ -62,6 +63,7 @@ mod share;
 mod sheet;
 mod shell;
 mod sound;
+mod step;
 mod picture;
 mod pins;
 #[path = "picture/write.rs"]

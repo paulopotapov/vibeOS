@@ -302,8 +302,13 @@ pub fn watch(frame: &Frame) {
     if program.is_null() {
         return;
     }
+    let at = frame.interrupted_program();
     if let Some(watch) = unsafe { &(*program).watch } {
-        watch.tick(frame.interrupted_program().unwrap_or(0));
+        watch.tick(at.unwrap_or(0));
+    }
+    // Daqui já não: era o programa que ia a correr, e não o kernel em nome dele.
+    if let Some(at) = at {
+        unsafe { (*program).nudge(at) };
     }
 }
 

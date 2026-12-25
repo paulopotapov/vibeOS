@@ -837,6 +837,67 @@ def assembly(vm: Desktop) -> None:
     vm.run("unpin exemplos/raquete.s")
 
 
+def walking(vm: Desktop) -> None:
+    """Andar num programa em Assembly linha a linha."""
+    source = '''main: mov x19, #0
+        ldr x20, =conta
+        volta: add x19, x19, #1
+        bl dobra
+        1: ldxr x1, [x20]
+        add x1, x1, #1
+        stxr w2, x1, [x20]
+        cbnz w2, 1b
+        cmp x19, #5
+        b.lt volta
+        mov x0, x19
+        mov x8, #EXIT
+        svc #0
+        dobra: lsl x0, x19, #1
+        ret
+        .data
+        conta: .quad 0'''
+    vm.save("passo.s", source)
+    x, y = opening(vm, "Editor", lambda: vm.run("open passo.s"))
+
+    def stops_at(what: str, line: int, *keys: str) -> None:
+        vm.keys(*keys)
+        eventually(what, lambda: vm.window() == (x, y) and vm.picture().at(x + 1, y + FIRST_LINE + line * 19 + 9) == 0x4FD18B)
+
+    stops_at("Ctrl+P para no princípio, com o Editor à frente", 0, "ctrl-p")
+    for line in (1, 2, 3):
+        stops_at(f"e anda até à linha {line + 1}", line, "ctrl-p")
+    for line in (13, 14, 4):
+        stops_at(f"entra na função e volta: linha {line + 1}", line, "ctrl-p")
+    stops_at("passa um ldxr e o stxr dele de uma vez", 7, "ctrl-p")
+    for line in (8, 9, 2, 3):
+        stops_at(f"dá a volta: linha {line + 1}", line, "ctrl-p")
+    stops_at("com shift não entra na função", 4, "ctrl-shift-p")
+    vm.click(x + 20, y + FIRST_LINE + 10 * 19 + 9)
+    stops_at("continua até à linha marcada", 10, "ctrl-r")
+    vm.keys("ctrl-r")
+    eventually("e daí até ao fim", lambda: "asm" not in vm.run("tasks"))
+    check("corre tudo como se ninguém estivesse a ver", "acabou com o codigo 5" in vm.run("log"))
+    close(vm, "Editor")
+    close(vm, "Terminal")
+    # Um que nunca mais acaba.
+    vm.save("fica.s", "main: add x0, x0, #1\nadd x1, x1, #1\nb main")
+    x, y = opening(vm, "Editor", lambda: vm.run("open fica.s"))
+    vm.keys("ctrl-r")
+    eventually("fica a correr", lambda: re.search(r"asm +a correr", vm.run("tasks")))
+    vm.click(x + 100, y + 400)
+    here = lambda: [line for line in range(3) if vm.picture().at(x + 1, y + FIRST_LINE + line * 19 + 9) == 0x4FD18B]
+    vm.keys("ctrl-p")
+    eventually("Ctrl+P para-o a meio", lambda: len(here()) == 1)
+    vm.keys("ctrl-r")
+    eventually("e segue", lambda: not here())
+    vm.click(x + 20, y + FIRST_LINE + 1 * 19 + 9)
+    eventually("marcar uma linha para-o lá", lambda: here() == [1])
+    vm.click(x + 760 - 268 + 60, y + 44 + 8 + 2 * 36 + 14)
+    eventually("e Acabar acaba com ele", lambda: "asm" not in vm.run("tasks"))
+    close(vm, "Editor")
+    close(vm, "Terminal")
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -903,6 +964,7 @@ def main() -> None:
         pulled(vm)
         own_menus(vm)
         assembly(vm)
+        walking(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

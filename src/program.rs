@@ -13,6 +13,7 @@ use core::ops::Range;
 
 use crate::abi::{LOADED, LOADED_END};
 use crate::arch::IrqGuard;
+use crate::debug::{self, Order, Register, Stopped};
 use crate::desktop::Window;
 use crate::elf;
 use crate::line::History;
@@ -22,7 +23,7 @@ use crate::profile::Watch;
 use crate::rights::Rights;
 use crate::scheduler::{self, Id};
 use crate::text::Text;
-use crate::{memory, registers, syscalls, terminal};
+use crate::{memory, registers, step, syscalls, terminal};
 
 const STACK_PAGES: usize = 128; // 512 KiB
 const STACK_TOP: usize = PROGRAMS.end - PAGE;
@@ -120,7 +121,41 @@ pub struct Program {
     code_end: usize,
     /// O código que veio com `LOAD`, se veio algum.
     loaded: Range<u64>,
+    /// Onde esse código começa.
+    first: u64,
+    walk: Walk,
     outcome: Arc<Outcome>,
+}
+
+/// Como vai a andar um programa que alguém segue linha a linha. Ver `debug.rs`.
+#[derive(Default)]
+struct Walk {
+    /// Onde se pôs um `brk`, e a instrução que lá estava.
+    patches: Vec<(u64, u32)>,
+    /// Outro, posto numa IRQ, que não pode pedir memória.
+    nudge: Option<(u64, u32)>,
+    /// Anda-se até mudar de linha.
+    line: Option<Leaving>,
+    /// Corre-se até uma função voltar aqui, com a pilha pelo menos nesta altura.
+    back: Option<(u64, u64)>,
+    /// Outros sítios onde parar, desta vez.
+    until: Vec<u64>,
+    /// Como estavam os registos da última vez que parou, e em que linha.
+    before: Option<(u32, Vec<(String, String)>)>,
+    /// Já se comparou alguma coisa.
+    compared: bool,
+}
+
+/// Nenhuma linha: contam-se a partir do um.
+const NOWHERE: u32 = 0;
+
+/// A linha de onde se quer sair.
+struct Leaving {
+    from: u32,
+    /// A última instrução por onde se passou: quem voltar atrás começou outra vez.
+    last: u64,
+    /// As funções que chamar correm de uma vez.
+    over: bool,
 }
 
 unsafe extern "C" {
@@ -160,6 +195,8 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         heap_end: HEAP,
         code_end: CODE,
         loaded: 0..0,
+        first: 0,
+        walk: Walk::default(),
         outcome: outcome.clone(),
     });
     let id = scheduler::spawn_program(name, run, program).ok_or(Refusal::NoRoom)?;
@@ -230,7 +267,7 @@ impl Program {
         }
         self.rights.stop_compiling();
         place(&mut self.space, &program)?;
-        self.loaded = code;
+        (self.loaded, self.first) = (code, program.entry as u64);
         Ok(program.entry)
     }
 
@@ -295,6 +332,198 @@ impl Program {
         true
     }
 
+    /// O programa que veio com `LOAD` vai começar: vê-se se alguém o quer parar.
+    pub fn begin_walk(&mut self) {
+        let Some(watch) = self.watch.as_ref().filter(|_| !self.loaded.is_empty()) else { return };
+        let mut targets = debug::stops(&watch.profile);
+        if debug::take_hold(watch.profile.name()) {
+            self.walk.until.push(self.first);
+            targets.push(self.first);
+        }
+        self.patch(&targets);
+    }
+
+    /// Alguém anda a seguir este programa, e a janela de quem o segue não se deve tapar.
+    pub fn is_walked(&self) -> bool {
+        self.watch.as_ref().is_some_and(|watch| watch.profile.session.is_used())
+    }
+
+    fn patch(&mut self, targets: &[u64]) {
+        for target in targets {
+            if self.loaded.contains(target) && !self.walk.patches.iter().any(|(at, _)| at == target) {
+                if let Some(old) = self.space.patch(*target as usize, BREAK) {
+                    self.walk.patches.push((*target, old));
+                }
+            }
+        }
+    }
+
+    /// Põe outra vez as instruções que lá estavam.
+    fn unpatch(&mut self) {
+        let nudge = self.walk.nudge.take();
+        for (at, old) in nudge.into_iter().chain(core::mem::take(&mut self.walk.patches)) {
+            self.space.patch(at as usize, old);
+        }
+    }
+
+    /// Chamado numa IRQ que interrompeu o programa em `at`: se alguém o quiser parar, ou mudou
+    /// de ideias sobre onde, já não faz mais nenhuma instrução sem o ver.
+    pub fn nudge(&mut self, at: u64) {
+        let wanted = self.watch.as_ref().is_some_and(|watch| watch.profile.session.has_news());
+        if wanted && self.loaded.contains(&at) && self.walk.nudge.is_none() && !self.is_break(at) {
+            self.walk.nudge = self.space.patch(at as usize, BREAK).map(|old| (at, old));
+        }
+    }
+
+    /// Está aqui um `brk` nosso?
+    fn is_break(&self, at: u64) -> bool {
+        self.walk.nudge.iter().chain(&self.walk.patches).any(|(other, _)| *other == at)
+    }
+
+    fn instruction(&self, at: u64) -> Option<u32> {
+        let mut word = None;
+        self.space.read(at as usize, 4, |bytes| word = bytes.first_chunk().map(|bytes| u32::from_le_bytes(*bytes)))?;
+        word
+    }
+
+    /// O programa chegou a um dos nossos `brk`, ou há algo de novo para ele. Se for para parar
+    /// aqui, é aqui que fica à espera.
+    fn walk(&mut self, frame: &Frame) {
+        scheduler::protect();
+        self.unpatch();
+        let wanted = self.watch.as_ref().is_some_and(|watch| watch.profile.session.take_news());
+        if wanted || self.has_arrived(frame) {
+            self.stop(frame);
+            // Se acabarem com ele aqui, não tem nada em mãos.
+            scheduler::unprotect();
+            let order = self.watch.as_ref().map_or(Order::Continue, |watch| watch.profile.session.wait());
+            scheduler::protect();
+            self.obey(order, frame.elr);
+        }
+        let targets = self.targets(frame);
+        self.patch(&targets);
+        scheduler::unprotect();
+    }
+
+    fn has_arrived(&mut self, frame: &Frame) -> bool {
+        let at = frame.elr;
+        let Some(watch) = &self.watch else { return false };
+        if self.walk.until.contains(&at) && watch.profile.line_of(at).is_none() {
+            // Antes do programa há umas instruções que ninguém escreveu: para-se a seguir.
+            self.walk.until.clear();
+            self.walk.line = Some(Leaving { from: NOWHERE, last: at, over: false });
+            return false;
+        }
+        if self.walk.until.contains(&at) || debug::stops(&watch.profile).contains(&at) {
+            return true;
+        }
+        if let Some((to, height)) = self.walk.back {
+            if at != to || stack_pointer() < height {
+                return false;
+            }
+            self.walk.back = None;
+        }
+        let (Some(line), Some(goal)) = (watch.profile.line_of(at), &mut self.walk.line) else { return false };
+        let left = line != goal.from || at <= goal.last;
+        goal.last = at;
+        left
+    }
+
+    /// Mostra a quem segue o programa onde ele vai e como está.
+    fn stop(&mut self, frame: &Frame) {
+        self.walk.line = None;
+        self.walk.back = None;
+        self.walk.until.clear();
+        let Some(watch) = &self.watch else { return };
+        let profile = &watch.profile;
+        let Some(line) = profile.line_at(frame.elr) else { return };
+        let mut now = registers::list(&frame.x, stack_pointer());
+        now.extend(registers::fractions(&frame.vectors));
+        let before = self.walk.before.take();
+        let is_new = |register: &(String, String)| before.as_ref().is_some_and(|(_, before)| !before.contains(register));
+        if let Some((from, before)) = &before {
+            // Ao lado da linha de onde se veio, o que ela mudou. Um registo que ficou a zero já
+            // não está na lista.
+            let zero = |(name, _): &&(String, String)| !now.iter().any(|(other, _)| other == name);
+            let zeros = before.iter().filter(zero).map(|(name, _)| (name.clone(), String::from("0")));
+            let changed: Vec<_> = now.iter().filter(|register| is_new(register)).cloned().chain(zeros).collect();
+            profile.set_value(*from, if changed.is_empty() { String::new() } else { registers::line(&changed) });
+        }
+        let meaning = |value: &str| {
+            let address = value.strip_prefix("0x").and_then(|digits| u64::from_str_radix(digits, 16).ok());
+            address.map_or_else(String::new, |address| self.meaning(profile, address))
+        };
+        let show = |register: &(String, String)| {
+            let (name, value) = register;
+            Register { name: name.clone(), value: value.clone(), meaning: meaning(value), is_new: is_new(register) }
+        };
+        let mut registers: Vec<Register> = now.iter().map(show).collect();
+        let (bits, compared) = step::compared(frame.spsr);
+        // Antes do primeiro `cmp` só ia confundir.
+        self.walk.compared |= bits != step::NOTHING;
+        if self.walk.compared {
+            registers.push(Register { name: "cmp".into(), value: bits.into(), meaning: compared.into(), is_new: false });
+        }
+        profile.session.stop(Stopped { line, registers });
+        debug::show(profile, line);
+        self.walk.before = Some((line, now));
+    }
+
+    /// O que está num endereço, se for do programa.
+    fn meaning(&self, profile: &crate::profile::Profile, address: u64) -> String {
+        if self.loaded.contains(&address) {
+            // O que fica depois da última linha acaba com o programa.
+            let line = profile.line_of(address).and_then(|line| profile.place(line));
+            return line.map_or_else(String::new, |(_, line)| alloc::format!("linha {}", line + 1));
+        }
+        const MOST: usize = 24;
+        let mut memory = Vec::new();
+        // Pode estar mesmo no fim do que é dele.
+        for size in [MOST, 8] {
+            memory.clear();
+            if self.space.read(address as usize, size, |part| memory.extend_from_slice(part)).is_some() {
+                return registers::pointed(&memory);
+            }
+        }
+        String::new()
+    }
+
+    fn obey(&mut self, order: Order, at: u64) {
+        let Some(watch) = &self.watch else { return };
+        let profile = &watch.profile;
+        match order {
+            Order::Continue => self.walk.before = None,
+            Order::Until(line) => {
+                self.walk.until = profile.place(line).map(|(path, line)| profile.starts(path, line)).unwrap_or_default();
+            }
+            Order::Step | Order::Over => {
+                self.walk.line = profile.line_at(at).map(|from| Leaving { from, last: at, over: order == Order::Over });
+            }
+        }
+    }
+
+    /// Onde o programa deve ser apanhado outra vez.
+    fn targets(&mut self, frame: &Frame) -> Vec<u64> {
+        let at = frame.elr;
+        let Some(watch) = &self.watch else { return Vec::new() };
+        let profile = &watch.profile;
+        let mut targets = debug::stops(profile);
+        let Some(word) = self.instruction(at) else { return targets };
+        let next = step::next(at, word, &frame.x[..31], frame.spsr);
+        if let (Some(goal), None) = (&self.walk.line, self.walk.back) {
+            let file = |line: Option<u32>| line.and_then(|line| profile.place(line)).map(|(path, _)| path);
+            // Uma função de outro ficheiro não se vê neste Editor: corre de uma vez.
+            let Some(back) = next.back.filter(|_| goal.over || goal.from != NOWHERE && file(profile.line_of(next.to)) != file(Some(goal.from))) else {
+                return step::past_exclusive(at, |at| self.instruction(at)).unwrap_or_else(|| alloc::vec![next.to]);
+            };
+            self.walk.back = Some((back, stack_pointer()));
+        }
+        targets.extend(self.walk.back.map(|(to, _)| to));
+        targets.extend(&self.walk.until);
+        // Para parar aqui da próxima vez, primeiro é preciso sair daqui.
+        if targets.contains(&at) { alloc::vec![next.to] } else { targets }
+    }
+
     /// Fecha a janela, se tiver uma. Pode ter de esperar pelo ecrã, por isso só se
     /// pode fazer enquanto a tarefa está viva.
     pub fn close_window(&mut self) {
@@ -311,6 +540,9 @@ impl Drop for Program {
         }
     }
 }
+
+/// `brk #0`
+const BREAK: u32 = 0xd420_0000;
 
 fn stack_pointer() -> u64 {
     let value;
@@ -332,9 +564,16 @@ extern "C" fn program_exception(esr: u64, far: u64, frame: &mut Frame) {
         let result = syscalls::answer(frame);
         frame.x[0] = result as u64;
         scheduler::unprotect();
+        let has_news = program.watch.as_ref().is_some_and(|watch| watch.profile.session.has_news());
+        if has_news && program.loaded.contains(&frame.elr) {
+            program.walk(frame);
+        }
         return;
     }
     const BRK: u64 = 0x3c;
+    if esr >> 26 == BRK && program.is_break(frame.elr) {
+        return program.walk(frame);
+    }
     if esr >> 26 == BRK && esr & 0xffff != 0 && program.loaded.contains(&frame.elr) {
         // Só para espreitar: mostra-se como isto está e segue-se.
         scheduler::protect();
