@@ -255,7 +255,13 @@ impl Shell {
                 _ => return Err(invalid("usa sleep <ms> com 0 a 10000")),
             },
             "kill" => match argument.parse() {
-                Ok(id) if scheduler::kill(id) => {}
+                Ok(id) if scheduler::kill(id) => {
+                    // Se estiver a correr noutro CPU, demora um instante.
+                    let end = scheduler::deadline(500);
+                    while scheduler::is_alive(id) && clock::counter() < end {
+                        scheduler::sleep_ms(1);
+                    }
+                }
                 Ok(_) => return Err(invalid("essa tarefa nao existe ou o kernel precisa dela")),
                 Err(_) => return Err(invalid("usa kill <id>; ve os numeros com tasks")),
             },

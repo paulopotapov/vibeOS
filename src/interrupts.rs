@@ -10,6 +10,9 @@ use crate::scheduler;
 const DIST: usize = 0x0800_0000;
 const CPU: usize = 0x0801_0000;
 const TIMER_IRQ: u32 = 27;
+/// Avisos de um CPU para outro: há trabalho, e o kernel vai parar.
+const WORK_IRQ: u32 = 0;
+const STOP_IRQ: u32 = 1;
 /// Primeira IRQ que pode vir de um dispositivo; abaixo são locais ao CPU.
 const FIRST_SHARED: u32 = 32;
 const MAX_IRQ: usize = 128;
@@ -32,12 +35,19 @@ fn write(address: usize, value: u32) {
     unsafe { arch::write32(address, value) };
 }
 
-fn arm_timer(period: u32) {
+/// O próximo tick deste CPU.
+pub fn arm_timer() {
+    let period = PERIOD.load(Ordering::Relaxed);
     unsafe {
         asm!("msr cntv_tval_el0, {period}", period = in(reg) u64::from(period), options(nomem, nostack, preserves_flags));
         asm!("msr cntv_ctl_el0, {enabled}", enabled = in(reg) 1u64, options(nomem, nostack, preserves_flags));
         asm!("isb", options(nomem, nostack, preserves_flags));
     }
+}
+
+/// Um CPU sem nada para fazer não precisa de acordar a cada tick.
+pub fn stop_timer() {
+    unsafe { asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack, preserves_flags)) };
 }
 
 pub fn init(counter_frequency: u64) -> bool {
@@ -47,14 +57,35 @@ pub fn init(counter_frequency: u64) -> bool {
     }
     PERIOD.store(period as u32, Ordering::Relaxed);
 
-    // PPI 27 é local ao CPU 0; os restantes CPUs ainda estão parados.
-    write(DIST + 0x100, 1 << TIMER_IRQ); // GICD_ISENABLER0
-    write(CPU + 0x04, 0xff);              // GICC_PMR
-    write(CPU, 1);                        // GICC_CTLR
-    write(DIST, 1);                       // GICD_CTLR
-    arm_timer(period as u32);
-    unsafe { asm!("msr daifclr, #2", options(nostack, preserves_flags)) };
+    write(DIST, 1); // GICD_CTLR
+    init_cpu();
+    arm_timer();
+    arch::allow_interrupts();
     true
+}
+
+/// A parte do GIC que é de cada CPU, e que só ele pode preparar.
+pub fn init_cpu() {
+    write(DIST + 0x100, 1 << TIMER_IRQ | 1 << STOP_IRQ | 1 << WORK_IRQ); // GICD_ISENABLER0
+    write(CPU + 0x04, 0xff); // GICC_PMR
+    write(CPU, 1); // GICC_CTLR
+}
+
+/// Interrompe outro CPU, para ele voltar a escolher o que corre.
+pub fn poke(cpu: usize) {
+    send(1 << (16 + cpu) | WORK_IRQ);
+}
+
+/// Para todos os outros CPUs onde quer que vão. Os que tiverem as IRQs bloqueadas só
+/// param quando as abrirem.
+pub fn stop_others() {
+    send(1 << 24 | STOP_IRQ);
+}
+
+fn send(target: u32) {
+    // O outro CPU tem de ver o que se escreveu antes do aviso.
+    unsafe { asm!("dsb ish", options(nostack, preserves_flags)) };
+    write(DIST + 0xf00, target); // GICD_SGIR
 }
 
 /// Passa a chamar `handler(argument)` sempre que chegar esta IRQ. Corre com as IRQs
@@ -93,15 +124,27 @@ pub extern "C" fn irq_dispatch() {
     if irq == 1023 {
         return; // Interrupção espúria, sem EOI.
     }
+    if irq == STOP_IRQ {
+        loop {
+            arch::wait_for_interrupt();
+        }
+    }
+    let guard = IrqGuard::new();
     if irq == TIMER_IRQ {
-        arm_timer(PERIOD.load(Ordering::Relaxed));
-        TICKS.fetch_add(1, Ordering::Relaxed);
-        scheduler::wake_sleepers();
+        arm_timer();
+        // Só um CPU conta o tempo e acorda quem dorme.
+        if arch::cpu() == 0 {
+            TICKS.fetch_add(1, Ordering::Relaxed);
+            scheduler::wake_sleepers();
+        }
+    } else if irq == WORK_IRQ {
+        // Basta ter chegado: `preempt` faz o resto.
     } else if let Some((handler, argument)) = unsafe { (*(&raw const HANDLERS)).get(irq as usize).copied().flatten() } {
         handler(argument);
     } else {
         UNEXPECTED.fetch_add(1, Ordering::Relaxed);
     }
+    drop(guard);
     // Fechar a IRQ antes de trocar: a tarefa seguinte também precisa delas.
     write(CPU + 0x10, acknowledge); // GICC_EOIR
     scheduler::preempt();

@@ -12,6 +12,7 @@ mod calendar;
 mod canvas;
 mod clipboard;
 mod clock;
+mod cpus;
 mod crypto;
 #[cfg(crash_test)]
 mod crash_test;
@@ -82,6 +83,7 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
         boot_failed("memoria");
     }
     terminal::write_str("MEMORIA OK\n");
+    arch::start_sharing();
     if !clock::start() {
         boot_failed("relogio");
     }
@@ -95,6 +97,8 @@ pub extern "C" fn kernel_main(dtb: usize) -> ! {
     uart::listen();
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
+    cpus::start();
+    terminal::write_fmt(format_args!("{} CPUS OK\n", cpus::count()));
     files::init();
     random::init();
     if network::init() {
@@ -186,6 +190,8 @@ fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
     unsafe { asm!("msr daifset, #0xf", options(nomem, nostack, preserves_flags)) };
     // Um segundo erro enquanto se mostra o primeiro não pode recomeçar tudo.
     if !CRASHING.swap(true, Ordering::Relaxed) {
+        interrupts::stop_others();
+        arch::seize();
         terminal::crash_mode();
         uart::init(); // O crash pode ter vindo antes de o terminal existir.
         terminal::write_fmt(format_args!("\nO KERNEL PAROU: {}: {reason}\n", error.name()));

@@ -178,6 +178,12 @@ fn small_tree() -> Vec<u8> {
     property("reg", &[0, 0, 0, 0, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0], &mut words);
     property("interrupts", &[0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 1], &mut words);
     words.extend(2u32.to_be_bytes());
+    words.extend(1u32.to_be_bytes());
+    words.extend(b"cpu@3\0\0\0");
+    property("device_type", b"cpu\0", &mut words);
+    property("reg", &[0, 0, 0, 3], &mut words);
+    property("method", b"hvc\0", &mut words);
+    words.extend(2u32.to_be_bytes());
     words.extend(2u32.to_be_bytes());
     words.extend(9u32.to_be_bytes());
     body.extend(words);
@@ -203,6 +209,9 @@ fn dtb_finds_memory_and_devices() {
             devices.push((node.region(), node.irq()));
         }
     });
+    let mut cpus = Vec::new();
+    tree.each(|node| cpus.extend(node.cpu().map(|cpu| (cpu, node.method().map(String::from)))));
+    assert_eq!(cpus, [(3, Some("hvc".into()))]);
     assert_eq!(devices, [(Some((0x0a00_0000, 0x200)), Some(48))]);
 }
 

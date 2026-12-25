@@ -22,6 +22,7 @@ pub struct Node<'a> {
     device_type: &'a [u8],
     reg: &'a [u8],
     interrupts: &'a [u8],
+    method: &'a [u8],
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
@@ -87,6 +88,7 @@ impl<'a> Tree<'a> {
                         "compatible" => node.compatible = value,
                         "device_type" => node.device_type = value,
                         "reg" => node.reg = value,
+                        "method" => node.method = value,
                         "interrupts" => node.interrupts = value,
                         _ => {}
                     }
@@ -119,6 +121,16 @@ impl Node<'_> {
     pub fn region(&self) -> Option<(usize, usize)> {
         let long = |at| Some((word(self.reg, at)? as usize) << 32 | word(self.reg, at + 4)? as usize);
         Some((long(0)?, long(8)?))
+    }
+
+    /// O número deste CPU, se for um.
+    pub fn cpu(&self) -> Option<usize> {
+        (self.device_type == b"cpu\0").then(|| word(self.reg, 0))?.map(|number| number as usize)
+    }
+
+    /// Como se fazem pedidos ao firmware: "hvc" ou "smc".
+    pub fn method(&self) -> Option<&str> {
+        text(self.method, 0)
     }
 
     /// Número da primeira IRQ, como o GIC a conhece.

@@ -81,8 +81,7 @@ static mut LOG: Log = Log { entries: [EMPTY; CAPACITY], total: 0 };
 pub struct Event(usize);
 
 fn log() -> *mut Log {
-    // Só o CPU 0 executa Rust e quem mexe no registo bloqueia as IRQs, por isso
-    // nenhuma outra tarefa entra a meio. Um crash pode interromper uma escrita,
+    // Quem mexe no registo tem um `IrqGuard`, por isso nenhuma outra tarefa entra a meio. Um crash pode interromper uma escrita,
     // mas daí o kernel já não volta à tarefa interrompida.
     &raw mut LOG
 }

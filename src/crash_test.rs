@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use crate::{interrupts, scheduler};
+use crate::{clock, interrupts, scheduler};
 
 pub fn provoke(kind: &str) {
     match kind {
@@ -54,10 +54,14 @@ pub fn provoke(kind: &str) {
                 options(noreturn),
             )
         },
-        // O temporizador passa a chegar como FIQ em vez de IRQ.
+        // O temporizador passa a chegar como FIQ em vez de IRQ, só neste CPU. Se ele
+        // adormecesse, parava o relógio dele.
         "fiq" => {
             interrupts::deliver_as_fiq();
-            scheduler::sleep_ms(1_000);
+            let end = scheduler::deadline(1_000);
+            while clock::counter() < end {
+                core::hint::spin_loop();
+            }
         }
         // A QEMU não deixa provocar um SError verdadeiro daqui. Confirma-se que
         // o processador o deixaria passar e salta-se para o vetor dele.

@@ -100,7 +100,8 @@ impl Network {
 
 extern "C" fn serve(_: usize) {
     loop {
-        NEWS.store(false, Ordering::Relaxed);
+        // Antes de ir ver, para não apagar um aviso que chegue a meio.
+        NEWS.swap(false, Ordering::SeqCst);
         let next = {
             let mut network = NETWORK.lock();
             let Some(network) = &mut *network else { return };
@@ -146,7 +147,7 @@ fn wait<T>(timeout: u64, mut ready: impl FnMut(&mut Network, u64) -> Option<Resu
     let deadline = scheduler::deadline(timeout);
     let impatience = scheduler::impatience();
     loop {
-        let seen = CHANGES.load(Ordering::Relaxed);
+        let seen = CHANGES.load(Ordering::Acquire);
         if let Some(result) = with(|network, now| Ok(ready(network, now)))? {
             return result;
         }

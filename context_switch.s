@@ -72,6 +72,7 @@ switch_kernel_context:
     ret
 
 .Ltask_bootstrap:
+    bl task_begin                   // Quem trocou para aqui deixou o cadeado fechado.
     msr daifclr, #7                 // A troca foi feita com IRQs bloqueadas.
     mov x0, x20                     // Argumento da tarefa.
     blr x19                         // Chama a função; a política fica fora do Assembly.

@@ -170,6 +170,7 @@ pub fn glyphs() -> MutexGuard<'static, Glyphs> {
 }
 
 fn signal() {
+    let _guard = IrqGuard::new();
     WORK.store(true, Ordering::Relaxed);
     scheduler::wake(&raw const WORK as usize);
 }

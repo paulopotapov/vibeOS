@@ -62,8 +62,8 @@ use_table:
 forget_space:
     dsb ishst
     lsl x0, x0, #48
-    tlbi aside1, x0
-    dsb nsh
+    tlbi aside1is, x0               // Em todos os CPUs.
+    dsb ish
     isb
     ret
 
@@ -84,7 +84,7 @@ publish_code:
     cmp x0, x1
     b.lo .Lclean
     dsb ish
-    ic iallu
-    dsb nsh
+    ic ialluis                      // Em todos: o programa pode mudar de CPU.
+    dsb ish
     isb
     ret

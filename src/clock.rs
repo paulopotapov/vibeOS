@@ -22,15 +22,16 @@ pub fn start() -> bool {
     frequency != 0
 }
 
-/// Um número difícil de adivinhar, mas não para segredos: mistura o contador com o
-/// número anterior.
+/// Um número difícil de adivinhar, mas não para segredos: mistura o contador com os
+/// números anteriores.
 pub fn random() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
-    let mut value = LAST.load(Ordering::Relaxed).wrapping_add(counter()).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    // Um número ímpar nunca é zero: dois CPUs ao mesmo tempo ficam com valores diferentes.
+    let step = counter().wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut value = LAST.fetch_add(step, Ordering::Relaxed).wrapping_add(step);
     value = (value ^ value >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ value >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^= value >> 31;
-    LAST.store(value, Ordering::Relaxed);
     value
 }
 

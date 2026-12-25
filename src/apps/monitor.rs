@@ -19,6 +19,8 @@ const SAMPLES: usize = 60;
 struct State {
     /// Percentagem de CPU e de memória, um valor por segundo.
     history: VecDeque<(i32, i32)>,
+    /// Quanto trabalhou cada CPU no último segundo.
+    cpus: Vec<i32>,
     before: Vec<Info>,
     time: u64,
     /// Tarefa, e quantos por cento do CPU gastou no último segundo.
@@ -39,12 +41,16 @@ impl State {
             })
             .collect();
         self.tasks.sort_by_key(|(task, share)| (-share, task.id));
-        let idle = self.tasks.iter().find(|(task, _)| task.name.as_str() == scheduler::IDLE_NAME).map_or(0, |(_, share)| *share);
+        // O que cada CPU não passou a dormir.
+        let mut idle: Vec<_> = self.tasks.extract_if(.., |(task, _)| task.is_idle).collect();
+        idle.sort_by_key(|(task, _)| task.id);
+        self.cpus = idle.iter().map(|(_, share)| 100 - share).collect();
+        let busy = self.cpus.iter().sum::<i32>() / self.cpus.len().max(1) as i32;
         let usage = memory::usage();
         if self.history.len() == SAMPLES {
             self.history.pop_front();
         }
-        self.history.push_back((100 - idle, (usage.used * 100 / usage.capacity.max(1)) as i32));
+        self.history.push_back((busy, (usage.used * 100 / usage.capacity.max(1)) as i32));
         (self.before, self.time) = (tasks, now);
     }
 
@@ -69,10 +75,18 @@ impl State {
             let half = (bounds.w - 36) / 2;
             self.graph(canvas, &mut glyphs, Rect::new(12, 12, half, GRAPH), "CPU", theme::GOOD, |sample| sample.0);
             self.graph(canvas, &mut glyphs, Rect::new(24 + half, 12, half, GRAPH), "Memória", theme::ACCENT, |sample| sample.1);
+            // Uma barra por CPU, no canto do gráfico deles.
+            for (index, busy) in self.cpus.iter().rev().enumerate() {
+                let bar = Rect::new(half - 14 - index as i32 * 22, 20, 16, 14);
+                let height = busy * bar.h / 100;
+                canvas.fill(bar, theme::WINDOW);
+                canvas.fill(Rect { y: bar.bottom() - height, h: height, ..bar }, theme::GOOD);
+            }
             let usage = memory::usage();
             let summary = alloc::format!(
-                "{} tarefas · {} de {} MiB · ligado há {} s",
+                "{} tarefas · {} CPUs · {} de {} MiB · ligado há {} s",
                 self.tasks.len(),
+                self.cpus.len(),
                 usage.used >> 20,
                 usage.capacity >> 20,
                 clock::milliseconds() / 1_000,
@@ -108,7 +122,7 @@ fn end_button(bounds: Rect) -> Rect {
 pub extern "C" fn run(_: usize) {
     let Some(mut window) = Window::open("Tarefas", 520, 460) else { return };
     let mut state =
-        State { history: VecDeque::new(), before: scheduler::list().collect(), time: clock::milliseconds(), tasks: Vec::new(), selected: None };
+        State { history: VecDeque::new(), cpus: Vec::new(), before: scheduler::list().collect(), time: clock::milliseconds(), tasks: Vec::new(), selected: None };
     scheduler::sleep_ms(100);
     state.measure();
     loop {

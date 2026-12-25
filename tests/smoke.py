@@ -23,7 +23,7 @@ def number(pattern: str, text: str) -> int:
 def smoke(qemu: str, image: str, machine: str) -> None:
     with VM(qemu, image, machine) as vm:
         banner = vm.boot()
-        check(f"arranque em {machine}", all(f"{part} OK\n" in banner for part in ("SVC", "MEMORIA", "TIMER", "SCHED")), banner)
+        check(f"arranque em {machine}", all(f"{part} OK\n" in banner for part in ("SVC", "MEMORIA", "TIMER", "SCHED", "4 CPUS")), banner)
         check("echo", vm.run("echo ola") == "ola\n")
 
         check("a linha pode ser corrigida", vm.run("echo olá\x1b[D\x1b[Dxx\x7f\x05!", echo=False) == "oxlá!\n")
@@ -65,6 +65,19 @@ def smoke(qemu: str, image: str, machine: str) -> None:
         check("o kernel recusa matar-se", "ERRO valor_invalido" in vm.run("kill 0"))
         vm.run(f"kill {second['presa'][0]}")
         check("kill acaba com a presa", "presa" not in tasks(vm))
+        # Três presas ao mesmo tempo, cada uma com um CPU só para ela.
+        for _ in range(3):
+            vm.run("loop")
+        def spent() -> dict[str, int]:
+            return {id: int(seconds) * 1000 + int(rest) for id, seconds, rest in re.findall(r"^ *(\d+)  presa .* (\d+)\.(\d+) s$", vm.run("tasks"), re.M)}
+        first, start = spent(), time.monotonic()
+        vm.run("sleep 700")
+        second, elapsed = spent(), (time.monotonic() - start) * 1000
+        work = [second[id] - first[id] for id in second]
+        check("tres tarefas presas correm mesmo ao mesmo tempo", len(work) == 3 and sum(work) > 2 * elapsed, (work, elapsed))
+        for id in second:
+            vm.run(f"kill {id}")
+
         idle = tasks(vm)["ocioso"][2]
         vm.run("sleep 500")
         check("sem trabalho, o CPU dorme", tasks(vm)["ocioso"][2] - idle >= 200)

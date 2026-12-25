@@ -32,13 +32,13 @@ As outras apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, 
 
 O https usa TLS 1.3 escrito de raiz aqui, e ninguém de fora o reviu: serve para aprender e para ler páginas, não para palavras-passe a sério. Confia nas autoridades da lista da Mozilla e nas que puseres em `/certificados`. Não sabe se um certificado foi cancelado, nem fala com sites que só tenham TLS 1.2.
 
-Ainda não tem: som, uso dos outros três CPUs, contas e permissões.
+Ainda não tem: som, contas e permissões.
 
 ## Como está feito
 
 Assembly, só onde o processador obriga ([porquê](ASSEMBLY_SCOPE.md)):
 
-- `boot.s` deixa só o CPU 0 continuar, entra em EL1, limpa `.bss`, prepara a pilha e chama `kernel_main`.
+- `boot.s` deixa só o primeiro CPU continuar (os outros entram por `cpus.s`), entra em EL1, limpa `.bss`, prepara a pilha e chama `kernel_main`.
 - `mmu.s` liga a memória virtual.
 - `exceptions.s` trata `svc` e manda os erros do processador para uma pilha própria, onde o kernel ainda consegue explicar o que aconteceu.
 - `irq.s` guarda o estado completo da tarefa interrompida e faz a entrada e a saída dos programas em EL0; `context_switch.s` troca de tarefa.
@@ -47,7 +47,7 @@ Assembly, só onde o processador obriga ([porquê](ASSEMBLY_SCOPE.md)):
 Rust, em `src/`:
 
 - **Base**: `machine` e `dtb` perguntam à VM que memória e dispositivos tem. `paging` constrói as tabelas: código que não se altera, dados que não se executam e uma página de guarda por baixo de cada pilha. `heap` reserva e liberta memória.
-- **Tarefas**: `scheduler` corre a tarefa que menos CPU gastou e o relógio obriga-as a trocar 100 vezes por segundo. `sync` guarda o que várias usam.
+- **Tarefas**: `scheduler` corre a tarefa que menos CPU gastou e o relógio obriga-as a trocar 100 vezes por segundo. `cpus` liga os outros CPUs, que tiram trabalho da mesma fila: várias tarefas correm mesmo ao mesmo tempo. `sync` guarda o que várias usam. Um `IrqGuard` (em `arch`) garante que mais nenhum CPU mexe no mesmo.
 - **Ficheiros**: `fs` nunca escreve por cima do que está em uso (copy-on-write) e confirma uma soma de cada bloco que lê. `disk` e `virtio` falam com o disco.
 - **Programas**: `program` e `elf` põem um ficheiro a correr em EL0, `syscalls` responde aos pedidos dele e `abi` é a lista desses pedidos. O código deles está em `programs/`: `system.rs` é o lado de lá dos pedidos, `vibe/` é o compilador da linguagem e `navegador/` lê o HTML e arruma a página.
 - **Rede**: `net/` são os protocolos, do ARP ao TCP, sem saber nada da placa: os testes ligam dois por um cabo simulado que perde pacotes. `nic` é o driver, `network` a tarefa que trata de tudo e `http` pede as páginas.

@@ -36,10 +36,10 @@ SECTIONS {
         *(.bss .bss.* COMMON)
         . = ALIGN(16);
         __bss_end = .;
-        /* Pilha só para crashes, depois uma página que ninguém pode tocar, depois
+        /* Uma pilha só para crashes por CPU, até oito, depois uma página que ninguém pode tocar, depois
            a pilha principal. Se esta transbordar, bate na página do meio. */
         . = ALIGN(4096);
-        . += 16K;
+        . += 128K;
         __crash_stack_top = .;
         __stack_guard = .;
         . += 4K;

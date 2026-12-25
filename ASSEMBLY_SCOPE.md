@@ -10,11 +10,11 @@ Quase tudo *pode* ser escrito em Assembly. Esta é a lista das peças em que Ass
 | Entrada de IRQ e retorno | Feito em `irq.s` | Preserva registos gerais, SIMD e FP; o tratamento fica em Rust. |
 | Estado completo para preempção | Feito em `irq.s` | Guarda também ELR e SPSR na pilha da tarefa interrompida, que assim pode ficar parada e ser retomada mais tarde na instrução exata. |
 | Entrada e saída de EL0, chamadas de sistema | Feito em `irq.s`; os pedidos são tratados em Rust, em `syscalls.rs` | O limite entre aplicações e kernel exige transições de privilégio e validação rigorosa. |
-| Arranque dos outros CPUs | Depois de existir estado por CPU | Cada CPU precisará de pilha e dados próprios antes de correr Rust. Hoje os CPUs secundários ficam parados. |
+| Arranque dos outros CPUs e cadeado do kernel | Feito em `cpus.s` | Cada CPU começa sem MMU nem pilha, tal como o primeiro. O cadeado usa LDAXR/STXR e WFE para os outros esperarem a descansar. |
 | Ativar a MMU, invalidar TLB, barreiras | Feito em `mmu.s` e em instruções inline | São instruções privilegiadas pequenas. A construção das tabelas fica em Rust, em `paging.rs`. |
-| Espera, despertar e chamadas de firmware (WFE/SEV, PSCI) | `WFI` usado em `sleep`; resto mais tarde | Instruções inline pequenas bastam para esperar por uma IRQ. |
+| Espera, despertar e chamadas de firmware (WFE/SEV, PSCI) | Feito em `cpus.s` e em instruções inline | O firmware (PSCI) liga os outros CPUs; um CPU sem trabalho dorme com `WFI`. |
 
-O escalonador, alocador de memória, drivers, teclado, terminal, ficheiros, rede, interface gráfica e integração do TSK ficam ou devem ficar em Rust ou noutra linguagem de nível superior. Aritmética, cópias de memória e locks devem começar com código e primitivas normais da linguagem; só faria sentido substituí-los por Assembly depois de medir um problema real.
+O escalonador, alocador de memória, drivers, teclado, terminal, ficheiros, rede, interface gráfica e integração do TSK ficam ou devem ficar em Rust ou noutra linguagem de nível superior. Aritmética e cópias de memória devem começar com código e primitivas normais da linguagem; só faria sentido substituí-los por Assembly depois de medir um problema real.
 
 ## Contrato da troca atual
 

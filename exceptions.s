@@ -99,6 +99,9 @@ crash_entry:
     msr daifset, #0xf
     adrp x1, __crash_stack_top
     add x1, x1, :lo12:__crash_stack_top
+    mrs x2, mpidr_el1
+    and x2, x2, #7                 // Cada CPU tem a sua: 16 KiB, para baixo.
+    sub x1, x1, x2, lsl #14
     mov sp, x1
     mrs x1, esr_el1                // Motivo da exceção.
     mrs x2, elr_el1                // Onde aconteceu.
