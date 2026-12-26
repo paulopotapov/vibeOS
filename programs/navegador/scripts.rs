@@ -547,12 +547,15 @@ impl Browser {
 
     /// Escape: o que ainda não chegou já não vem. Diz se havia alguma coisa.
     pub fn stop_waiting(&mut self) -> bool {
+        let was_busy = self.preload.is_busy();
+        let home = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
+        self.preload.clear(home);
         let Some(script) = &mut self.page.script else { return false };
         let count = script.tasks.len();
         // A página continua a ter de saber que já está pronta.
         script.tasks.retain(|task| matches!(task, Task::Stage(_)));
         let gone = script.hub.stop();
-        let had_any = count != script.tasks.len() || !gone.is_empty();
+        let had_any = was_busy || count != script.tasks.len() || !gone.is_empty();
         for id in gone {
             self.script(|machine, bridge| dom::ask(machine, bridge, "ended_answer", &[id.into(), "aborted".into()]));
         }
@@ -567,6 +570,10 @@ impl Browser {
             return 0;
         }
         let crew = [script.crew.due(), self.page.frames_due()].into_iter().flatten().min().map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG));
+        // À espera da rede: vai-se vendo sem andar às voltas.
+        if self.preload.held.is_some() || script.tasks.is_empty() && self.preload.is_busy() {
+            return crew.min(script.due.map_or(LONG, |due| due.saturating_sub(system::time()))).min(preload::EVERY_MS);
+        }
         if !script.tasks.is_empty() || !script.is_complete {
             return 0;
         }
@@ -616,8 +623,13 @@ impl Browser {
             }
             return true;
         }
-        if let Some(task) = script.tasks.pop_front() {
-            self.perform(task);
+        if !script.tasks.is_empty() {
+            if self.is_held() {
+                return had_news;
+            }
+            if let Some(task) = self.page.script.as_mut().and_then(|script| script.tasks.pop_front()) {
+                self.perform(task);
+            }
         } else if !script.is_complete && self.page.waiting.is_empty() {
             script.is_complete = true;
             self.script(|machine, bridge| dom::ask(machine, bridge, "stage", &["complete".into()]));
@@ -625,6 +637,130 @@ impl Browser {
             return had_news;
         }
         true
+    }
+
+    /// O próximo programa (ou algum dos módulos que ele pede) ainda vem a caminho? Enquanto
+    /// vier fica na fila, e a página continua a atender a pessoa.
+    fn is_held(&mut self) -> bool {
+        // Os `<iframe>` e os programas ao lado vão pelo caminho normal.
+        if self.depth > 0 || self.page.script.as_ref().is_none_or(|script| script.beside.is_some()) {
+            return false;
+        }
+        if self.preload.held == Some(self.preload.version) {
+            return true;
+        }
+        let is_held = match self.page.script.as_ref().and_then(|script| script.tasks.front()) {
+            Some(Task::Program(node)) => {
+                let node = *node;
+                self.is_program_coming(node)
+            }
+            Some(Task::Import { name, from, .. }) => {
+                let (name, from) = (name.clone(), from.clone());
+                self.resolve(&name, &from).is_some_and(|address| self.is_module_coming(&address))
+            }
+            _ => false,
+        };
+        // Enquanto se espera por este, os que vêm atrás já vão a caminho.
+        if is_held {
+            self.ask_ahead();
+        }
+        self.preload.held = is_held.then_some(self.preload.version);
+        is_held
+    }
+
+    fn ask_ahead(&mut self) {
+        let Some(script) = &self.page.script else { return };
+        let mut links = Vec::new();
+        let mut imports = Vec::new();
+        for task in script.tasks.iter().skip(1) {
+            match task {
+                Task::Program(node) => links.extend(self.page.document.nodes[*node].attribute("src").map(str::to_string)),
+                Task::Import { name, from, .. } => imports.push((name.clone(), from.clone())),
+                _ => {}
+            }
+        }
+        let mut addresses: Vec<String> = links.iter().filter_map(|link| self.absolute(link)).collect();
+        addresses.extend(imports.iter().filter_map(|(name, from)| self.resolve(name, from)));
+        for address in addresses {
+            if self.known_module(&address).is_none() {
+                self.hold_address(&address);
+            }
+        }
+    }
+
+    fn is_program_coming(&mut self, node: usize) -> bool {
+        let element = &self.page.document.nodes[node];
+        let is_module = element.attribute("type").is_some_and(|kind| kind.trim().eq_ignore_ascii_case("module"));
+        match element.attribute("src").map(str::to_string) {
+            Some(link) => self.absolute(&link).is_some_and(|address| if is_module { self.is_module_coming(&address) } else { self.hold_address(&address) }),
+            None if is_module => {
+                let address = format!("{}#{node}", full(&self.page.trail[self.page.step]));
+                if self.known_module(&address).is_none() {
+                    let text = dom::source(&self.page.document, node);
+                    // Se não se ler, é `run_program` que o diz.
+                    let _ = self.add_module(&address, &text);
+                }
+                self.known_module(&address).is_some_and(|root| self.is_graph_coming(root))
+            }
+            None => false,
+        }
+    }
+
+    fn known_module(&self, address: &str) -> Option<usize> {
+        self.page.script.as_ref()?.machine.find_module(address)
+    }
+
+    fn is_module_coming(&mut self, address: &str) -> bool {
+        if self.known_module(address).is_none() && !self.is_fed(address) {
+            return true;
+        }
+        self.known_module(address).is_some_and(|root| self.is_graph_coming(root))
+    }
+
+    /// Junta o módulo se já chegou. Falso enquanto vem a caminho.
+    fn is_fed(&mut self, address: &str) -> bool {
+        if self.hold_address(address) {
+            return false;
+        }
+        if let Some(Place::Web(url)) = place_of(address) {
+            // O que correu mal fica para `fetch_program`, que é quem o conta.
+            if self.preload.is_good(&url) {
+                if let Ok(Some(response)) = self.take_preloaded(&url) {
+                    let _ = self.add_module(address, &response.text());
+                }
+            }
+        }
+        true
+    }
+
+    /// Pede de uma vez tudo o que falta aos módulos a partir deste.
+    fn is_graph_coming(&mut self, root: usize) -> bool {
+        let mut is_coming = false;
+        let mut asked: Vec<String> = Vec::new();
+        let mut at = root;
+        // Os que entram a meio são vistos na mesma volta.
+        while let Some(inside) = self.page.script.as_ref().and_then(|script| script.machine.modules.get(at)) {
+            let from = inside.address.clone();
+            let names: Vec<String> = inside.needs.iter().zip(inside.wants()).filter(|(need, _)| need.is_none()).map(|(_, name)| name).collect();
+            for name in names {
+                let Some(address) = self.resolve(&name, &from) else { continue };
+                if asked.contains(&address) || self.known_module(&address).is_some() {
+                    continue;
+                }
+                is_coming |= !self.is_fed(&address);
+                asked.push(address);
+            }
+            at += 1;
+        }
+        is_coming
+    }
+
+    fn resolve(&mut self, name: &str, from: &str) -> Option<String> {
+        self.script(|machine, bridge| {
+            let answer = dom::ask(machine, bridge, "resolve", &[name.into(), from.into()])?;
+            Ok(if answer.is_nothing() { None } else { Some(machine.to_text(&answer)?.show()) })
+        })
+        .flatten()
     }
 
     fn perform(&mut self, task: Task) {
@@ -667,12 +803,13 @@ impl Browser {
         let source = match link {
             None => Ok((format!("{here}#{node}"), dom::source(&self.page.document, node))),
             Some(link) => match self.absolute(&link) {
+                Some(address) if is_module && self.known_module(&address).is_some() => Ok((address, String::new())),
                 Some(address) => self.fetch_program(&address).map(|text| (address, text)),
                 None => Err(format!("Failed to resolve '{link}'")),
             },
         };
         let is_good = match source {
-            Ok((address, text)) if is_module => match self.add_module(&address, &text).and_then(|module| self.link(module).map(|()| module)) {
+            Ok((address, text)) if is_module => match self.known_module(&address).map_or_else(|| self.add_module(&address, &text), Ok).and_then(|module| self.link(module).map(|()| module)) {
                 Ok(module) => {
                     self.script(|machine, _| Ok(machine.run_module(module)));
                     true
@@ -715,8 +852,12 @@ impl Browser {
     }
 
     pub fn fetch_program(&mut self, address: &str) -> Result<String, String> {
-        self.status = String::from("A carregar os programas da página. Escape para desistir.");
-        self.draw();
+        // O que já cá está não precisa de aviso, nem de se redesenhar a janela por isso.
+        let is_here = matches!(place_of(address), Some(Place::Web(url)) if self.preload.is_good(&url));
+        if !is_here {
+            self.status = String::from("A carregar os programas da página. Escape para desistir.");
+            self.draw();
+        }
         let answer = match (place_of(address), &self.page.place) {
             // Um site não tem nada que ler do disco.
             (Some(Place::File(path)), Place::File(_)) => system::read_file(&path).map(|body| Response { status: 200, body, ..Response::default() }).map_err(|_| "não existe"),
@@ -730,8 +871,10 @@ impl Browser {
             }),
             _ => Err("não se pode ir lá"),
         };
-        self.status.clear();
-        self.is_old = true;
+        if !is_here {
+            self.status.clear();
+            self.is_old = true;
+        }
         match answer {
             Ok(response) if response.status < 400 => Ok(response.text()),
             Ok(response) => Err(format!("Failed to load {address}: {}", response.status)),
@@ -752,11 +895,7 @@ impl Browser {
     }
 
     fn find_alone(&mut self, name: &str, from: &str) -> Result<usize, String> {
-        let address = self.script(|machine, bridge| {
-            let answer = dom::ask(machine, bridge, "resolve", &[name.into(), from.into()])?;
-            Ok(if answer.is_nothing() { None } else { Some(machine.to_text(&answer)?.show()) })
-        });
-        let address = address.flatten().ok_or_else(|| format!("Failed to resolve module '{name}'"))?;
+        let address = self.resolve(name, from).ok_or_else(|| format!("Failed to resolve module '{name}'"))?;
         let known = self.page.script.as_ref().and_then(|script| script.machine.find_module(&address));
         if let Some(module) = known {
             return Ok(module);

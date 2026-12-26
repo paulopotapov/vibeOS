@@ -258,6 +258,21 @@ impl Connection {
         check(call(NET_OPEN, arguments)).map(|number| Self { number, impatience })
     }
 
+    /// Começa a ligar e volta logo: várias fazem-se ao mesmo tempo. Até estar feita, `read_now`
+    /// não traz nada e `write_now` não manda.
+    pub fn start(name: &str, port: u16, secure: bool, impatience: u64) -> Result<Self, i64> {
+        let arguments = [name.as_ptr() as u64, name.len() as u64, port.into(), u64::from(secure) | 2, impatience, 0];
+        check(call(NET_OPEN, arguments)).map(|number| Self { number, impatience })
+    }
+
+    /// Falso se a ligação ainda não está feita: tenta-se mais tarde.
+    pub fn write_now(&mut self, data: &[u8]) -> Result<bool, i64> {
+        match self.write(data) {
+            Err(NO_ANSWER) => Ok(false),
+            done => done.map(|()| true),
+        }
+    }
+
     /// Espera no máximo este tempo por alguém que ligue para a porta de `listen`.
     pub fn accept(milliseconds: u64) -> Option<Self> {
         check(call(NET_ACCEPT, [milliseconds, 0, 0, 0, 0, 0])).ok().map(|number| Self { number, impatience: 0 })

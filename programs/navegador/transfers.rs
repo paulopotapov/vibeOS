@@ -31,6 +31,8 @@ struct Transfer {
     job: Job,
     url: Url,
     connection: Option<Connection>,
+    /// O pedido que ainda não seguiu, porque a ligação não está feita.
+    unsent: Option<Vec<u8>>,
     /// A ligação já tinha servido: se falhar sem dizer nada, tenta-se por uma nova.
     is_reused: bool,
     has_heard: bool,
@@ -66,6 +68,10 @@ enum News {
 }
 
 impl Hub {
+    pub fn live(&self) -> usize {
+        self.live.len()
+    }
+
     pub fn add(&mut self, job: Job) {
         self.waiting.push_back(job);
     }
@@ -256,17 +262,18 @@ impl Transfer {
         self.kept = None;
         let mut connection = match old {
             Some(connection) => connection.with_impatience(1),
-            None => match Connection::open_impatiently(&self.url.host, self.url.port, self.url.secure, 1) {
+            None => match Connection::start(&self.url.host, self.url.port, self.url.secure, 1) {
                 Ok(connection) => connection,
                 Err(GAVE_UP) => return Err("aborted"),
                 Err(error) => return Err(explain(http::Error::Network(error))),
             },
         };
         let request = self.bytes(page, session);
-        let sent = connection.write(&request);
+        let sent = connection.write_now(&request);
         self.since = system::time();
         match sent {
-            Ok(()) => {
+            Ok(is_sent) => {
+                self.unsent = (!is_sent).then_some(request);
                 self.connection = Some(connection);
                 Ok(())
             }
@@ -282,6 +289,20 @@ impl Transfer {
         let mut body = Vec::new();
         let mut buffer = alloc::vec![0; 16 << 10];
         let (mut is_over, mut problem) = (false, None);
+        if let (Some(request), Some(connection)) = (&self.unsent, &mut self.connection) {
+            match connection.write_now(request) {
+                Ok(true) => self.unsent = None,
+                Ok(false) if system::time().saturating_sub(self.since) <= HEAD_MS => return true,
+                Ok(false) => {
+                    fail(news, "timed out");
+                    return false;
+                }
+                Err(error) => {
+                    fail(news, explain(http::Error::Network(error)));
+                    return false;
+                }
+            }
+        }
         while body.len() < SLICE && !self.incoming.is_done {
             let Some(connection) = &mut self.connection else { return false };
             match connection.read_now(&mut buffer) {
@@ -524,10 +545,11 @@ impl Browser {
         had_news
     }
 
-    /// Começa os que estão à espera e já cabem. Só abre uma ligação de cada vez.
+    /// Começa os que estão à espera e já cabem.
     fn begin(&mut self, hub: &mut Hub, page: &Page, news: &mut Vec<News>) {
         let mut at = 0;
-        while at < hub.waiting.len() && hub.live.len() < MOST {
+        let most = MOST.saturating_sub(self.preload.live());
+        while at < hub.waiting.len() && hub.live.len() < most {
             let job = &hub.waiting[at];
             let url = match (place_of(&job.address), &self.page.place) {
                 (Some(Place::Web(url)), _) => url,
@@ -560,7 +582,7 @@ impl Browser {
             }
             let Some(job) = hub.waiting.remove(at) else { return };
             let mut transfer = Transfer {
-                job, url, connection: None, is_reused: false, has_heard: false, incoming: Incoming::new(false), decoder: None,
+                job, url, connection: None, unsent: None, is_reused: false, has_heard: false, incoming: Incoming::new(false), decoder: None,
                 is_asking: false, hops: 0, is_tainted: false, since: system::time(), received: 0, is_lasting: false, kept: None,
             };
             transfer.is_lasting = transfer.job.manner == Manner::Socket;
@@ -576,13 +598,7 @@ impl Browser {
                 continue;
             }
             match transfer.check(page).and_then(|()| transfer.send(page, &mut self.session, false)) {
-                Ok(()) => {
-                    let is_new = !transfer.is_reused;
-                    hub.live.push(transfer);
-                    if is_new {
-                        return;
-                    }
-                }
+                Ok(()) => hub.live.push(transfer),
                 Err(reason) => news.push(News::End(id, Some(reason))),
             }
         }
