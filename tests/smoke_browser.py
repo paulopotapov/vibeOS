@@ -85,6 +85,10 @@ PAGES["/modulo.js"] = ("text/javascript", "import um from './pasta/um.js'; expor
 PAGES["/pasta/um.js"] = ("text/javascript", "export default 1;")
 PAGES["/dados"] = ("application/json", '{"nome": "ana"}')
 PAGES["/eterno"] = ("text/html", FOREVER)
+# Enquanto a folha não chega desenha-se o campo que já lá estava: fechava o navegador no claude.ai.
+PAGES["/campo"] = ("text/html", """<input value=um><script src=/codigo.js></script><script>onload = () => setTimeout(() => {
+const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "/campo.css"; link.onload = () => diz("folha"); document.head.append(link); }, 300)</script>""")
+PAGES["/campo.css"] = ("text/css", "input { color: red }")
 asked: list[str] = []
 
 
@@ -573,15 +577,16 @@ def run(qemu: str, image: str, folder: str) -> None:
         eventually("uma página que não chega", lambda: "/lenta" in asked)
         went("não encrava o resto", "/raiz.pem", lambda: vm.run(f"fetch http://{home}/raiz.pem"))
 
+        went("uma folha que chega depois, numa página com campos", "/diz?folha=", lambda: vm.run(f"open http://{home}/campo"))
         went("uma página toda estragada", "/estragada", lambda: vm.run(f"open http://{home}/estragada"))
         time.sleep(1)
         went("não o faz parar", "/", lambda: address(f"{home}/"))
 
-        for number in range(2):
+        for number in range(3):
             x, y = vm.window()
             vm.click(x + 18, y - 16)
             vm.click(x + 18, y - 16)
-        eventually("fecham-se as duas janelas", lambda: "avegador" not in vm.run("tasks"))
+        eventually("fecham-se as três janelas", lambda: "avegador" not in vm.run("tasks"))
         time.sleep(1.2)
         check("e as ligações", "; 0 ligacoes" in vm.run("net"), vm.run("net"))
 

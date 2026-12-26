@@ -15,7 +15,7 @@ PROMPT = "vibeOS> "
 
 
 class VM:
-    def __init__(self, qemu: str, image: str, machine: str = NORMAL, extra: tuple[str, ...] = (), memory: str = "128M") -> None:
+    def __init__(self, qemu: str, image: str, machine: str = NORMAL, extra: tuple[str, ...] = (), memory: str = "1G") -> None:
         self.output = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.process = subprocess.Popen(

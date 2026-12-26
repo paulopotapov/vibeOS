@@ -74,7 +74,7 @@ build/vibeos-asm.elf: build/boot.o build/exceptions.o build/irq.o build/context_
 	$(RUST_LLD) -flavor gnu -m aarch64elf -T linker.ld -nostdlib -o $@ build/boot.o build/exceptions.o build/irq.o build/context_switch.o build/demo_kernel.o
 
 # A QEMU ainda oferece por omissão a versão antiga do virtio; pedir a atual.
-MACHINE := -machine virt,gic-version=2 -cpu cortex-a53 -m 128M -smp 4 -global virtio-mmio.force-legacy=false
+MACHINE := -machine virt,gic-version=2 -cpu cortex-a53 -m 1G -smp 4 -global virtio-mmio.force-legacy=false
 # O que o vibeOS servir na porta 8000 aparece neste computador em localhost:8000, se
 # mais ninguém a estiver a usar.
 FREE_PORT = import socket; s = socket.socket(); s.bind(("127.0.0.1", 8000)); print(",hostfwd=tcp:127.0.0.1:8000-:8000")
