@@ -166,6 +166,8 @@ pub struct Machine {
     pub zone: fn(u64) -> u64,
     /// As expressões regulares já feitas: as páginas fazem as mesmas muitas vezes.
     pub regexes: Vec<Rc<Regex>>,
+    /// O último texto em que uma expressão regular procurou, já em bocados de 16 bits.
+    pub searched: Option<(Text, Rc<Vec<u16>>)>,
     /// O estado dos números ao calhas.
     pub random: u64,
 }
@@ -210,6 +212,7 @@ impl Machine {
             clock: || 0.0,
             zone: |seconds| seconds,
             regexes: Vec::new(),
+            searched: None,
             random: 0x9e37_79b9_7f4a_7c15,
         }
     }

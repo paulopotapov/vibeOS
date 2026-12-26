@@ -158,7 +158,8 @@ impl Regex {
             Some(Op::One(One::Letter(letter), _)) if !modes.ignores_case && *letter < 0x1_0000 => Some(*letter as u16),
             _ => None,
         };
-        let (ops, loops) = (writer.ops, writer.loops);
+        let (mut ops, loops) = (writer.ops, writer.loops);
+        ops.shrink_to_fit();
         Ok(Self { source: source.clone(), flags: modes, flag_text, ops, groups: reader.groups, names: reader.names, first, loops })
     }
 
@@ -645,6 +646,16 @@ impl Set {
             }
             self.ranges.extend(more);
         }
+        // Juntos os que se tocam: sem distinguir maiúsculas ficavam milhares, e procura-se um a um.
+        self.ranges.sort_unstable();
+        self.ranges.dedup_by(|next, last| {
+            let touches = next.0 <= last.1.saturating_add(1);
+            if touches {
+                last.1 = last.1.max(next.1);
+            }
+            touches
+        });
+        self.ranges.shrink_to_fit();
         self.quick = (0..128).filter(|code| self.search(*code)).fold(0, |quick, code| quick | 1 << code);
         self
     }
