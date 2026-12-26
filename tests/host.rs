@@ -236,6 +236,25 @@ impl Random {
 }
 
 #[test]
+fn small_pieces_are_kept_and_given_back() {
+    let mut memory = vec![0u128; 4096];
+    let start = memory.as_mut_ptr() as usize;
+    let (mut heap, mut cache) = (heap::Heap::new(), heap::Cache::new());
+    unsafe { heap.add(start, start + 65536) };
+    let first = cache.allocate(&mut heap, 40, 8).unwrap();
+    unsafe {
+        cache.free(&mut heap, first, 40, 8);
+        assert_eq!(cache.allocate(&mut heap, 48, 8), Some(first));
+        assert!(cache.resize(&mut heap, first, 48, 33, 8));
+        assert!(!cache.resize(&mut heap, first, 33, 600, 8));
+        cache.free(&mut heap, first, 33, 8);
+    }
+    cache.flush(&mut heap);
+    assert_eq!((heap.used(), heap.blocks()), (0, 0));
+    heap.check(start);
+}
+
+#[test]
 fn heap_survives_random_use() {
     const SIZE: usize = 1 << 20;
     let mut memory = vec![0u128; SIZE / 16];
