@@ -235,6 +235,7 @@ impl Machine {
         if left.len() + right.len() > 1 << 28 {
             return Err(self.range_error("Invalid string length"));
         }
+        self.room(4 * (left.len() + right.len()))?;
         Ok(left.concat(right).into())
     }
 

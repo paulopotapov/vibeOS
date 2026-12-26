@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+use core::sync::atomic::{AtomicUsize, Ordering};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
@@ -464,6 +465,19 @@ struct Allocator;
 
 static mut HEAP: heap::Heap = heap::Heap::new();
 const CHUNK: usize = 256 << 10;
+/// O que o kernel ainda dava da última vez que se lhe pediu: só muda quando se pede.
+static LEFT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Quantos bytes este programa ainda pode pedir, contando o que já tem e não usa.
+pub fn memory_free() -> usize {
+    let mut left = LEFT.load(Ordering::Relaxed);
+    if left == usize::MAX {
+        left = call(MEMORY, [0; 6]).max(0) as usize;
+        LEFT.store(left, Ordering::Relaxed);
+    }
+    let heap = unsafe { &*(&raw const HEAP) };
+    left + (heap.capacity() - heap.used())
+}
 
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
@@ -480,6 +494,7 @@ unsafe impl GlobalAlloc for Allocator {
             return null_mut();
         }
         unsafe { heap.add(start as usize, start as usize + size) };
+        LEFT.store(usize::MAX, Ordering::Relaxed);
         heap.allocate(layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr)
     }
 

@@ -20,6 +20,7 @@ fn new_buffer(machine: &mut Machine, size: f64) -> Answer<Ref> {
     if !(0.0..=LARGEST).contains(&size) {
         return Err(machine.range_error("Array buffer allocation failed"));
     }
+    machine.room(size as usize)?;
     machine.heap.fresh += size as usize / 64;
     Ok(machine.add(Class::Buffer(alloc::vec![0; size as usize]), machine.proto(Proto::Buffer)))
 }

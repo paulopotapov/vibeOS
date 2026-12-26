@@ -102,6 +102,8 @@ pub fn answer(frame: &mut Frame) -> i64 {
             Ok(0)
         }
         TIME => Ok(clock::milliseconds() as i64),
+        // Sem bytes nenhuns, é para saber quantos ainda se dão.
+        MEMORY if a == 0 => Ok(program.room() as i64),
         MEMORY => program.grow(a as usize).map(|address| address as i64).ok_or(NO_ROOM),
         ARGUMENTS => program.arguments.clone().pipe(|text| program.give(text.as_bytes(), a, b)),
         FILE_READ => program.path(a, b).and_then(|path| {

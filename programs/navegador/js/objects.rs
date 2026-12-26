@@ -10,7 +10,7 @@ use super::tree::Sort;
 use super::value::*;
 
 /// O tamanho máximo de uma lista: mais do que isto não cabe na memória.
-const LONGEST: usize = 2_000_000;
+pub const LONGEST: usize = 2_000_000;
 
 impl Machine {
     /// Faz as propriedades que uma função só ganha quando alguém as quer ver.
