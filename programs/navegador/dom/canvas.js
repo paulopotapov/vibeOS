@@ -114,7 +114,7 @@
   // Só as contas do plano: aqui não há três dimensões.
   class DOMMatrix {
     constructor(from = [1, 0, 0, 1, 0, 0]) {
-      if (typeof from === "string") from = (from.match(/-?[\d.]+(e-?\d+)?/gi) ?? [1, 0, 0, 1, 0, 0]).map(Number);
+      if (typeof from === "string") from = transformValues(from);
       const [a, b, c, d, e, f] = from.length === 16 ? [0, 1, 4, 5, 12, 13].map((at) => from[at]) : from;
       Object.assign(this, { a, b, c, d, e, f });
     }

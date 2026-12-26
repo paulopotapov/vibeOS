@@ -46,16 +46,6 @@
     port2 = new MessagePort();
     constructor() { joinPorts(this.port1, this.port2); }
   }
-  // Só há esta janela, por isso ninguém ouve.
-  class BroadcastChannel extends EventTarget {
-    constructor(name) {
-      super();
-      this.name = String(name);
-    }
-    postMessage() {}
-    close() {}
-  }
-  accessors(BroadcastChannel.prototype, ["message"]);
 
   // ---- O aspeto das coisas.
 
@@ -176,20 +166,6 @@
 
   // ---- O que não é de nenhum nó.
 
-  const performance = {
-    timeOrigin: started,
-    now: () => now() - started,
-    mark: (name) => ({ name, entryType: "mark", startTime: now() - started, duration: 0 }),
-    measure: (name) => ({ name, entryType: "measure", startTime: 0, duration: 0 }),
-    getEntries: () => [],
-    getEntriesByName: () => [],
-    getEntriesByType: () => [],
-    clearMarks: nothing,
-    clearMeasures: nothing,
-    timing: { navigationStart: started, fetchStart: started, responseStart: started, responseEnd: started, domLoading: started, domInteractive: started, loadEventEnd: started },
-    navigation: { type: 0, redirectCount: 0 },
-  };
-  const refuse = async () => { throw failure("NotAllowedError", "Permission denied."); };
   const navigator = {
     userAgent: "Mozilla/5.0 (vibeOS)", appName: "Netscape", appVersion: "5.0 (vibeOS)", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", platform: "vibeOS", vendor: "",
     language: "pt-PT", languages: ["pt-PT", "pt", "en"], onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [],
@@ -199,7 +175,7 @@
       fetch(link, { method: "POST", body }).catch(nothing);
       return true;
     },
-    clipboard: { writeText: refuse, readText: refuse },
+    clipboard,
     permissions: { query: async () => ({ state: "denied", addEventListener: nothing }) },
   };
   const screen = {

@@ -32,6 +32,7 @@ const DOM: &str = concat!(
     include_str!("dom/motion.js"),
     include_str!("dom/network.js"),
     include_str!("dom/audio.js"),
+    include_str!("dom/extras.js"),
     include_str!("dom/window.js"),
 );
 /// A espécie dos objetos que são nós da página.

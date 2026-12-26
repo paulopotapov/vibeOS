@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<title>peças</title>
+<div id="caixa"><span>um</span></div>
+<script>
+  // Cada peça diz o que faz. Onde o Chromium pode ter um valor que varia de máquina para máquina,
+  // a peça só diz que não rebentou.
+  const say = (...all) => console.log(all.map((one) => (typeof one === "string" ? one : String(one))).join(" "));
+  const check = async (name, work) => {
+    try {
+      const result = await Promise.race([Promise.resolve().then(work), espera(100).then(() => "sem resposta")]);
+      say(name, result === undefined ? "undefined" : result);
+    } catch (thrown) {
+      say(name, "erro", thrown && thrown.name);
+    }
+  };
+  const neutro = async (name, work) => {
+    try {
+      await work();
+      say(name, "ok");
+    } catch (thrown) {
+      say(name, "erro", thrown && thrown.name);
+    }
+  };
+  const espera = (ms) => new Promise((done) => setTimeout(done, ms));
+  const $ = (id) => document.getElementById(id);
+
+  async function main() {
+    // ---- Área de transferência.
+    await check("clipboard", () => typeof navigator.clipboard);
+    await check("clipboard.writeText", () => typeof navigator.clipboard.writeText);
+    await check("clipboard.readText", () => typeof navigator.clipboard.readText);
+    await check("ClipboardItem", () => typeof ClipboardItem);
+    await check("ClipboardItem.tipos", async () => {
+      const item = new ClipboardItem({ "text/plain": new Blob(["olá"]) });
+      const texto = await (await item.getType("text/plain")).text();
+      return `${item.types.join(",")} ${texto}`;
+    });
+
+    // ---- Coisas do navegador que podem faltar: só não podem rebentar.
+    await neutro("userAgentData", () => navigator.userAgentData && navigator.userAgentData.brands);
+    await neutro("permissions.query", async () => {
+      const estado = await navigator.permissions.query({ name: "geolocation" });
+      say("permissions.state", typeof estado.state);
+    });
+    await neutro("mediaDevices", () => {
+      const media = navigator.mediaDevices;
+      return media && media.enumerateDevices && media.enumerateDevices().then(() => {}, () => {});
+    });
+    await neutro("connection", () => navigator.connection && navigator.connection.effectiveType);
+    await check("sendBeacon", () => typeof navigator.sendBeacon);
+    await neutro("share", () => navigator.share);
+    await check("Notification", () => typeof Notification);
+    await neutro("serviceWorker.register", () => navigator.serviceWorker && navigator.serviceWorker.register("/nao-existe.js").then(() => {}, () => {}));
+
+    // ---- Medição.
+    await check("PerformanceObserver", () => typeof PerformanceObserver);
+    await check("performance.now", () => typeof performance.now());
+    await check("performance.mark", () => performance.mark("m1").entryType);
+    await check("performance.getEntriesByName", () => performance.getEntriesByName("m1")[0].entryType);
+    await check("performance.measure", () => performance.measure("me1", "m1").entryType);
+    await check("performance.getEntriesByType", () => performance.getEntriesByType("mark").length);
+    await check("performance.clearMarks", () => {
+      performance.clearMarks("m1");
+      return performance.getEntriesByType("mark").length;
+    });
+    await check("PerformanceObserver.observe", () => new Promise((feito) => {
+      const observador = new PerformanceObserver((lista) => {
+        feito(`${lista.getEntries().map((entrada) => entrada.name).join(",")}`);
+        observador.disconnect();
+      });
+      observador.observe({ entryTypes: ["mark"] });
+      performance.mark("observada");
+    }));
+
+    // ---- Janela.
+    await check("visualViewport", () => `${typeof visualViewport.width} ${typeof visualViewport.scale} ${typeof visualViewport.addEventListener}`);
+    await check("CSSStyleSheet.new", () => {
+      const folha = new CSSStyleSheet();
+      folha.replaceSync("p { color: red }");
+      folha.insertRule("h1 { color: blue }", 0);
+      return folha.cssRules.length;
+    });
+    await check("adoptedStyleSheets", () => {
+      const folha = new CSSStyleSheet();
+      folha.replaceSync("p {}");
+      document.adoptedStyleSheets = [folha];
+      return document.adoptedStyleSheets.length;
+    });
+    await check("ElementInternals", () => {
+      class Campo extends HTMLElement {
+        static formAssociated = true;
+        constructor() {
+          super();
+          this.interno = this.attachInternals();
+        }
+      }
+      customElements.define("x-campo-pecas", Campo);
+      const campo = document.createElement("x-campo-pecas");
+      campo.interno.setFormValue("valor");
+      return `${typeof campo.interno.setFormValue} ${typeof campo.interno.setValidity}`;
+    });
+    await check("whenDefined", async () => {
+      const definido = await customElements.whenDefined("x-campo-pecas");
+      return `${typeof definido} ${customElements.get("x-campo-pecas") === definido}`;
+    });
+    await check("BroadcastChannel", () => new Promise((feito) => {
+      const a = new BroadcastChannel("peca");
+      const b = new BroadcastChannel("peca");
+      b.onmessage = (evento) => {
+        feito(`recebido ${evento.data.oi}`);
+        a.close();
+        b.close();
+      };
+      a.postMessage({ oi: "olá" });
+    }));
+    await check("CompressionStream", () => typeof CompressionStream + " " + typeof DecompressionStream);
+    await check("gzip.ida-e-volta", async () => {
+      const comprimido = new Response(new Blob(["abc abc abc abc"]).stream().pipeThrough(new CompressionStream("gzip")));
+      const bytes = new Uint8Array(await comprimido.arrayBuffer());
+      const sai = new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")));
+      return `${bytes[0]} ${bytes[1]} ${await sai.text()}`;
+    });
+    await check("scheduler.postTask", async () => `${await scheduler.postTask(() => "feito")} ${typeof scheduler.yield}`);
+    await check("requestIdleCallback", () => new Promise((feito) => requestIdleCallback((prazo) => feito(typeof prazo.timeRemaining()))));
+    await check("queueMicrotask", () => new Promise((feito) => {
+      const ordem = [];
+      queueMicrotask(() => {
+        ordem.push("micro");
+        feito(ordem.join(" "));
+      });
+      ordem.push("sincrono");
+    }));
+    await check("reportError", () => new Promise((feito) => {
+      const ouvinte = (evento) => {
+        evento.preventDefault();
+        removeEventListener("error", ouvinte);
+        feito(`erro ${evento.error && evento.error.message}`);
+      };
+      addEventListener("error", ouvinte);
+      reportError(new Error("rebentou"));
+    }));
+    await check("structuredClone", () => {
+      const copia = structuredClone({ data: new Date(0), mapa: new Map([[1, "um"]]), conj: new Set([3]), re: /x/gi, bytes: new Uint8Array([1, 2]), erro: new RangeError("r"), lista: [1, "x", null] });
+      return `${copia.data instanceof Date} ${copia.mapa.get(1)} ${copia.conj.has(3)} ${copia.re.flags} ${copia.bytes.length} ${copia.erro.name} ${copia.lista.length}`;
+    });
+    await check("AbortSignal.timeout", async () => {
+      const sinal = AbortSignal.timeout(10);
+      await espera(60);
+      return `${sinal.aborted} ${sinal.reason.name}`;
+    });
+    await check("AbortSignal.any", () => {
+      const controlo = new AbortController();
+      const sinal = AbortSignal.any([controlo.signal, AbortSignal.timeout(10000)]);
+      controlo.abort("parar");
+      return `${sinal.aborted} ${sinal.reason}`;
+    });
+    await check("URLPattern", () => new URLPattern({ pathname: "/a/:id" }).exec("https://exemplo.pt/a/42").pathname.groups.id);
+    await neutro("trustedTypes", () => window.trustedTypes && window.trustedTypes.createPolicy);
+    await check("document.fonts", async () => {
+      await document.fonts.ready;
+      return document.fonts.status;
+    });
+    await check("visibilityState", () => `${document.visibilityState} ${document.hidden}`);
+    await check("hasFocus", () => typeof document.hasFocus());
+
+    // ---- DOM.
+    const caixa = $("caixa");
+    await check("inert", () => {
+      caixa.inert = true;
+      const dentro = `${caixa.inert} ${caixa.hasAttribute("inert")}`;
+      caixa.inert = false;
+      return dentro;
+    });
+    await check("toggleAttribute", () => `${caixa.toggleAttribute("marca")} ${caixa.toggleAttribute("marca")} ${caixa.toggleAttribute("marca", true)}`);
+    await check("replaceChildren", () => {
+      const lista = document.createElement("div");
+      lista.append("antes");
+      lista.replaceChildren(document.createElement("b"), "depois");
+      return `${lista.childNodes.length} ${lista.textContent}`;
+    });
+    await check("moveBefore", () => {
+      const lista = document.createElement("ul");
+      lista.innerHTML = "<li>a</li><li>b</li><li>c</li>";
+      const [a, b, c] = lista.children;
+      lista.moveBefore(c, a);
+      return `${typeof lista.moveBefore} ${[...lista.children].map((li) => li.textContent).join("")}`;
+    });
+    await check("checkVisibility", () => {
+      const escondido = document.createElement("div");
+      escondido.style.display = "none";
+      document.body.appendChild(escondido);
+      const visivel = caixa.checkVisibility();
+      const nao = escondido.checkVisibility();
+      escondido.remove();
+      return `${visivel} ${nao}`;
+    });
+    await check("setHTMLUnsafe", () => {
+      const div = document.createElement("div");
+      div.setHTMLUnsafe("<i>oi</i>");
+      return `${typeof Element.parseHTMLUnsafe} ${div.innerHTML}`;
+    });
+    await check("getHTML", () => {
+      const div = document.createElement("div");
+      div.innerHTML = "<i>oi</i>";
+      return div.getHTML();
+    });
+    await check("DOMMatrix", () => {
+      const matriz = new DOMMatrix([1, 0, 0, 1, 10, 20]).translate(5, 5);
+      return `${matriz.e} ${matriz.f} ${new DOMMatrix("translate(10px, 20px)").e}`;
+    });
+    await check("DOMPoint", () => {
+      const ponto = new DOMPoint(1, 2, 3, 4).matrixTransform(new DOMMatrix().scale(2));
+      return `${ponto.x} ${ponto.y} ${DOMPoint.fromPoint({ x: 3 }).x} ${JSON.stringify(new DOMPoint(1, 2).toJSON())}`;
+    });
+    await neutro("Image.decode", async () => {
+      const imagem = new Image();
+      imagem.src = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=";
+      await imagem.decode();
+    });
+    await check("matchMedia", () => {
+      const escuro = matchMedia("(prefers-color-scheme: dark)");
+      const movimento = matchMedia("(prefers-reduced-motion: reduce)");
+      const mudou = matchMedia("(min-width: 1px)");
+      mudou.addEventListener("change", () => {});
+      return `${escuro.media} ${typeof escuro.matches} ${typeof movimento.matches} ${mudou.matches}`;
+    });
+    await check("history", () => {
+      history.pushState({ a: 1 }, "", "#pecas");
+      return `${history.state.a} ${typeof history.length}`;
+    });
+    await neutro("navigation", () => window.navigation && navigation.currentEntry);
+    await neutro("beforeunload", () => addEventListener("beforeunload", () => {}));
+    await neutro("pagehide", () => addEventListener("pagehide", () => {}));
+    await check("pointer capture", () => {
+      try {
+        caixa.setPointerCapture(7);
+        return "sem erro";
+      } catch (thrown) {
+        return thrown.name;
+      }
+    });
+    await check("releasePointerCapture", () => `${typeof caixa.releasePointerCapture} ${typeof caixa.hasPointerCapture}`);
+    say("fim");
+  }
+  main();
+</script>
