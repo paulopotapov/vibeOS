@@ -227,12 +227,16 @@ pub fn ping(to: Ip) -> Result<u64, Error> {
 
 /// Uma ligação a outro computador. Fecha-se sozinha quando a deitam fora ou quando a
 /// tarefa que a abriu acaba.
-pub struct Connection(usize);
+pub struct Connection {
+    index: usize,
+    /// Quanto se espera para ler. Zero é não esperar.
+    patience: u64,
+}
 
 impl Connection {
     fn adopt(network: &mut Network, index: usize) -> Self {
         network.owners[index] = Some(scheduler::current_id());
-        Self(index)
+        Self { index, patience: SILENCE_MS }
     }
 
     pub fn open(name: &str, port: u16) -> Result<Self, Error> {
@@ -242,7 +246,7 @@ impl Connection {
             let index = network.net.connect(ip, port, now)?;
             Ok(Self::adopt(network, index))
         })?;
-        let index = connection.0;
+        let index = connection.index;
         wait(CONNECT_MS, |network, _| {
             let tcp = network.net.connection(index)?;
             match tcp.error {
@@ -255,8 +259,8 @@ impl Connection {
 
     /// Lê o que já tiver chegado; espera se ainda não houver nada. Zero é o fim.
     pub fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
-        wait(SILENCE_MS, |network, now| {
-            let Some(tcp) = network.net.connection(self.0) else { return Some(Err(Error::Reset)) };
+        wait(self.patience, |network, now| {
+            let Some(tcp) = network.net.connection(self.index) else { return Some(Err(Error::Reset)) };
             let count = tcp.read(data);
             if count > 0 || tcp.is_finished() || data.is_empty() {
                 // Se se tinha mandado parar o outro lado, já pode continuar.
@@ -267,11 +271,16 @@ impl Connection {
         })
     }
 
+    /// Com `true`, um `read` sem nada para ler diz logo que não há resposta.
+    pub fn set_hurried(&mut self, hurried: bool) {
+        self.patience = if hurried { 0 } else { SILENCE_MS };
+    }
+
     pub fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         let mut rest = data;
         while !rest.is_empty() {
             let count = wait(SILENCE_MS, |network, now| {
-                let Some(tcp) = network.net.connection(self.0) else { return Some(Err(Error::Reset)) };
+                let Some(tcp) = network.net.connection(self.index) else { return Some(Err(Error::Reset)) };
                 if let Some(error) = tcp.error {
                     return Some(Err(error.into()));
                 }
@@ -288,8 +297,8 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         let _ = with(|network, now| {
-            network.owners[self.0] = None;
-            network.net.drop_connection(self.0, now);
+            network.owners[self.index] = None;
+            network.net.drop_connection(self.index, now);
             Ok(())
         });
     }
@@ -339,6 +348,10 @@ impl Stream for Connection {
     fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         Connection::write(self, data)
     }
+
+    fn is_pending(error: &Error) -> bool {
+        *error == Error::NoAnswer
+    }
 }
 
 /// Uma ligação a um servidor, às claras ou cifrada.
@@ -382,6 +395,15 @@ fn secure_error(error: tls::Error<Error>) -> Error {
         tls::Error::Certificate(Doubt::Untrusted) => Error::Untrusted,
         tls::Error::Certificate(Doubt::WrongName) => Error::WrongName,
         tls::Error::Certificate(Doubt::Expired) => Error::Expired,
+    }
+}
+
+impl Line {
+    pub fn set_hurried(&mut self, hurried: bool) {
+        match self {
+            Line::Open(connection) => connection.set_hurried(hurried),
+            Line::Secure(line) => line.stream().set_hurried(hurried),
+        }
     }
 }
 

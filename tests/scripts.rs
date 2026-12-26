@@ -145,7 +145,7 @@ impl Page {
                 self.moved(self.trail[self.step].clone());
                 self.ask("travelled", &[f64::from(steps).into(), from[..].into()]);
             }
-            Wish::Ask { id, method, address, headers, body, .. } => {
+            Wish::Ask(dom::Job { id, method, address, headers, body, .. }) => {
                 let kind = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type")).map(|(_, value)| value.clone());
                 let body = String::from_utf8(body.unwrap_or_default()).unwrap();
                 let path = address.trim_start_matches("http://site.test").split('?').next().unwrap();
@@ -161,7 +161,9 @@ impl Page {
                 });
                 let headers = self.machine.list(pairs.to_vec()).into();
                 let body = self.machine.bytes(answer.into_bytes()).into();
-                self.ask("answered", &[id.into(), status.into(), headers, body, address[..].into()]);
+                self.ask("answered", &[id.into(), status.into(), headers, address[..].into(), "basic".into()]);
+                self.ask("arrived", &[id.into(), body]);
+                self.ask("ended_answer", &[id.into(), Value::Null]);
             }
             Wish::Picture(node) => {
                 let world = dom::world(&mut self.machine);

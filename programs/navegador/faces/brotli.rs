@@ -343,7 +343,16 @@ fn word(len: usize, number: usize, out: &mut Vec<u8>) -> Option<()> {
 /// Nada se vier estragado, ou se der mais do que `limit`.
 pub fn unpack(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut reader = Reader { data, at: 0, bits: 0, count: 0 };
-    let window = match reader.take(1) {
+    let window = window(&mut reader)?;
+    let mut out = Vec::new();
+    let mut recent = [4, 11, 15, 16];
+    while !meta_block(&mut reader, &mut out, limit, window, &mut recent)? {}
+    Some(out)
+}
+
+/// Até onde se pode ir buscar atrás.
+fn window(reader: &mut Reader<'_>) -> Option<usize> {
+    let bits = match reader.take(1) {
         0 => 16,
         _ => match reader.take(3) {
             0 => match reader.take(3) {
@@ -354,54 +363,115 @@ pub fn unpack(data: &[u8], limit: usize) -> Option<Vec<u8>> {
             more => 17 + more,
         },
     };
-    let window = (1 << window) - 16;
-    let mut out = Vec::new();
-    let mut recent = [4, 11, 15, 16];
-    loop {
-        let is_last = reader.take(1) == 1;
-        if is_last && reader.take(1) == 1 {
-            return Some(out);
-        }
-        let size = match reader.take(2) {
-            3 => {
-                // Um bocado que não é para aqui.
-                if reader.take(1) != 0 {
-                    return None;
-                }
-                let bytes = reader.take(2);
-                let skip = if bytes > 0 { reader.take(8 * bytes) as usize + 1 } else { 0 };
-                reader.take(reader.count % 8);
-                for _ in 0..skip {
-                    if reader.is_past_the_end() {
-                        return None;
-                    }
-                    reader.take(8);
-                }
-                if is_last {
-                    return Some(out);
-                }
-                continue;
+    Some((1 << bits) - 16)
+}
+
+/// Um dos grandes blocos. Diz se era o último.
+fn meta_block(reader: &mut Reader<'_>, out: &mut Vec<u8>, limit: usize, window: usize, recent: &mut [usize; 4]) -> Option<bool> {
+    let is_last = reader.take(1) == 1;
+    if is_last && reader.take(1) == 1 {
+        return Some(true);
+    }
+    let size = match reader.take(2) {
+        3 => {
+            // Um bocado que não é para aqui.
+            if reader.take(1) != 0 {
+                return None;
             }
-            more => reader.take(16 + 4 * more) as usize + 1,
-        };
-        let end = out.len() + size;
-        if end > limit {
-            return None;
-        }
-        if !is_last && reader.take(1) == 1 {
+            let bytes = reader.take(2);
+            let skip = if bytes > 0 { reader.take(8 * bytes) as usize + 1 } else { 0 };
             reader.take(reader.count % 8);
-            for _ in 0..size {
+            for _ in 0..skip {
                 if reader.is_past_the_end() {
                     return None;
                 }
-                out.push(reader.take(8) as u8);
+                reader.take(8);
             }
-            continue;
+            return Some(is_last);
         }
-        block(&mut reader, &mut out, end, window, &mut recent)?;
-        if is_last {
-            return Some(out);
+        more => reader.take(16 + 4 * more) as usize + 1,
+    };
+    let end = out.len() + size;
+    if end > limit {
+        return None;
+    }
+    if !is_last && reader.take(1) == 1 {
+        reader.take(reader.count % 8);
+        for _ in 0..size {
+            if reader.is_past_the_end() {
+                return None;
+            }
+            out.push(reader.take(8) as u8);
         }
+        return Some(false);
+    }
+    block(reader, out, end, window, recent)?;
+    Some(is_last)
+}
+
+/// Descomprime o que vai chegando, um grande bloco de cada vez: o que ainda não veio inteiro
+/// tenta-se outra vez quando houver mais.
+pub struct Unpacker {
+    data: Vec<u8>,
+    skip: u32,
+    /// Zero enquanto não se souber.
+    window: usize,
+    past: Vec<u8>,
+    recent: [usize; 4],
+    pub is_done: bool,
+}
+
+impl Default for Unpacker {
+    fn default() -> Self {
+        Self { data: Vec::new(), skip: 0, window: 0, past: Vec::new(), recent: [4, 11, 15, 16], is_done: false }
+    }
+}
+
+impl Unpacker {
+    pub fn push(&mut self, data: &[u8]) {
+        self.data.extend_from_slice(data);
+    }
+
+    /// Junta a `out` o que já se consegue ler. `None` se vier estragado.
+    pub fn pull(&mut self, out: &mut Vec<u8>, limit: usize) -> Option<()> {
+        let start = self.past.len();
+        let mut used = 0;
+        while !self.is_done {
+            let rest = &self.data[used..];
+            let mut reader = Reader { data: rest, at: 0, bits: 0, count: 0 };
+            reader.take(self.skip);
+            let (before, recent) = (self.past.len(), self.recent);
+            let result = if self.window == 0 {
+                window(&mut reader).map(|window| {
+                    self.window = window;
+                    false
+                })
+            } else {
+                meta_block(&mut reader, &mut self.past, before + limit, self.window, &mut self.recent)
+            };
+            let taken = reader.at * 8 - reader.count as usize;
+            if result.is_none() || taken > rest.len() * 8 {
+                self.past.truncate(before);
+                self.recent = recent;
+                if before == 0 && taken > rest.len() * 8 && self.skip == 0 {
+                    self.window = 0;
+                }
+                // Perto do fim, um erro ainda pode ser só o que falta.
+                if result.is_none() && taken + 64 < rest.len() * 8 {
+                    return None;
+                }
+                break;
+            }
+            self.is_done = result == Some(true);
+            used += taken / 8;
+            self.skip = (taken % 8) as u32;
+        }
+        self.data.drain(..used);
+        out.extend_from_slice(&self.past[start..]);
+        if self.window > 0 && self.past.len() > self.window + (1 << 20) {
+            self.past.drain(..self.past.len() - self.window);
+        }
+        Some(())
     }
 }
 

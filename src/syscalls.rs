@@ -152,11 +152,14 @@ pub fn answer(frame: &mut Frame) -> i64 {
         }),
         STACK_LIMIT => Ok(program::STACK_BOTTOM as i64),
         NET_OPEN => impatient(program, e, |program| net_open(program, a, b, c, d != 0)),
-        NET_READ => impatient(program, d, |program| {
+        NET_READ => impatient(program, d & 3, |program| {
             let mut data = Vec::new();
             data.try_reserve_exact((c as usize).min(MAX_TEXT)).map_err(|_| NO_ROOM).and_then(|()| {
                 data.resize((c as usize).min(MAX_TEXT), 0);
-                let count = program.connection(a)?.read(&mut data).map_err(network_code)?;
+                let line = program.connection(a)?;
+                // Com o 4, não se espera: sem nada para ler, é `NO_ANSWER`.
+                line.set_hurried(d & 4 != 0);
+                let count = line.read(&mut data).map_err(network_code)?;
                 program.give(&data[..count], b, c)
             })
         }),

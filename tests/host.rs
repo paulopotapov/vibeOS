@@ -1812,6 +1812,48 @@ mod pages {
         let moved = "HTTP/1.1 301 X\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n";
         assert_eq!(http::get("a.pt", |_| Ok(Script(moved.into(), 9))), Err(Error::Lost));
     }
+
+    #[test]
+    fn answers_arrive_in_pieces() {
+        // Três linhas, com um `flush` depois de cada uma, como manda um servidor que responde aos poucos.
+        let deflate = [74, 73, 44, 73, 180, 82, 40, 72, 204, 73, 44, 43, 74, 52, 80, 200, 207, 73, 132, 97, 46, 46, 0, 0, 0, 0, 255, 255, 74, 65, 150, 51, 68, 149, 3, 0, 0, 0, 255, 255, 66, 145, 51, 66, 149, 3, 0, 0, 0, 255, 255, 3, 0];
+        let brotli = [139, 13, 128, 100, 97, 116, 97, 58, 32, 112, 97, 108, 97, 118, 114, 97, 48, 32, 111, 108, 97, 32, 111, 108, 97, 32, 111, 108, 97, 10, 10, 216, 0, 128, 95, 42, 134, 172, 148, 72, 38, 86, 40, 24, 216, 0, 128, 95, 66, 166, 130, 80, 34, 0, 48, 3];
+        let whole: String = (0..3).map(|at| format!("data: palavra{at} ola ola ola\n\n")).collect();
+        let mut inflater = super::picture::inflate::Inflater::default();
+        let mut unpacker = super::faces::brotli::Unpacker::default();
+        let (mut one, mut two) = (Vec::new(), Vec::new());
+        for byte in deflate {
+            inflater.push(&[byte]);
+            inflater.pull(&mut one, 1 << 20).unwrap();
+        }
+        for byte in brotli {
+            unpacker.push(&[byte]);
+            unpacker.pull(&mut two, 1 << 20).unwrap();
+        }
+        assert_eq!((String::from_utf8(one).unwrap(), String::from_utf8(two).unwrap()), (whole.clone(), whole));
+        assert!(inflater.is_done && unpacker.is_done);
+        let text = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nola\r\n2;x\r\n!!\r\n0\r\n\r\n";
+        for size in [1, 7, text.len()] {
+            let (mut answer, mut body) = (http::Incoming::new(false), Vec::new());
+            text.chunks(size).for_each(|part| answer.push(part, &mut body).unwrap());
+            assert_eq!((answer.response.status, &body[..], answer.is_done, answer.is_reusable), (200, &b"ola!!"[..], true, true));
+        }
+    }
+
+    #[test]
+    fn cookies_keep_to_their_rules() {
+        let url = Url::parse("https://a.exemplo.pt/x/y").unwrap();
+        let mut jar = http::Cookies::default();
+        jar.date = 1_800_000_000;
+        for line in ["a=1; Path=/", "b=2; Path=/; SameSite=None; Secure", "c=3; SameSite=None", "d=4; Expires=Wed, 21 Oct 2015 07:28:00 GMT", "__Host-e=5; Path=/; Secure; Domain=exemplo.pt", "f=6; Max-Age=0"] {
+            jar.learn(&url, line, true);
+        }
+        let mut session = http::Session::<()>::new(0);
+        session.cookies = jar;
+        let sent = |cross_site| String::from_utf8(http::Request { cross_site, ..Default::default() }.write(&url, &session)).unwrap();
+        assert!(sent(false).contains("Cookie: a=1; b=2\r\n"), "{}", sent(false));
+        assert!(sent(true).contains("Cookie: b=2\r\n"), "{}", sent(true));
+    }
 }
 
 #[test]

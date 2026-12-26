@@ -268,6 +268,14 @@ impl Connection {
         check(call(NET_READ, [self.number, data.as_mut_ptr() as u64, data.len() as u64, self.impatience, 0, 0])).map(|count| count as usize)
     }
 
+    /// Lê só o que já cá está: nada, se ainda não chegou.
+    pub fn read_now(&mut self, data: &mut [u8]) -> Result<Option<usize>, i64> {
+        match check(call(NET_READ, [self.number, data.as_mut_ptr() as u64, data.len() as u64, self.impatience | 4, 0, 0])) {
+            Err(NO_ANSWER) => Ok(None),
+            count => count.map(|count| Some(count as usize)),
+        }
+    }
+
     pub fn write(&mut self, data: &[u8]) -> Result<(), i64> {
         data.chunks(60_000).try_for_each(|part| {
             check(call(NET_WRITE, [self.number, part.as_ptr() as u64, part.len() as u64, 0, 0, 0])).map(drop)

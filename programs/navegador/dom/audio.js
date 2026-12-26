@@ -446,7 +446,7 @@
   class AudioWorklet {
     async addModule(link) {
       const { context } = own(this);
-      const { body, status } = await request("GET", absolute(link), new Headers(), null, "cors");
+      const { body, status } = await download("GET", absolute(link), new Headers(), null, "cors");
       if (!(status >= 200 && status < 300)) throw failure("AbortError", "Unable to load a worklet's module.");
       const add = (name, Class) => { own(context).processors.set(name, Class); };
       const scope = { registerProcessor: add, AudioWorkletProcessor, sampleRate: context.sampleRate, get currentTime() { return context.currentTime; }, get currentFrame() { return Math.round(context.currentTime * context.sampleRate); } };
@@ -749,7 +749,7 @@
     if (isOld()) return;
     for (const link of links) {
       try {
-        const { body, status, isOpen } = await request("GET", link, new Headers(), null, d.get(node, "crossorigin") === null ? "sound" : "cors");
+        const { body, status, isOpen } = await download("GET", link, new Headers(), null, d.get(node, "crossorigin") === null ? "sound" : "cors");
         if (isOld()) return;
         const sound = status >= 200 && status < 300 && d.soundFrom(d.bytes(body), 0);
         if (!sound) continue;
