@@ -173,6 +173,8 @@ pub struct Machine {
 }
 
 const MOST_FRAMES: usize = 7000;
+/// Quanta pilha tem de sobrar para se ler e compilar uma função.
+const COMPILING_STACK: usize = 128 << 10;
 /// De quantas em quantas voltas se pergunta se é para parar.
 const TICKS: u32 = 20_000;
 
@@ -473,8 +475,9 @@ impl Machine {
         let code = match stub.real.get() {
             Some(code) => code.clone(),
             None => {
-                // Ler precisa de pilha do processador.
-                if self.is_too_deep() {
+                // Ler precisa de bastante pilha do processador, mais do que uma chamada.
+                let here = 0u8;
+                if (&raw const here as usize) < self.floor.saturating_add(COMPILING_STACK) {
                     return Err(self.too_deep());
                 }
                 let is_module = self.modules.iter().any(|module| module.address == stub.source.name);

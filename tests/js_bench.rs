@@ -56,7 +56,7 @@ fn mb(bytes: usize) -> f64 {
 fn run(path: &str) {
     let source = std::fs::read_to_string(path).unwrap();
     let here = 0u8;
-    let mut machine = js::library::new(&raw const here as usize - (24 << 20));
+    let mut machine = js::library::new(&raw const here as usize - std::env::var("STACK_KB").ok().and_then(|kb| kb.parse::<usize>().ok()).map_or(24 << 20, |kb| (kb - 96) << 10));
     machine.watch = Some(watch);
     let global = machine.global;
     machine.set_methods(global, &[("print", 1, |machine, call| {
@@ -115,6 +115,6 @@ fn run(path: &str) {
 fn main() {
     for path in std::env::args().skip(1) {
         LONGEST_PAUSE.store(0, Relaxed);
-        std::thread::Builder::new().stack_size(32 << 20).spawn(move || run(&path)).unwrap().join().unwrap();
+        std::thread::Builder::new().stack_size(std::env::var("STACK_KB").ok().and_then(|kb| kb.parse::<usize>().ok()).map_or(32 << 20, |kb| kb << 10)).spawn(move || run(&path)).unwrap().join().unwrap();
     }
 }
