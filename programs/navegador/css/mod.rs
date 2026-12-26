@@ -1146,6 +1146,8 @@ impl Styles {
                 continue;
             }
             let Some(value) = resolved(value, &names) else { continue };
+            // O tamanho já saiu do ciclo de cima, na ordem certa: aqui não o pode voltar atrás.
+            let size = look.letters.size;
             match &value[..] {
                 "inherit" => look.copy(name, parent),
                 "unset" | "revert" | "revert-layer" | "initial" if *name == "all" => {
@@ -1158,6 +1160,9 @@ impl Styles {
                     look.copy(name, &fresh);
                 }
                 value => _ = look.set(name, value, &units, base),
+            }
+            if matches!(*name, "font-size" | "font" | "all") {
+                look.letters.size = size;
             }
         }
         look.is_dressed &= usual < all.len();

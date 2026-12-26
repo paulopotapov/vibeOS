@@ -85,12 +85,15 @@ fn boxes_are_where_chromium_puts_them() {
         ("soltas", include_str!("paginas/estilos/soltas.html"), include_str!("paginas/estilos/soltas.txt")),
         ("tabelas", include_str!("paginas/estilos/tabelas.html"), include_str!("paginas/estilos/tabelas.txt")),
         ("tortas", include_str!("paginas/estilos/tortas.html"), include_str!("paginas/estilos/tortas.txt")),
+        ("conversa", include_str!("paginas/estilos/conversa.html"), include_str!("paginas/estilos/conversa.txt")),
+        ("entrada", include_str!("paginas/estilos/entrada.html"), include_str!("paginas/estilos/entrada.txt")),
+        ("componentes", include_str!("paginas/estilos/componentes.html"), include_str!("paginas/estilos/componentes.txt")),
     ];
     let mut wrong = Vec::new();
     for (name, source, theirs) in pages {
         // As bordas juntas das tabelas não se partem ao meio, e o que sobra reparte-se de outra maneira.
         // E as linhas com partes de um ponto vão empurrando as de baixo.
-        let most = match name { _ if std::env::var("JUSTO").is_ok() => 0, "tabelas" => 3, "letras" => 2, _ => 1 };
+        let most = match name { _ if std::env::var("JUSTO").is_ok() => 0, "tabelas" => 3, "letras" | "conversa" => 2, _ => 1 };
         let ours = told(source);
         let theirs: Vec<&str> = theirs.lines().collect();
         assert_eq!(ours.len(), theirs.len(), "{name}");

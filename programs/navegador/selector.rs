@@ -101,6 +101,8 @@ enum Part {
     Unsure,
     /// Uma janela da página que está por cima do resto.
     Modal,
+    /// Um `details` ou um `dialog` com `open`.
+    Open,
     Popped,
     Pseudo(Pseudo),
     /// Os que nunca acontecem aqui, como `:visited`.
@@ -310,6 +312,7 @@ impl Part {
             }
             Part::Unsure => node.name == "progress" && node.attribute("value").is_none(),
             Part::Modal => node.attribute(MODAL).is_some(),
+            Part::Open => matches!(&node.name[..], "details" | "dialog") && node.attribute("open").is_some(),
             Part::Popped => node.attribute(POPPED).is_some(),
             Part::Never | Part::Pseudo(_) => false,
         }
@@ -529,6 +532,7 @@ impl Reader<'_> {
             "placeholder-shown" => Part::Blank,
             "indeterminate" => Part::Unsure,
             "modal" => Part::Modal,
+            "open" => Part::Open,
             "popover-open" => Part::Popped,
             "visited" | "target" | "first-line" | "first-letter" | "autofill" | "fullscreen" | "host" | "user-invalid" | "user-valid" => Part::Never,
             _ => Part::Empty,

@@ -233,8 +233,9 @@ fn measure(value: f32, unit: &str, units: &Units) -> Option<Term> {
         "px" => fixed(value),
         "em" => points(value * units.em),
         "rem" => points(value * units.root),
-        // Aqui cada letra tem metade da altura de largura.
-        "ch" | "ex" => points(value * units.em / 2.0),
+        // Com as letras Liberation, o zero tem 0,556 do tamanho e o x quase 0,519.
+        "ch" => points(value * units.em * 0.556),
+        "ex" => points(value * units.em * 0.519),
         "lh" | "rlh" => points(value * units.em * 1.2),
         "vw" | "dvw" | "svw" | "lvw" | "vi" | "cqw" | "cqi" => points(value * width / 100.0),
         "vh" | "dvh" | "svh" | "lvh" | "vb" | "cqh" | "cqb" => points(value * height / 100.0),
@@ -410,7 +411,7 @@ fn color_at(text: &str, current: Color, depth: usize) -> Option<Color> {
         return color_at(parts(inside, b',').first()?, current, depth + 1);
     }
     if name == "color-mix" {
-        let [_, one, two] = parts(inside, b',')[..] else { return None };
+        let [space, one, two] = parts(inside, b',')[..] else { return None };
         let read = |text: &str| {
             let words = words(text);
             let share = words.iter().find_map(|word| word.strip_suffix('%')?.parse::<f32>().ok());
@@ -418,7 +419,8 @@ fn color_at(text: &str, current: Color, depth: usize) -> Option<Color> {
         };
         let ((a, share), (b, other)) = (read(one)?, read(two)?);
         let share = share.or(other.map(|other| 100.0 - other)).unwrap_or(50.0) / 100.0;
-        return Some(mix(a, b, share));
+        // Por omissão mistura-se em Oklab, e só em sRGB se for isso que se pede.
+        return Some(if space.contains("srgb") { mix(a, b, share) } else { mix_oklab(a, b, share) });
     }
     // Uma cor feita a partir de outra: `rgb(from cor r g b / 50%)`. Só se muda a transparência.
     if let Some(rest) = inside.strip_prefix("from ") {
@@ -536,6 +538,31 @@ pub fn mix(a: Color, b: Color, share: f32) -> Color {
     }
     let one = |shift: u32| ((a >> shift & 255) as f32 * own + (b >> shift & 255) as f32 * other) / alpha;
     dye(one(16), one(8), one(0), alpha)
+}
+
+/// A mesma mistura, mas com a luz e a cor em Oklab, que é onde a cor se mistura bem.
+fn mix_oklab(a: Color, b: Color, share: f32) -> Color {
+    let share = share.clamp(0.0, 1.0);
+    let (own, other) = ((a >> 24) as f32 / 255.0 * share, (b >> 24) as f32 / 255.0 * (1.0 - share));
+    let alpha = own + other;
+    if alpha <= 0.0 {
+        return CLEAR;
+    }
+    let (p, q) = (lab_of(a), lab_of(b));
+    let (wa, wb) = (own / alpha, other / alpha);
+    let [light, x, y] = [0, 1, 2].map(|at| p[at] * wa + q[at] * wb);
+    let [red, green, blue] = from_oklab(light, x, y);
+    dye(255.0 * red, 255.0 * green, 255.0 * blue, alpha)
+}
+
+/// As coordenadas de Oklab de uma cor (sem a transparência).
+fn lab_of(color: Color) -> [f32; 3] {
+    let [red, green, blue] = [16, 8, 0].map(|shift| uncurved((color >> shift & 255) as f32 / 255.0));
+    let root = |x: f32| maths::pow(f64::from(x.max(0.0)), 1.0 / 3.0) as f32;
+    let l = root(0.412_221_47 * red + 0.536_332_54 * green + 0.051_445_995 * blue);
+    let m = root(0.211_903_5 * red + 0.680_699_5 * green + 0.107_396_96 * blue);
+    let s = root(0.088_302_46 * red + 0.281_718_85 * green + 0.629_978_7 * blue);
+    [0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s, 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s, 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s]
 }
 
 fn named(name: &str, current: Color) -> Option<Color> {
