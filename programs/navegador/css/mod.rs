@@ -660,6 +660,10 @@ pub struct Styles {
     /// O aspeto de onde tudo começa, o que se decidiu de cada nó, e quantas letras havia.
     first: Option<Rc<Look>>,
     memo: Vec<Option<Memo>>,
+    /// As regras que servem a cada nó, e a soma de tudo o que os seletores leem: enquanto for a
+    /// mesma, não se procuram outra vez. É o caso quando só muda o texto de um parágrafo.
+    matches: Vec<Option<[Vec<u32>; PSEUDOS]>>,
+    matched_for: u64,
     loaded: usize,
     /// A página traz estilos dela.
     pub is_dressed: bool,
@@ -678,6 +682,45 @@ struct Memo {
     inline: String,
     hints: Vec<(&'static str, String)>,
     look: Rc<Look>,
+}
+
+/// A soma do que pode mudar as regras que servem a cada nó. O texto só conta onde os seletores
+/// o leem, que é o valor de partida de um campo.
+fn page_sum(document: &Document, now: &Now<'_>) -> u64 {
+    let mut total = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |value: u64| total = (total.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let text = |add: &mut dyn FnMut(u64), text: &str| {
+        add(text.len() as u64);
+        let mut words = text.as_bytes().chunks_exact(8);
+        for word in &mut words {
+            add(u64::from_le_bytes(word.try_into().unwrap_or_default()));
+        }
+        add(words.remainder().iter().fold(0, |word, byte| word << 8 | u64::from(*byte)));
+    };
+    for node in &document.nodes {
+        text(&mut add, &node.name);
+        add(node.parent.map_or(0, |parent| parent as u64 + 1));
+        add(node.form.map_or(0, |form| form as u64 + 1));
+        add(node.children.len() as u64);
+        node.children.iter().for_each(|child| add(*child as u64));
+        add(node.attributes.len() as u64);
+        for (name, value) in &node.attributes {
+            text(&mut add, name);
+            text(&mut add, value);
+        }
+        if node.name.is_empty() && node.parent.is_some_and(|parent| matches!(&document.nodes[parent].name[..], "textarea" | "option")) {
+            text(&mut add, &node.text);
+        }
+    }
+    for node in [now.focus, now.hover, now.active] {
+        add(node.map_or(0, |node| node as u64 + 1));
+    }
+    for (node, value) in now.values.into_iter().flatten() {
+        add(*node as u64);
+        add(u64::from(value.on));
+        text(&mut add, &value.text);
+    }
+    total
 }
 
 fn sum(text: &str) -> u64 {
@@ -867,6 +910,7 @@ impl Styles {
         }
         self.index = index;
         self.memo.clear();
+        self.matches.clear();
     }
 
     /// Se o rato ou o cursor chegarem a um destes nós, ou saírem de lá, o aspeto pode mudar.
@@ -956,8 +1000,14 @@ impl Styles {
         moves.is_still = view.is_paper;
         moves.begin(now.time);
         let mut memo = core::mem::take(&mut self.memo);
-        self.walk(document, 0, &mut looks, &mut moves, now, &view, &mut memo);
-        self.memo = memo;
+        let sum = page_sum(document, &now);
+        let mut matches = core::mem::take(&mut self.matches);
+        if core::mem::replace(&mut self.matched_for, sum) != sum {
+            matches.clear();
+        }
+        matches.resize_with(document.nodes.len(), || None);
+        self.walk(document, 0, &mut looks, &mut moves, now, &view, (&mut memo, &mut matches));
+        (self.memo, self.matches) = (memo, matches);
         moves.end();
         self.moves = before.unwrap_or(moves);
         looks
@@ -983,7 +1033,7 @@ impl Styles {
             *place = Some(new.clone());
             // As letras passam para o que está dentro.
             if old.letters != new.letters {
-                self.walk(document, *node, looks, &mut moves, now, &view, &mut Vec::new());
+                self.walk(document, *node, looks, &mut moves, now, &view, (&mut [], &mut []));
             }
         }
         self.moves = moves;
@@ -1011,7 +1061,7 @@ impl Styles {
 
     /// Decide o aspeto de tudo o que está dentro deste nó, que já tem o dele.
     #[allow(clippy::too_many_arguments)]
-    fn walk(&self, document: &Document, top: usize, looks: &mut Looks, moves: &mut Moves, now: Now<'_>, view: &View, memo: &mut [Option<Memo>]) {
+    fn walk(&self, document: &Document, top: usize, looks: &mut Looks, moves: &mut Moves, now: Now<'_>, view: &View, (memo, matches): (&mut [Option<Memo>], &mut [Option<[Vec<u32>; PSEUDOS]>])) {
         let places = Places::default();
         let now = Now { places: Some(&places), ..now };
         // Muitas etiquetas da mesma página têm exatamente o mesmo aspeto.
@@ -1040,7 +1090,11 @@ impl Styles {
             if element.name.is_empty() || element.name.starts_with('#') {
                 continue;
             }
-            let [own, extras @ ..] = self.matched(document, node, &above, now);
+            let found = match matches.get_mut(node) {
+                Some(place) => place.get_or_insert_with(|| self.matched(document, node, &above, now)).clone(),
+                None => self.matched(document, node, &above, now),
+            };
+            let [own, extras @ ..] = found;
             let inline = element.attribute("style").unwrap_or("");
             let hints = hints(document, node);
             let is_common = inline.is_empty() && hints.is_empty();
