@@ -28,6 +28,11 @@ pub fn file(origin: &str) -> Option<String> {
     (name.len() <= LONGEST).then_some(name)
 }
 
+/// O ficheiro das bases de dados de um site: o mesmo nome, com `.idb` no fim.
+pub fn database_file(origin: &str) -> Option<String> {
+    file(origin).map(|name| alloc::format!("{}.idb", &name[..name.len() - 4]))
+}
+
 /// Uma linha por cada coisa guardada: o nome, um Tab, e o que lá está.
 pub fn write(all: &BTreeMap<String, String>) -> String {
     let mut out = String::new();

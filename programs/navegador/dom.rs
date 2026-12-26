@@ -41,6 +41,7 @@ const DOM: &str = concat!(
     include_str!("dom/workers.js"),
     include_str!("dom/framed.js"),
     include_str!("dom/extras.js"),
+    include_str!("dom/database.js"),
     include_str!("dom/window.js"),
 );
 /// A espécie dos objetos que são nós da página.
@@ -152,6 +153,8 @@ pub struct World {
     pub cookies: Cookies,
     /// O que o site guarda para depois, e o que guarda só enquanto a janela está aberta.
     pub stored: [BTreeMap<String, String>; 2],
+    /// As bases de dados do site, como texto. `database.js` lê-as e volta a escrevê-las.
+    pub databases: String,
     /// O que é para depois mudou, e ainda não está no disco.
     pub is_unsaved: bool,
     pub wishes: Vec<Wish>,
@@ -866,6 +869,16 @@ const OUTSIDE: library::Methods<'static> = &[
         let (which, key) = (machine.argument(call, 0).is_true(), text(machine, call, 1)?);
         let page = world(machine);
         page.is_unsaved |= page.stored[usize::from(which)].remove(&key).is_some() && !which;
+        Ok(Value::Undefined)
+    }),
+    ("databases", 0, |machine, _| Ok(show(&world(machine).databases.clone()))),
+    ("keepDatabases", 1, |machine, call| {
+        let text = text(machine, call, 0)?;
+        let page = world(machine);
+        if page.databases != text {
+            page.databases = text;
+            page.is_unsaved = true;
+        }
         Ok(Value::Undefined)
     }),
     ("random", 0, |machine, _| {

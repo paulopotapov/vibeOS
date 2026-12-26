@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<script>
+  // Tudo em cadeia, um passo de cada vez, para que a ordem do que se diz seja sempre a mesma.
+  const say = (...all) => console.log(all.map((one) => (typeof one === "string" ? one : JSON.stringify(one))).join(" "));
+  const fails = (work) => { try { work(); return "sem erro"; } catch (thrown) { return thrown.name; } };
+  const cmp = (a, b) => indexedDB.cmp(a, b);
+
+  say("cmp", cmp(1, 2), cmp("a", "b"), cmp([1, 2], [1, 3]), cmp([1], [1, 0]), cmp(2, [0]), cmp(new Date(5), 9), cmp("z", new Date(5)), cmp(new Uint8Array([1]), "z"));
+  say("cmp erro", fails(() => cmp(NaN, 1)), fails(() => cmp({}, 1)));
+  say("range", IDBKeyRange.lowerBound(2).includes(2), IDBKeyRange.lowerBound(2, true).includes(2), IDBKeyRange.bound(1, 3).includes(3), IDBKeyRange.only("a").includes("b"));
+  say("range erro", fails(() => IDBKeyRange.bound(3, 1)));
+
+  let main;
+  const sayEvent = (label) => (event) => say(label, event.type, event.target.readyState ?? "", event.oldVersion ?? "", event.newVersion ?? "");
+  const openBase = (version, onUpgrade, next) => {
+    const request = indexedDB.open("base", version);
+    request.onupgradeneeded = (event) => {
+      say("upgrade", event.oldVersion, event.newVersion, event.target.transaction.mode);
+      onUpgrade(request.result, event.target.transaction);
+    };
+    request.onblocked = sayEvent("bloqueado");
+    request.onerror = (event) => say("abrir erro", event.target.error.name);
+    request.onsuccess = () => next(request.result);
+  };
+
+  // 1. Criar as lojas e os índices.
+  openBase(1, (db) => {
+    const people = db.createObjectStore("people", { keyPath: "id" });
+    people.createIndex("byName", "name");
+    db.createObjectStore("notes", { autoIncrement: true });
+    db.createObjectStore("kv");
+    say("lojas", db.objectStoreNames.length, [...db.objectStoreNames].join(","));
+  }, (db) => {
+    main = db;
+    main.onversionchange = (event) => { say("versionchange", event.oldVersion, event.newVersion); main.close(); };
+    say("nome", db.name, db.version, db.objectStoreNames.contains("kv"));
+    step2();
+  });
+
+  // 2. Escrever: chaves em linha, automáticas, e fora da linha.
+  const step2 = () => {
+    const tx = main.transaction(["people", "notes", "kv"], "readwrite");
+    say("modo", tx.mode, [...tx.objectStoreNames].join(","));
+    const people = tx.objectStore("people");
+    people.put({ id: 2, name: "Bea", tags: ["x"] }).onsuccess = (event) => say("put", event.target.result);
+    people.put({ id: 1, name: "Ana", age: 30 }).onsuccess = (event) => say("put", event.target.result);
+    people.put({ id: 3, name: "Ana", age: 25 });
+    const clash = people.add({ id: 1, name: "Outra" });
+    clash.onerror = (event) => { say("add erro", event.target.error.name); event.preventDefault(); };
+    const notes = tx.objectStore("notes");
+    notes.add("first").onsuccess = (event) => say("nota", event.target.result);
+    notes.add("second").onsuccess = (event) => say("nota", event.target.result);
+    notes.put({ a: 1 }, 10).onsuccess = (event) => say("nota", event.target.result);
+    notes.add("after").onsuccess = (event) => say("nota", event.target.result);
+    const kv = tx.objectStore("kv");
+    kv.put("v", [1, "x"]);
+    kv.put(5, "n");
+    kv.put(1, "n");
+    kv.put("dois", new Date(0));
+    kv.put("tres", "t");
+    kv.put("bytes", new Uint8Array([2]));
+    tx.oncomplete = () => { say("escrito"); step3(); };
+    tx.onabort = () => say("abortou", tx.error);
+  };
+
+  // 3. Ler: pontos, índices, intervalos, contagens.
+  const step3 = () => {
+    const tx = main.transaction("people");
+    const people = tx.objectStore("people");
+    people.get(1).onsuccess = (event) => say("get", event.target.result);
+    people.get(99).onsuccess = (event) => say("get inexistente", event.target.result);
+    people.getAll().onsuccess = (event) => say("todos", event.target.result.map((row) => row.id));
+    people.getAllKeys(IDBKeyRange.lowerBound(2)).onsuccess = (event) => say("chaves", event.target.result);
+    people.count(IDBKeyRange.bound(1, 2)).onsuccess = (event) => say("contagem", event.target.result);
+    const byName = people.index("byName");
+    byName.getAll("Ana").onsuccess = (event) => say("por nome", event.target.result.map((row) => row.id));
+    byName.getKey("Bea").onsuccess = (event) => say("chave do nome", event.target.result);
+    byName.count().onsuccess = (event) => say("nomes", event.target.result);
+    byName.getAllKeys().onsuccess = (event) => say("chaves de nomes", event.target.result);
+    tx.oncomplete = () => { say("lido"); step4(); };
+  };
+
+  // 4. Cursores, nos quatro sentidos, com atualizações.
+  const step4 = () => {
+    const tx = main.transaction(["people", "notes"], "readwrite");
+    const people = tx.objectStore("people");
+    people.openCursor(null, "prev").onsuccess = function (event) {
+      const cursor = event.target.result;
+      if (!cursor) return say("fim prev");
+      say("cursor", cursor.key, cursor.value.name, cursor.direction);
+      if (cursor.value.age) cursor.update({ ...cursor.value, age: cursor.value.age + 1 });
+      cursor.continue();
+    };
+    people.index("byName").openKeyCursor(null, "nextunique").onsuccess = (event) => {
+      const cursor = event.target.result;
+      if (cursor) { say("chave sem valor", cursor.key, cursor.primaryKey, cursor.value); cursor.continue(); }
+    };
+    people.index("byName").openCursor(IDBKeyRange.only("Ana")).onsuccess = (event) => {
+      const cursor = event.target.result;
+      if (cursor) { say("ana", cursor.primaryKey, cursor.value.age); cursor.advance(1); }
+    };
+    people.openCursor(IDBKeyRange.lowerBound(2)).onsuccess = (event) => {
+      const cursor = event.target.result;
+      if (cursor) { say("a partir de 2", cursor.key); if (cursor.key === 2) cursor.continue(3); else cursor.continue(); }
+    };
+    tx.objectStore("notes").openCursor(null, "prevunique").onsuccess = (event) => {
+      const cursor = event.target.result;
+      if (cursor) { say("nota", cursor.key, cursor.value); cursor.continue(); }
+    };
+    tx.oncomplete = () => { say("cursores feitos"); step5(); };
+  };
+
+  // 5. Apagar, e desfazer um cancelamento.
+  const step5 = () => {
+    const tx = main.transaction(["people", "notes"], "readwrite");
+    tx.objectStore("people").delete(2);
+    tx.objectStore("notes").delete(IDBKeyRange.upperBound(2));
+    tx.objectStore("people").count().onsuccess = (event) => say("depois de apagar", event.target.result);
+    tx.oncomplete = () => step6();
+  };
+  const step6 = () => {
+    const tx = main.transaction("people", "readwrite");
+    tx.objectStore("people").put({ id: 9, name: "Zed" });
+    tx.onabort = (event) => {
+      say("cancelada", event.type, tx.error);
+      const check = main.transaction("people").objectStore("people");
+      check.count().onsuccess = (event) => { say("depois do cancelamento", event.target.result); step7(); };
+    };
+    tx.abort();
+    say("depois de cancelar", fails(() => tx.objectStore("people")));
+  };
+
+  // 6. Erros que se apanham sem rebentar a transação.
+  const step7 = () => {
+    const tx = main.transaction("people", "readonly");
+    say("so leitura", fails(() => tx.objectStore("people").put({ id: 4 })));
+    say("loja de fora", fails(() => tx.objectStore("notes")));
+    say("sem chave", fails(() => main.transaction("kv", "readwrite").objectStore("kv").put(1)));
+    say("chave inválida", fails(() => main.transaction("kv", "readwrite").objectStore("kv").put(1, NaN)));
+    say("modo errado", fails(() => main.transaction("kv", "rw")));
+    say("sem lojas", fails(() => main.transaction([], "readonly")));
+    tx.oncomplete = () => step8();
+  };
+
+  // 7. Mudar a versão: a ligação velha fecha-se quando lhe pedem.
+  const step8 = () => {
+    openBase(2, (db, tx) => {
+      db.deleteObjectStore("kv");
+      db.createObjectStore("log", { autoIncrement: true });
+      tx.objectStore("people").createIndex("byAge", "age");
+      say("mudanças", [...db.objectStoreNames].join(","), fails(() => db.deleteObjectStore("nada")));
+    }, (db) => {
+      main = db;
+      say("versão", db.version, [...db.objectStoreNames].join(","));
+      step9();
+    });
+  };
+
+  // 8. Versão antiga, e apagar bases.
+  const step9 = () => {
+    const old = indexedDB.open("base", 1);
+    old.onerror = (event) => { say("versão antiga", event.target.error.name); step10(); };
+    old.onsuccess = () => say("não devia");
+  };
+  const step10 = () => {
+    const request = indexedDB.deleteDatabase("nao-existe");
+    request.onsuccess = (event) => { say("apagada", event.oldVersion, event.newVersion); step11(); };
+  };
+
+  // 9. Valores copiados e um cursor de outra loja.
+  const step11 = () => {
+    const obj = { id: 7, list: [1, 2], nested: { t: "a" } };
+    const tx = main.transaction(["people", "log"], "readwrite");
+    tx.objectStore("people").put(obj);
+    obj.nested.t = "mudado";
+    obj.list.push(3);
+    tx.objectStore("people").get(7).onsuccess = (event) => say("copia", event.target.result);
+    tx.objectStore("log").add({ at: 1 }).onsuccess = (event) => say("log", event.target.result);
+    tx.objectStore("log").add({ at: 2 }).onsuccess = (event) => say("log", event.target.result);
+    tx.oncomplete = () => step12();
+  };
+
+  // 10. Estimativa, pedidos de bloqueio, e o que o navegador diz.
+  const step12 = () => {
+    navigator.storage.estimate().then((estimate) => say("espaco", typeof estimate.quota, typeof estimate.usage));
+    navigator.storage.persisted().then((was) => say("persistido", was));
+    navigator.locks.request("trinco", (lock) => { say("trinco", lock.name, lock.mode); return 4; }).then((value) => say("valor", value));
+    navigator.locks.request("trinco", () => say("segundo trinco")).then(() => say("trinco libertado"));
+    navigator.locks.query().then((state) => say("ocupados", state.held.length, state.pending.length));
+    setTimeout(() => navigator.locks.request("solo", { ifAvailable: true }, (lock) => say("solo", lock)).then(() => say("solo feito")), 100);
+    say("base", fails(() => indexedDB.open("x", 0)));
+  };
+</script>
