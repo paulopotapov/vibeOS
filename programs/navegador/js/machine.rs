@@ -1097,12 +1097,8 @@ impl Machine {
                     self.replace(3, value);
                 }
                 Op::HasPrivate(key) => {
-                    // Os métodos privados estão no protótipo.
-                    let mut at = self.top().object();
-                    while let Some(object) = at.filter(|object| self.own(*object, key).is_none()) {
-                        at = self.heap[object].parent;
-                    }
-                    self.replace(1, at.is_some().into());
+                    let has = self.top().object().is_some_and(|object| self.own(object, key).is_some());
+                    self.replace(1, has.into());
                 }
                 Op::ToKey => {
                     if !matches!(self.top(), Value::Number(_) | Value::Text(_) | Value::Symbol(_) | Value::BigInt(_)) {

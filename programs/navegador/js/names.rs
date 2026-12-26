@@ -1,6 +1,5 @@
 //! Os nomes: cada nome diferente tem um número, e comparar dois nomes é comparar números.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::index::Index;
@@ -34,10 +33,6 @@ struct Name {
 pub struct Names {
     all: Vec<Name>,
     index: Index,
-    /// Um nome privado que se usa numa classe e é de outra à volta dela, e qual é o dela.
-    outer: BTreeMap<Key, Key>,
-    /// Quantos programas já se leram.
-    units: u32,
 }
 
 macro_rules! known {
@@ -91,7 +86,7 @@ pub const PRIVATE: char = '\u{1}';
 
 impl Names {
     pub fn new() -> Self {
-        let mut names = Self { all: Vec::new(), index: Index::default(), outer: BTreeMap::new(), units: 0 };
+        let mut names = Self { all: Vec::new(), index: Index::default() };
         KNOWN.iter().for_each(|text| _ = names.intern(&Text::from(*text)));
         for (text, _) in SYMBOLS {
             names.symbol(Text::from(&alloc::format!("Symbol.{text}")[..]));
@@ -145,41 +140,6 @@ impl Names {
     /// Símbolos e nomes privados: não aparecem a quem pede a lista dos nomes.
     pub fn is_secret(&self, key: Key) -> bool {
         self.is_symbol(key) || self.is_private(key)
-    }
-
-    /// Um número para cada programa que se lê.
-    pub fn unit(&mut self) -> u32 {
-        self.units += 1;
-        self.units
-    }
-
-    /// O nome privado `raw` da classe que começa em `class`. Duas classes podem ter o mesmo, e
-    /// até uma ser filha da outra: são coisas diferentes.
-    pub fn private(&mut self, raw: Key, unit: u32, class: usize) -> Key {
-        let text = self.text(raw).show();
-        self.intern(&Text::from(alloc::format!("{text}{PRIVATE}{unit}:{class}")))
-    }
-
-    pub fn set_outer(&mut self, inside: Key, outside: Key) {
-        self.outer.insert(inside, outside);
-    }
-
-    /// De quem é mesmo um nome privado.
-    pub fn owner(&self, mut key: Key) -> Key {
-        while let Some(outside) = self.outer.get(&key) {
-            key = *outside;
-        }
-        key
-    }
-
-    pub fn has_outer(&self) -> bool {
-        !self.outer.is_empty()
-    }
-
-    /// Um nome privado como se escreve.
-    pub fn show_private(&self, key: Key) -> Text {
-        let text = self.text(key).show();
-        Text::from(text.split(PRIVATE).nth(1).unwrap_or(""))
     }
 
     pub fn is_private(&self, key: Key) -> bool {

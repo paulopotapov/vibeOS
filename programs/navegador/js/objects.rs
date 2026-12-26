@@ -34,7 +34,7 @@ impl Machine {
             _ => return,
         };
         let text = match self.names.text(name) {
-            _ if self.names.is_private(name) => self.names.show_private(name),
+            text if self.names.is_private(name) => text.slice(1, text.len()),
             text if self.names.is_symbol(name) => format!("[{}]", text.show()).into(),
             text => text,
         };
@@ -582,11 +582,8 @@ impl Machine {
     }
 
     pub fn show_key(&self, key: Key) -> String {
-        if self.names.is_private(key) {
-            return self.names.show_private(key).show();
-        }
         let text = self.names.text(key).show();
-        if self.names.is_symbol(key) { format!("Symbol({text})") } else { text }
+        if self.names.is_symbol(key) { format!("Symbol({text})") } else { text.trim_start_matches(names::PRIVATE).into() }
     }
 
     // Os descritores: `{ value, writable, enumerable, configurable }`.
