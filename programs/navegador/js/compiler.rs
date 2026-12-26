@@ -110,6 +110,30 @@ pub struct Compiler<'a> {
 /// Uma coisa que não se consegue fazer: a mensagem.
 type Done<T = ()> = Result<T, String>;
 
+/// Junta os pares de instruções que mais se repetem.
+fn fuse(ops: &mut [Op]) {
+    let mut at = 0;
+    while at + 1 < ops.len() {
+        let fused = match (ops[at], ops[at + 1]) {
+            (Op::Local(slot), Op::Member(_)) => Some(Op::LocalMember(slot)),
+            (Op::Local(slot), Op::Local(_)) if !matches!(ops.get(at + 2), Some(Op::Member(_))) => Some(Op::LocalLocal(slot)),
+            (Op::Small(number), Op::Case(_)) => Some(Op::SmallCase(number)),
+            (Op::Constant(place), Op::Case(_)) => Some(Op::ConstantCase(place)),
+            (Op::Same, Op::JumpIfFalse(_)) => Some(Op::SameJump),
+            (Op::NotSame, Op::JumpIfFalse(_)) => Some(Op::NotSameJump),
+            (Op::Less, Op::JumpIfFalse(_)) => Some(Op::LessJump),
+            _ => None,
+        };
+        match fused {
+            Some(fused) => {
+                ops[at] = fused;
+                at += 2;
+            }
+            None => at += 1,
+        }
+    }
+}
+
 /// Compila agora uma função que se tinha deixado para depois.
 pub fn compile_lazy(stub: &Code, names: &mut Names, is_module: bool) -> Done<Rc<Code>> {
     let Some(pending) = &stub.lazy else { return Err("Not lazy".into()) };
@@ -219,6 +243,7 @@ impl<'a> Compiler<'a> {
         (code.params, code.locals) = (function.params.len() as u32, done.most);
         code.length = function.params.iter().take_while(|slot| slot.default.is_none()).count() as u32;
         (code.local_names, code.lines, code.calls) = (done.local_names, done.lines, done.calls);
+        fuse(&mut code.ops);
         code.ops.shrink_to_fit();
         code.constants.shrink_to_fit();
         code.functions.shrink_to_fit();

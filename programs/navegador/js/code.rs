@@ -33,6 +33,20 @@ pub enum Op {
     /// `[a, b, c, d]` fica `[d, a, b, c]`.
     UnderThree,
 
+    // Pares frequentes feitos de uma vez. Só se troca a primeira instrução: a segunda fica onde
+    // está, para se ler o que ela traz e para quem salte para lá.
+    /// `Local` e `Member`.
+    LocalMember(u32),
+    /// Dois `Local`.
+    LocalLocal(u32),
+    /// `Small` ou `Constant` e `Case`.
+    SmallCase(i32),
+    ConstantCase(u32),
+    /// Uma comparação e `JumpIfFalse`.
+    SameJump,
+    NotSameJump,
+    LessJump,
+
     // Variáveis.
     Local(u32),
     /// Pode ainda não ter valor.

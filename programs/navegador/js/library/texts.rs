@@ -633,7 +633,8 @@ impl Machine {
             Some(regex) => regex,
             None => {
                 let regex = Rc::new(Regex::new(source, flags).map_err(|text| self.error(Proto::SyntaxError, text))?);
-                if self.regexes.len() >= 64 {
+                // As aplicações têm mais de 64: cada falha aqui é compilar outra vez.
+                if self.regexes.len() >= 512 {
                     self.regexes.remove(0);
                 }
                 self.regexes.push(regex.clone());
