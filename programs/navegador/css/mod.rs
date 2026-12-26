@@ -1110,12 +1110,17 @@ impl Styles {
 
         let mut look = Look::new(&parent.letters);
         look.letters.names = names(&parent.letters.names, &all);
+        // O `color-scheme` deste nó (ou o de fora) diz o que o `light-dark()` escolhe.
+        if let Some((_, scheme, _)) = all.iter().rev().find(|(name, _, _)| *name == "color-scheme") {
+            look.letters.is_dark = scheme.split_ascii_whitespace().next() == Some("dark");
+        }
+        let dark = look.letters.is_dark;
         let names = look.letters.names.clone();
         // Primeiro o tamanho das letras, que as outras medidas podem depender dele.
         let above = view.units(parent.letters.size, root);
         for (name, value, _) in &all {
             if matches!(*name, "font-size" | "font" | "all") {
-                let Some(value) = resolved(value, &names) else { continue };
+                let Some(value) = resolved(value, &names).map(|value| scheme_pick(&value, dark)) else { continue };
                 let size = match (*name, &value[..]) {
                     (_, "inherit" | "unset") => Some(parent.letters.size),
                     (_, "initial" | "revert") => Some(view.size as f32),
@@ -1127,7 +1132,7 @@ impl Styles {
             }
             // A cor também, que os fundos e as bordas podem pedir a mesma.
             if matches!(*name, "color" | "all") {
-                let Some(value) = resolved(value, &names) else { continue };
+                let Some(value) = resolved(value, &names).map(|value| scheme_pick(&value, dark)) else { continue };
                 look.letters.color = match &value[..] {
                     "inherit" | "unset" | "revert" | "revert-layer" => parent.letters.color,
                     "initial" => 0xff00_0000,
@@ -1145,7 +1150,7 @@ impl Styles {
             if name.starts_with("--") || *name == "color" {
                 continue;
             }
-            let Some(value) = resolved(value, &names) else { continue };
+            let Some(value) = resolved(value, &names).map(|value| scheme_pick(&value, dark)) else { continue };
             // O tamanho já saiu do ciclo de cima, na ordem certa: aqui não o pode voltar atrás.
             let size = look.letters.size;
             match &value[..] {
@@ -1228,6 +1233,32 @@ fn names(outer: &Names, all: &[(&str, &str, &Rc<str>)]) -> Names {
         }
     }
     Rc::new(done)
+}
+
+/// O `light-dark(claro, escuro)` fica com um dos dois, conforme o esquema de cores do nó.
+fn scheme_pick(value: &str, dark: bool) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(at) = rest.find("light-dark(") {
+        out.push_str(&rest[..at]);
+        let inside = &rest[at + "light-dark(".len()..];
+        let mut open = 1;
+        let Some(end) = inside.bytes().position(|letter| {
+            open += i32::from(letter == b'(') - i32::from(letter == b')');
+            open == 0
+        }) else {
+            break;
+        };
+        let pair = parts(&inside[..end], b',');
+        match (pair.first(), pair.get(1)) {
+            (Some(light), Some(other)) => out.push_str(if dark { other.trim() } else { light.trim() }),
+            (Some(light), None) => out.push_str(light.trim()),
+            _ => {}
+        }
+        rest = &inside[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Um valor já com as variáveis trocadas pelo que valem.
