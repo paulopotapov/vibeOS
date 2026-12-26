@@ -62,6 +62,8 @@ pub const BRIDGE: Methods<'static> = &[
 /// Uma máquina sem página. `world` já traz o endereço dela.
 pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, world: World, name: &str) -> (Machine, Ref) {
     let (mut machine, bridge) = dom::start(floor, clock, zone, world);
+    #[cfg(not(test))]
+    machine.watch_memory(crate::system::memory_free);
     if let Err(thrown) = dom::ask(&mut machine, bridge, "asWorker", &[name.into()]) {
         machine.complain(&thrown);
     }

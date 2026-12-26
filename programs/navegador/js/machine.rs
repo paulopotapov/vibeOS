@@ -154,6 +154,9 @@ pub struct Machine {
     kinds: Vec<(&'static str, Text)>,
     /// Abaixo deste endereço já não há pilha do processador que chegue.
     pub floor: usize,
+    /// Quantos bytes o programa ainda pode pedir, e quantos nunca se gastam.
+    pub spare: fn() -> usize,
+    pub reserve: usize,
     /// Pergunta de vez em quando se é para parar.
     pub watch: Option<fn() -> bool>,
     pub ticks: u32,
@@ -184,6 +187,8 @@ const MOST_FRAMES: usize = 7000;
 const COMPILING_STACK: usize = 128 << 10;
 /// De quantas em quantas voltas se pergunta se é para parar.
 const TICKS: u32 = 20_000;
+/// A memória que tem de sobrar para o resto do Navegador: um `Vec` que dobra pede muita de uma vez.
+pub const MEMORY_RESERVE: usize = 48 << 20;
 
 impl Machine {
     /// Uma máquina sem nada lá dentro; `library::new` faz uma completa.
@@ -212,6 +217,8 @@ impl Machine {
             kinds: Vec::new(),
             floor,
             watch: None,
+            spare: || usize::MAX,
+            reserve: MEMORY_RESERVE,
             ticks: 0,
             is_stopped: false,
             unhandled: Vec::new(),
@@ -304,8 +311,12 @@ impl Machine {
     /// Um sítio onde tudo o que está vivo está à vista.
     fn rest(&mut self, mark: usize) -> Answer<()> {
         self.temps.truncate(mark);
-        if self.heap.fresh > self.heap.limit {
+        if self.heap.fresh > self.heap.limit || self.is_short() {
             self.collect();
+            // Nem deitando o lixo fora: a página pára antes de o programa morrer sem memória.
+            if self.is_short() {
+                self.is_stopped = true;
+            }
         }
         self.ticks += 1;
         if self.ticks > TICKS {
@@ -316,6 +327,23 @@ impl Machine {
         }
         if self.is_stopped {
             return Err(Value::Undefined);
+        }
+        Ok(())
+    }
+
+    fn is_short(&self) -> bool {
+        (self.spare)() < self.reserve
+    }
+
+    /// Antes de pedir muito de uma vez: um `RangeError` em vez de o programa morrer.
+    /// Diz-lhe como saber quanta memória há. Numa máquina pequena não se guarda tanta, ou nada corria.
+    pub fn watch_memory(&mut self, spare: fn() -> usize) {
+        (self.spare, self.reserve) = (spare, MEMORY_RESERVE.min(spare() / 6));
+    }
+
+    pub fn room(&mut self, bytes: usize) -> Answer<()> {
+        if bytes > 64 << 10 && (self.spare)().saturating_sub(self.reserve) < bytes {
+            return Err(self.range_error("Out of memory"));
         }
         Ok(())
     }
@@ -562,6 +590,12 @@ impl Machine {
     pub fn run(&mut self) -> Answer<Outcome> {
         let depth = self.frames.len();
         let mark = self.temps.len();
+        // Quem chama daqui sem ciclos (um `map`, um `from`) também tem de ver a memória.
+        if self.is_short() {
+            if let Err(thrown) = self.rest(mark) {
+                self.unwind(thrown, depth)?;
+            }
+        }
         loop {
             match self.steps(mark) {
                 Ok(outcome) => {
@@ -1108,7 +1142,10 @@ impl Machine {
                     save!();
                     let source = self.under(0);
                     let list = self.under(1).object();
+                    let mut at = 0;
                     self.each(&source, |machine, value| {
+                        machine.room_for_item(at)?;
+                        at += 1;
                         if let Some(Class::Array(items)) = list.map(|list| &mut machine.heap[list].class) {
                             items.push(value);
                         }
@@ -1221,6 +1258,7 @@ impl Machine {
                     for at in from..self.stack.len() {
                         let value = self.stack[at].clone();
                         let text = self.to_text(&value)?;
+                        self.room(4 * (text.len() + whole.as_ref().map_or(0, Text::len)))?;
                         whole = Some(whole.map_or_else(|| text.clone(), |whole| whole.concat(&text)));
                     }
                     self.replace(count as usize, whole.unwrap_or_else(|| "".into()).into());
@@ -1295,7 +1333,7 @@ impl Machine {
                 Op::Jump(target) => pc = target as usize,
                 Op::Loop(target) => {
                     pc = target as usize;
-                    if self.heap.fresh > self.heap.limit || self.ticks >= TICKS || self.is_stopped {
+                    if self.heap.fresh > self.heap.limit || self.ticks >= TICKS || self.is_stopped || self.is_short() {
                         save!();
                         self.rest(mark)?;
                     }
@@ -1342,7 +1380,7 @@ impl Machine {
                         _ => None,
                     };
                     if self.enter(count, target, false)? {
-                        if self.heap.fresh > self.heap.limit {
+                        if self.heap.fresh > self.heap.limit || self.is_short() {
                             self.rest(mark)?;
                         }
                         switch!();

@@ -274,6 +274,12 @@ impl PartialOrd for Text {
 pub struct Builder(Vec<u16>);
 
 impl Builder {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Builder {
     pub fn push(&mut self, unit: u16) {
         self.0.push(unit);
     }

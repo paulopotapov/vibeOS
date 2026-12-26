@@ -2595,3 +2595,34 @@ fn selectors_find_what_browsers_find() {
         assert_eq!(selector::Selector::parse(wrong), None, "{wrong}");
     }
 }
+
+
+
+/// Uma página que pede de mais leva um `RangeError` ou é parada, e o programa continua.
+#[test]
+fn greedy_javascript_is_refused_or_stopped() {
+    std::thread::Builder::new().stack_size(32 << 20).spawn(|| {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SPARE: AtomicUsize = AtomicUsize::new(100 << 20);
+        let here = 0u8;
+        let mut machine = js::library::new(&raw const here as usize - (24 << 20));
+        machine.watch_memory(|| SPARE.load(Ordering::Relaxed));
+        let mut ask = |source: &str| {
+            let value = machine.eval("t", source);
+            let value = value.unwrap_or_else(|thrown| thrown);
+            (machine.to_text(&value).map(|text| text.show()).unwrap_or_default(), machine.is_stopped)
+        };
+        let refused = "var say = f => { try { f(); return 'ok' } catch (e) { return e.name } };\
+            var deep = JSON.parse.bind(null, '['.repeat(100000) + ']'.repeat(100000));\
+            var endless = { [Symbol.iterator]() { return this }, next() { return { done: false, value: 1 } } };\
+            [say(() => new ArrayBuffer(90 << 20)), say(() => 'x'.repeat(3e7)), say(() => ''.padEnd(3e7)), say(() => new Uint8Array(1e8)),\
+             say(() => Array.from(endless, () => { throw new TypeError })), say(() => [...endless]), say(() => Array.from(endless)),\
+             say(function again() { again() }), say(deep), say(() => new RegExp('('.repeat(100000) + ')'.repeat(100000)).test('')),\
+             say(() => eval('['.repeat(100000) + ']'.repeat(100000)))].join()";
+        let (said, is_stopped) = ask(refused);
+        assert_eq!(said, "RangeError,RangeError,RangeError,RangeError,TypeError,RangeError,RangeError,RangeError,RangeError,SyntaxError,SyntaxError");
+        assert!(!is_stopped);
+        SPARE.store(1 << 20, Ordering::Relaxed);
+        assert!(ask("var all = []; for (;;) all.push({});").1);
+    }).unwrap().join().unwrap();
+}

@@ -517,6 +517,7 @@ impl Browser {
         self.lend(&mut world);
         let floor = system::stack_limit() + SPARE_STACK;
         let (mut machine, bridge) = dom::start(floor, clock, system::local, world);
+        machine.watch_memory(system::memory_free);
         machine.watch = Some(is_enough);
         self.page.hall = dom::world(&mut machine).hall.clone();
         self.lend(dom::world(&mut machine));

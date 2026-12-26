@@ -75,6 +75,7 @@ fn pad(machine: &mut Machine, call: &Call, is_start: bool) -> Answer {
     if length <= text.len() || filler.is_empty() {
         return Ok(text.into());
     }
+    machine.room(4 * length)?;
     let missing = length - text.len();
     let mut out = Builder::default();
     if !is_start {
@@ -411,6 +412,7 @@ const METHODS: Methods = &[
             let count = number::show(count);
             return Err(machine.range_error(format!("Invalid count value: {count}")));
         }
+        machine.room(4 * count as usize * text.len())?;
         let mut out = Builder::default();
         (0..count as usize).for_each(|_| out.add(&text));
         Ok(out.finish().into())

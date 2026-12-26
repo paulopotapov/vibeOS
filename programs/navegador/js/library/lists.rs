@@ -205,6 +205,12 @@ pub fn join(machine: &mut Machine, object: Ref, separator: &Text) -> Answer<Text
         if at > 0 {
             out.add(separator);
         }
+        if at % 1024 == 0 {
+            if let Err(thrown) = machine.room(4 * out.len() + (1 << 20)) {
+                result = Err(thrown);
+                break;
+            }
+        }
         let text = machine.get(object, Key::at(at as u32)).and_then(|value| if value.is_nothing() { Ok(None) } else { machine.to_text(&value).map(Some) });
         match text {
             Ok(text) => text.iter().for_each(|text| out.add(text)),
@@ -572,21 +578,24 @@ pub fn install(machine: &mut Machine) {
                     let what = machine.preview(&source);
                     return Err(machine.type_error(format!("{what} is not iterable")));
                 }
-                let can_iterate = !machine.get_of(&source, names::ITERATOR)?.is_nothing();
-                let list = if can_iterate {
-                    machine.collect_all(&source)?
-                } else {
-                    let items = machine.items(&source)?;
-                    machine.list(items)
-                };
                 if !function.is_undefined() {
                     machine.need_function(&function)?;
-                    for at in 0..machine.length(list)? {
-                        let value = machine.get(list, Key::at(at as u32))?;
-                        let value = machine.call(&function, &this, &[value, at.into()])?;
-                        if let Class::Array(items) = &mut machine.heap[list].class {
-                            items[at] = value;
-                        }
+                }
+                let map = |machine: &mut Machine, value: Value, at: usize| if function.is_undefined() { Ok(value) } else { machine.call(&function, &this, &[value, at.into()]) };
+                let list = machine.list(Vec::new());
+                if !machine.get_of(&source, names::ITERATOR)?.is_nothing() {
+                    let mut at = 0;
+                    machine.each(&source, |machine, value| {
+                        machine.room_for_item(at)?;
+                        let value = map(machine, value, at)?;
+                        machine.push_to(list, value);
+                        at += 1;
+                        Ok(true)
+                    })?;
+                } else {
+                    for (at, value) in machine.items(&source)?.into_iter().enumerate() {
+                        let value = map(machine, value, at)?;
+                        machine.push_to(list, value);
                     }
                 }
                 Ok(list.into())

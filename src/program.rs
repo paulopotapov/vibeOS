@@ -306,6 +306,13 @@ impl Program {
         (CODE as u64..self.code_end as u64).contains(&start).then_some(start..self.code_end as u64)
     }
 
+    /// Quantos bytes ainda se lhe dão: até ao limite dele, e sem tirar ao kernel o que é dele.
+    pub fn room(&self) -> usize {
+        let left = limit().saturating_sub(self.space.size() / PAGE) * PAGE;
+        let usage = memory::usage();
+        left.min(usage.capacity.saturating_sub(usage.used + (8 << 20)))
+    }
+
     /// Mais memória para o programa. Devolve onde começa.
     pub fn grow(&mut self, bytes: usize) -> Option<usize> {
         let count = self.allowed(bytes)?;

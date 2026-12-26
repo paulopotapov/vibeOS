@@ -287,11 +287,22 @@ impl Machine {
     /// Tudo o que ele dá, numa lista.
     pub fn collect_all(&mut self, source: &Value) -> Answer<Ref> {
         let list = self.list(Vec::new());
+        let mut at = 0;
         self.each(source, |machine, value| {
+            machine.room_for_item(at)?;
+            at += 1;
             machine.push_to(list, value);
             Ok(true)
         })?;
         Ok(list)
+    }
+
+    /// Um iterador que nunca acaba enche a memória sem que ciclo nenhum dê por isso.
+    pub fn room_for_item(&mut self, at: usize) -> Answer<()> {
+        if at >= super::objects::LONGEST || at % 1024 == 0 && (self.spare)() < self.reserve {
+            return Err(self.range_error("Invalid array length"));
+        }
+        Ok(())
     }
 
     pub fn push_to(&mut self, list: Ref, value: Value) {
