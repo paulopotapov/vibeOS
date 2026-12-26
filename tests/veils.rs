@@ -110,7 +110,7 @@ fn blurs_are_close_to_the_slow_ones() {
         for beyond in [Beyond::Nothing, Beyond::Mirror] {
             let theirs = slow(&pixels, size, sigma, beyond);
             let mut ours = pixels.clone();
-            fog(&mut ours, (size.0 as usize, size.1 as usize), sigma as f32, beyond);
+            fog(&mut ours, (size.0 as usize, size.1 as usize), sigma as f32, beyond, [&[], &[]]);
             // Nas beiras a folha pequena não calha certa com a grande: aí conta só a média.
             let edge = if sigma < 4.0 { 0 } else { (sigma * 2.0) as i32 };
             let inside = Area { x: edge, y: edge, w: size.0 - 2 * edge, h: size.1 - 2 * edge };

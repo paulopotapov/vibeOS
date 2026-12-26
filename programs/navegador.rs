@@ -851,9 +851,9 @@ impl Browser {
             self.draw();
             self.is_old = false;
         }
-        // Numa página pesada, metade do tempo fica sempre para o resto.
+        // Numa página pesada, um terço do tempo fica sempre para o resto.
         let now = system::time();
-        self.next_move = now + (now - began).max(if is_near { MOVE } else { FAR_MOVE });
+        self.next_move = now + ((now - began) / 2).max(if is_near { MOVE } else { FAR_MOVE });
         self.tell_moves();
     }
 

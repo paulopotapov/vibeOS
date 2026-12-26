@@ -28,19 +28,22 @@ pub enum Beyond {
 }
 
 /// Desfoca uma folha. Um borrão largo faz-se numa mais pequena, que dá o mesmo e é muito mais
-/// depressa.
-pub fn fog(pixels: &mut Vec<u32>, (w, h): (usize, usize), sigma: f32, beyond: Beyond) {
+/// depressa, e as mudanças de cor que houver antes e depois dele também se fazem nessa.
+pub fn fog(pixels: &mut Vec<u32>, (w, h): (usize, usize), sigma: f32, beyond: Beyond, [before, after]: [&[Dye]; 2]) {
     let sigma = sigma.min(MAX_SIGMA);
+    let dye = |dots: &mut [u32], dyes: &[Dye]| dyes.iter().for_each(|dye| dye_row(dots, dye));
     if sigma < 0.1 || w == 0 || h == 0 {
-        return;
+        dye(pixels, before);
+        return dye(pixels, after);
     }
     let mut times = 1;
     while sigma >= 4.0 * times as f32 {
         times *= 2;
     }
     if times == 1 {
+        dye(pixels, before);
         *pixels = smeared(pixels, w, h, sigma, beyond);
-        return;
+        return dye(pixels, after);
     }
     let (mut small, mut wide, mut tall) = (Vec::new(), w, h);
     let mut done = 1;
@@ -51,7 +54,9 @@ pub fn fog(pixels: &mut Vec<u32>, (w, h): (usize, usize), sigma: f32, beyond: Be
     }
     // Encolher e voltar a aumentar também desfoca um bocadinho, que se desconta.
     let part = sigma / times as f32;
-    let small = smeared(&small, wide, tall, sqrt32(part * part - 0.25), beyond);
+    dye(&mut small, before);
+    let mut small = smeared(&small, wide, tall, sqrt32(part * part - 0.25), beyond);
+    dye(&mut small, after);
     // Cada ponto fica entre quatro da folha pequena, e contam mais os que estão mais perto.
     let whole = 2 * times;
     let place = |at: usize, count: usize| match (2 * at + 1).checked_sub(times) {
@@ -159,19 +164,28 @@ pub fn spill(filters: &[Filter]) -> i32 {
 
 /// Faz uma lista de filtros a uma folha, pela ordem.
 pub fn filter(pixels: &mut Vec<u32>, (w, h): (usize, usize), filters: &[Filter], beyond: Beyond) {
-    for filter in filters {
+    // As mudanças de cor seguidas, a partir desta.
+    let dyes = |from: usize| filters[from..].iter().map_while(Filter::dye).collect::<Vec<Dye>>();
+    let mut at = 0;
+    while at < filters.len() {
+        let before = dyes(at);
+        at += before.len();
+        let filter = filters.get(at);
+        at += 1;
+        if let Some(Filter::Blur(sigma)) = filter {
+            let after = dyes(at);
+            at += after.len();
+            fog(pixels, (w, h), *sigma, beyond, [&before, &after]);
+            continue;
+        }
+        before.iter().for_each(|dye| dye_row(pixels, dye));
         match filter {
-            Filter::Blur(sigma) => fog(pixels, (w, h), *sigma, beyond),
-            Filter::Opacity(part) => {
+            Some(Filter::Opacity(part)) => {
                 let cover = vec![(part * 255.0 + 0.5) as u8; w];
                 pixels.chunks_mut(w.max(1)).for_each(|row| thin_row(row, &cover));
             }
-            Filter::Drop(shadow) => drop_shadow(pixels, (w, h), shadow),
-            _ => {
-                if let Some(dye) = filter.dye() {
-                    dye_row(pixels, &dye);
-                }
-            }
+            Some(Filter::Drop(shadow)) => drop_shadow(pixels, (w, h), shadow),
+            _ => {}
         }
     }
 }

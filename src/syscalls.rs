@@ -582,15 +582,7 @@ fn peek(program: &mut Program, area: Rect, address: u64, len: u64) -> Answer {
 
 /// Copia pontos para a memória do programa.
 fn give_dots(program: &mut Program, pixels: &[u32], address: u64) -> Result<(), i64> {
-    let mut row = Vec::with_capacity(PAGE_OF_DOTS.min(pixels.len()) * 4);
-    for (at, dots) in pixels.chunks(PAGE_OF_DOTS).enumerate() {
-        row.clear();
-        row.extend(dots.iter().flat_map(|dot| dot.to_le_bytes()));
-        let start = (address as usize).checked_add(at * PAGE_OF_DOTS * 4).ok_or(BAD_ARGUMENT)?;
-        program.space.write(start, &row).ok_or(BAD_ARGUMENT)?;
-    }
-    Ok(())
+    // Os números guardam-se com o byte de baixo primeiro, tal como o programa os lê.
+    let bytes = unsafe { core::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), pixels.len() * 4) };
+    program.space.write(address as usize, bytes).ok_or(BAD_ARGUMENT)
 }
-
-/// Quantos pontos se copiam de cada vez para o programa.
-const PAGE_OF_DOTS: usize = 1024;
