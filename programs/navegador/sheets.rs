@@ -353,24 +353,28 @@ impl Browser {
         self.page.arrange(self.view(), self.felt);
     }
 
-    /// Vai buscar as folhas de estilo que faltam a esta página. Devolve os nós que as pediram.
-    pub fn load_sheets(&mut self, page: &mut Page) -> Vec<usize> {
+    /// Vai buscar as folhas de estilo que faltam a esta página.
+    pub fn load_sheets(&mut self, page: &mut Page) {
         let missing = page.missing_sheets(&self.view());
+        self.fetch_sheets(missing).into_iter().for_each(|(node, address, sheet)| page.styles.add(node, &address, sheet));
+    }
+
+    /// As folhas, com o endereço de cada uma. As que não vieram também, vazias, para não se
+    /// pedirem outra vez.
+    fn fetch_sheets(&mut self, missing: Vec<(usize, Place)>) -> Vec<(usize, String, Rc<css::Sheet>)> {
         if missing.is_empty() {
             return Vec::new();
         }
         self.status = String::from("A carregar o aspeto da página. Escape para a ver sem ele.");
         self.draw();
         let mut gave_up = false;
-        for (node, place) in &missing {
-            let address = place.show();
-            // O que não veio também fica, vazio, para não se pedir outra vez.
-            let sheet = if gave_up { None } else { self.find_sheet(place, &mut gave_up) };
-            page.styles.add(*node, &address, sheet.unwrap_or_default());
-        }
+        let sheets = missing.into_iter().map(|(node, place)| {
+            let sheet = if gave_up { None } else { self.find_sheet(&place, &mut gave_up) };
+            (node, place.show(), sheet.unwrap_or_default())
+        }).collect();
         self.status.clear();
         self.is_old = true;
-        missing.into_iter().map(|(node, _)| node).collect()
+        sheets
     }
 
     fn find_sheet(&mut self, place: &Place, gave_up: &mut bool) -> Option<Rc<Sheet>> {
@@ -427,14 +431,12 @@ impl Browser {
 
     /// Os programas da página podem ter pedido folhas novas.
     pub fn add_sheets(&mut self) {
-        let mut page = core::mem::replace(&mut self.page, Page::new(Place::Home, Document::parse("")));
-        // Enquanto não chegam continua a ver-se a página como estava.
-        core::mem::swap(&mut page.layout, &mut self.page.layout);
-        (self.page.scroll, self.page.trail) = (page.scroll, page.trail.clone());
-        let nodes = self.load_sheets(&mut page);
-        core::mem::swap(&mut page.layout, &mut self.page.layout);
-        self.page = page;
-        if !nodes.is_empty() {
+        // A página fica onde está: enquanto se espera, ainda se desenha.
+        let missing = self.page.missing_sheets(&self.view());
+        let sheets = self.fetch_sheets(missing);
+        if !sheets.is_empty() {
+            let nodes = sheets.iter().map(|(node, ..)| *node).collect();
+            sheets.into_iter().for_each(|(node, address, sheet)| self.page.styles.add(node, &address, sheet));
             self.arrange_around(self.page.scroll);
             self.tell_sheets(nodes);
         }

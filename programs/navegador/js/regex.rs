@@ -44,33 +44,9 @@ enum One {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Set {
     ranges: Vec<(u32, u32)>,
-    kinds: Vec<(Category, bool)>,
     is_negated: bool,
     /// As respostas para as letras mais usadas, já feitas.
     quick: u128,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Category {
-    Letter,
-    Upper,
-    Lower,
-    Number,
-    Digit,
-    Space,
-    Mark,
-    Punctuation,
-    Symbol,
-    Emoji,
-    Latin,
-    Greek,
-    Cyrillic,
-    Han,
-    Kana,
-    Arabic,
-    Hebrew,
-    Any,
-    Word,
 }
 
 #[derive(Clone)]
@@ -438,8 +414,8 @@ impl Reader<'_> {
                 }
                 let name = String::from_utf16_lossy(&self.text[start..self.at]);
                 self.at += 1;
-                let kind = category(&name).ok_or("Invalid property name")?;
-                return Ok(Some(Set { kinds: Vec::from([(kind, letter == 'P')]), ..Set::default() }.ready(self.flags.ignores_case)));
+                let ranges = property(&name).ok_or("Invalid property name")?;
+                return Ok(Some(Set { ranges, is_negated: letter == 'P', ..Set::default() }.ready(self.flags.ignores_case)));
             }
             _ => return Ok(None),
         };
@@ -551,7 +527,6 @@ impl Reader<'_> {
             return Ok(Some(45));
         }
         let Some(class) = self.class_escape()? else { return self.letter_escape().map(Some) };
-        set.kinds.extend(class.kinds.iter().copied());
         if class.is_negated {
             // Tudo o que fica entre uns e outros.
             let mut from = 0;
@@ -569,58 +544,51 @@ impl Reader<'_> {
     }
 }
 
-fn category(name: &str) -> Option<Category> {
-    let value = name.split_once('=').map_or(name, |(_, value)| value);
-    Some(match value {
-        "L" | "Letter" | "Alphabetic" | "Alpha" | "ID_Start" | "IDS" | "XID_Start" => Category::Letter,
-        "Lu" | "Uppercase_Letter" | "Uppercase" | "Upper" | "Lt" => Category::Upper,
-        "Ll" | "Lowercase_Letter" | "Lowercase" | "Lower" => Category::Lower,
-        "N" | "Number" | "Nl" | "No" => Category::Number,
-        "Nd" | "Decimal_Number" | "digit" => Category::Digit,
-        "White_Space" | "space" | "Z" | "Zs" | "Separator" | "Space_Separator" => Category::Space,
-        "M" | "Mark" | "Mn" | "Mc" | "Nonspacing_Mark" | "Diacritic" => Category::Mark,
-        "P" | "Punctuation" | "punct" | "Pd" | "Ps" | "Pe" | "Po" | "Pc" => Category::Punctuation,
-        "S" | "Symbol" | "Sm" | "Sc" | "Sk" | "So" => Category::Symbol,
-        "Emoji" | "Emoji_Presentation" | "Extended_Pictographic" | "RGI_Emoji" => Category::Emoji,
-        "Latin" | "Latn" => Category::Latin,
-        "Greek" | "Grek" => Category::Greek,
-        "Cyrillic" | "Cyrl" => Category::Cyrillic,
-        "Han" | "Hani" => Category::Han,
-        "Hiragana" | "Katakana" => Category::Kana,
-        "Arabic" | "Arab" => Category::Arabic,
-        "Hebrew" | "Hebr" => Category::Hebrew,
-        "Any" => Category::Any,
-        "ID_Continue" | "IDC" | "XID_Continue" => Category::Word,
-        _ => return None,
-    })
-}
+/// As letras de cada propriedade do Unicode. É o `tools/unicode.mjs` que o faz.
+static PROPERTIES: &[u8] = include_bytes!("unicode.bin");
 
-impl Category {
-    fn has(self, code: u32) -> bool {
-        let Some(letter) = char::from_u32(code) else { return self == Category::Any };
-        let within = |ranges: &[(u32, u32)]| ranges.iter().any(|(low, high)| (*low..=*high).contains(&code));
-        match self {
-            Category::Letter => letter.is_alphabetic(),
-            Category::Upper => letter.is_uppercase(),
-            Category::Lower => letter.is_lowercase(),
-            Category::Number => letter.is_numeric(),
-            Category::Digit => letter.is_numeric() && (code < 128 || !within(&[(0xb2, 0xbe), (0x2070, 0x218f), (0x2460, 0x24ff)])),
-            Category::Space => letter.is_whitespace(),
-            Category::Mark => within(&[(0x300, 0x36f), (0x483, 0x489), (0x591, 0x5c7), (0x610, 0x61a), (0x64b, 0x65f), (0x1ab0, 0x1aff), (0x1dc0, 0x1dff), (0x20d0, 0x20ff), (0xfe00, 0xfe0f), (0xfe20, 0xfe2f)]),
-            Category::Punctuation => within(&[(0x21, 0x23), (0x25, 0x2a), (0x2c, 0x2f), (0x3a, 0x3b), (0x3f, 0x40), (0x5b, 0x5d), (0x5f, 0x5f), (0x7b, 0x7b), (0x7d, 0x7d), (0xa1, 0xa1), (0xa7, 0xa7), (0xab, 0xab), (0xb6, 0xb7), (0xbb, 0xbb), (0xbf, 0xbf), (0x2010, 0x2027), (0x2030, 0x205e), (0x3001, 0x3003), (0x3008, 0x3011)]),
-            Category::Symbol => within(&[(0x24, 0x24), (0x2b, 0x2b), (0x3c, 0x3e), (0x5e, 0x5e), (0x60, 0x60), (0x7c, 0x7c), (0x7e, 0x7e), (0xa2, 0xa6), (0xa8, 0xa9), (0xac, 0xac), (0xae, 0xb1), (0xb4, 0xb4), (0xd7, 0xd7), (0xf7, 0xf7), (0x20a0, 0x20c0), (0x2100, 0x214f), (0x2190, 0x23ff), (0x2500, 0x27bf), (0x1f300, 0x1faff)]),
-            Category::Emoji => within(&[(0x203c, 0x203c), (0x2049, 0x2049), (0x2122, 0x2122), (0x2139, 0x2139), (0x2194, 0x21aa), (0x231a, 0x23ff), (0x25aa, 0x25fe), (0x2600, 0x27bf), (0x2934, 0x2935), (0x2b05, 0x2b55), (0x1f000, 0x1faff)]),
-            Category::Latin => letter.is_alphabetic() && within(&[(0x41, 0x24f), (0x1e00, 0x1eff), (0xff21, 0xff5a)]),
-            Category::Greek => within(&[(0x370, 0x3ff), (0x1f00, 0x1fff)]),
-            Category::Cyrillic => within(&[(0x400, 0x52f), (0x1c80, 0x1c8f), (0x2de0, 0x2dff), (0xa640, 0xa69f)]),
-            Category::Han => within(&[(0x2e80, 0x2fd5), (0x3005, 0x3007), (0x3021, 0x3029), (0x3400, 0x4dbf), (0x4e00, 0x9fff), (0xf900, 0xfaff), (0x2_0000, 0x3_ffff)]),
-            Category::Kana => within(&[(0x3041, 0x30ff), (0x31f0, 0x31ff), (0xff66, 0xff9d)]),
-            Category::Arabic => within(&[(0x600, 0x6ff), (0x750, 0x77f), (0x8a0, 0x8ff), (0xfb50, 0xfdff), (0xfe70, 0xfeff)]),
-            Category::Hebrew => within(&[(0x591, 0x5f4), (0xfb1d, 0xfb4f)]),
-            Category::Any => true,
-            Category::Word => letter.is_alphanumeric() || code == 95 || Category::Mark.has(code),
+/// As letras que têm uma propriedade: `L`, `Script=Greek`, `Emoji`...
+fn property(name: &str) -> Option<Vec<(u32, u32)>> {
+    let wanted = match name.split_once('=') {
+        Some(("gc" | "General_Category", value)) => String::from(value),
+        Some(("sc" | "Script", value)) => ["sc=", value].concat(),
+        Some(("scx" | "Script_Extensions", value)) => ["scx=", value].concat(),
+        Some(_) => return None,
+        // Os bonecos de várias letras juntas não cabem num conjunto: ficam as letras deles.
+        None if matches!(name, "RGI_Emoji" | "Basic_Emoji") => String::from("Emoji_Presentation"),
+        None => String::from(name),
+    };
+    let mut rest = PROPERTIES;
+    let number = |rest: &mut &[u8]| {
+        let (mut value, mut shift) = (0, 0);
+        while let Some((byte, more)) = rest.split_first() {
+            *rest = more;
+            value |= u32::from(byte & 127) << shift;
+            shift += 7;
+            if byte & 128 == 0 {
+                break;
+            }
+        }
+        value
+    };
+    while let Some(end) = rest.iter().position(|byte| *byte == 10) {
+        let is_it = rest[..end].split(|byte| *byte == b'|').any(|one| one == wanted.as_bytes());
+        rest = &rest[end + 1..];
+        let count = number(&mut rest);
+        let mut ranges = Vec::with_capacity(if is_it { count as usize / 2 } else { 0 });
+        let mut at = 0;
+        for _ in 0..count / 2 {
+            let low = at + number(&mut rest);
+            at = low + number(&mut rest);
+            if is_it {
+                ranges.push((low, at - 1));
+            }
+        }
+        if is_it {
+            return Some(ranges);
         }
     }
+    None
 }
 
 /// A mesma letra em maiúscula, para comparar sem olhar ao tamanho.
@@ -665,7 +633,9 @@ impl Set {
     }
 
     fn search(&self, code: u32) -> bool {
-        let found = self.ranges.iter().any(|(low, high)| (*low..=*high).contains(&code)) || self.kinds.iter().any(|(kind, is_negated)| kind.has(code) != *is_negated);
+        // Estão por ordem e não se tocam.
+        let after = self.ranges.partition_point(|(low, _)| *low <= code);
+        let found = after > 0 && code <= self.ranges[after - 1].1;
         found != self.is_negated
     }
 
