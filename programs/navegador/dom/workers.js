@@ -33,7 +33,7 @@
       const to = this.#other;
       if (!to) return;
       const [copy, ports] = cloneLocal(data, transfer);
-      later(() => MessagePort.hear(to, copy, ports));
+      later(() => hearPort(to, copy, ports));
     }
     start() {}
     close() { this.#isOpen = false; }
