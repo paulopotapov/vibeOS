@@ -198,10 +198,18 @@ def run(qemu: str, image: str, folder: str) -> None:
 
         PAGES["/longa"] = ("text/html", "<p>agulha</p>" + "<p>palha</p>" * 200 + "<p>uma agulha</p>")
         went("uma página comprida", "/longa", lambda: address(f"{home}/longa"))
-        marked = lambda color: vm.picture().count(color, (x, y + 90, 900, 520))
+        # A primeira linha da página, e o que está por baixo dela.
+        first, rest = (x, y + 46, 200, 60), (x, y + 106, 900, 504)
+        marked = lambda color: vm.picture().count(color, rest)
+
+        def is_first_marked() -> bool:
+            # Numa imagem só: em duas, a página pode mudar entre elas.
+            picture = vm.picture()
+            return picture.count(0xFFB84D, first) > 300 and picture.count(0xFFB84D, rest) == 0
+
         vm.keys("ctrl-f")
         vm.type("agulha")
-        eventually("Ctrl+F acende o que encontra", lambda: marked(0xFFB84D) == 0 and vm.picture().count(0xFFB84D, (x, y + 46, 200, 60)) > 300)
+        eventually("Ctrl+F acende o que encontra", is_first_marked)
         vm.keys("ret")
         eventually("e Enter desce até ao seguinte", lambda: marked(0xFFB84D) > 300)
         vm.keys("esc")
