@@ -1,7 +1,7 @@
 /* O aspeto de cada etiqueta quando a página não diz nada, como nos outros navegadores. */
 address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset, figcaption, figure, footer, form,
 h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, pre, search, section, summary, ul, xmp { display: block }
-[hidden], area, audio, base, datalist, dialog:not([open]), embed, frame, frameset, head, iframe, link, map, math, meta, noembed, noframes,
+[hidden], area, audio:not([controls]), base, datalist, dialog:not([open]), embed, frame, frameset, head, iframe, link, map, math, meta, noembed, noframes,
 object, param, picture source, rp, script, style, template, title, track, video, input[type=hidden] { display: none }
 li { display: list-item }
 input, textarea, select, button { display: inline-block }

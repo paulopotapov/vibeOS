@@ -148,6 +148,8 @@ class Desktop(VM):
                 self.events({"type": "key", "data": {"key": {"type": "qcode", "data": part}, "down": True}})
             for part in reversed(parts):
                 self.events({"type": "key", "data": {"key": {"type": "qcode", "data": part}, "down": False}})
+            # A QEMU só guarda 64 acontecimentos à espera, e deita fora os outros sem avisar.
+            time.sleep(0.004)
 
     def hold(self, name: str, down: bool) -> None:
         """Deixa uma tecla em baixo, ou larga-a."""

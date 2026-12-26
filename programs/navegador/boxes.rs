@@ -215,6 +215,11 @@ impl Builder<'_> {
             let content = Content::Picture(Some((w as i32, h as i32)));
             return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
         }
+        // O leitor desenha-o o `audio.js`, como um programa da página faria.
+        if element.name == "audio" {
+            let content = Content::Picture(Some((300, 54)));
+            return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
+        }
         let mut inside = self.children(node, &look, link);
         let is_empty = |parts: &[Part]| parts.iter().all(|part| matches!(part, Part::Bit(bit) if is_blank(bit)));
         // Uma ligação que só tem um desenho que aqui não se vê: fica o nome dela.

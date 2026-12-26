@@ -7,6 +7,7 @@ extern crate alloc;
 #[macro_use]
 mod system;
 mod music;
+#[allow(dead_code)]
 mod wav;
 
 use alloc::string::String;

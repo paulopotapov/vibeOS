@@ -62,6 +62,7 @@ impl Numbers {
             let role = element.attribute("role").unwrap_or("");
             let opens = element.name == "summary" && element.parent.is_some_and(|outer| document.nodes[outer].name == "details");
             opens
+                || element.name == "audio"
                 || element.attribute("onclick").is_some()
                 || matches!(role, "button" | "link" | "tab" | "menuitem" | "checkbox" | "switch" | "option")
         };
@@ -152,6 +153,7 @@ impl Numbers {
             Some(Field::Radio) => "opção",
             Some(Field::Choice) => "escolha",
             None if is_link(document, node) => "link",
+            None if document.nodes[node].name == "audio" => "leitor",
             _ => "botão",
         };
         format!("{kind} {}", self.given.get(&node).map_or(0, |given| given.number))
@@ -203,7 +205,8 @@ fn hint(document: &Document, node: usize) -> Option<String> {
     let said = ["aria-label", "placeholder", "title", "alt", "name"].iter().filter_map(|name| element.attribute(name)).map(str::trim);
     let picture = || document.inside(node).into_iter().find_map(|inner| document.nodes[inner].attribute("alt").map(str::trim).filter(|text| !text.is_empty()));
     // De uma ligação sem nome nenhum, diz-se ao menos para onde vai.
-    let end = || element.attribute("href").and_then(|link| link.split(['?', '#']).next()?.trim_end_matches('/').rsplit('/').next());
+    let link = || element.attribute("href").or(element.attribute("src").filter(|_| element.name == "audio"));
+    let end = || link().and_then(|link| link.split(['?', '#']).next()?.trim_end_matches('/').rsplit('/').next());
     said.into_iter().find(|text| !text.is_empty()).or_else(picture).or_else(end).filter(|text| !text.is_empty()).map(ToString::to_string)
 }
 
@@ -294,6 +297,11 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
             }
             None => {
                 out.push(' ');
+                if document.nodes[node].name == "audio" {
+                    let state = values.get(&node).map_or("parado", |value| &value.text);
+                    out.push_str(&format!("{}: {state}", hint(document, node).unwrap_or_else(|| String::from("som"))));
+                    continue;
+                }
                 open = Some((node, out.len()));
                 out.push_str(&text);
             }

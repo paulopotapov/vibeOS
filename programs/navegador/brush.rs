@@ -22,14 +22,14 @@ pub type Canvas = Rc<RefCell<Easel>>;
 type Property = (&'static str, Native, Native);
 
 /// O que está dentro de um destes objetos, se for da espécie que se quer.
-fn held<T: Any>(machine: &Machine, value: &Value) -> Option<Rc<T>> {
+pub fn held<T: Any>(machine: &Machine, value: &Value) -> Option<Rc<T>> {
     match &machine.heap[value.object()?].class {
         Class::Held(inside) => inside.clone().downcast().ok(),
         _ => None,
     }
 }
 
-fn hold<T: Any>(machine: &mut Machine, inside: T, parent: Ref) -> Value {
+pub fn hold<T: Any>(machine: &mut Machine, inside: T, parent: Ref) -> Value {
     machine.add(Class::Held(Rc::new(inside)), parent).into()
 }
 
@@ -579,8 +579,8 @@ pub const BRIDGE: Methods<'static> = &[
     // O pincel do cavalete de um `<canvas>`.
     ("easel", 1, |machine, call| {
         let Some(node) = node_of(machine, &machine.argument(call, 0)) else { return Ok(Value::Null) };
+        let (w, h) = sheet(machine, call, node)?;
         let page = world(machine);
-        let (w, h) = natural(page.document.nodes[node].attribute("width"), page.document.nodes[node].attribute("height"));
         let canvas = page.easels.entry(node).or_insert_with(|| Rc::new(RefCell::new(Easel::new(w, h)))).clone();
         page.is_wet = true;
         let parent = parent(machine, "easel");
@@ -594,8 +594,8 @@ pub const BRIDGE: Methods<'static> = &[
     // As medidas da folha mudaram: começa outra, em branco.
     ("resize", 1, |machine, call| {
         let Some(node) = node_of(machine, &machine.argument(call, 0)) else { return Ok(Value::Undefined) };
+        let (w, h) = sheet(machine, call, node)?;
         let page = world(machine);
-        let (w, h) = natural(page.document.nodes[node].attribute("width"), page.document.nodes[node].attribute("height"));
         if let Some(canvas) = page.easels.get(&node) {
             canvas.borrow_mut().reset(w, h);
             page.is_wet = true;
@@ -667,6 +667,15 @@ pub const BRIDGE: Methods<'static> = &[
         Ok(bytes.map_or(Value::Null, |bytes| machine.bytes(bytes).into()))
     }),
 ];
+
+/// O tamanho que se pede para uma folha, ou o que a etiqueta diz.
+fn sheet(machine: &mut Machine, call: &Call, node: usize) -> Answer<(usize, usize)> {
+    if let Some([w, h]) = floats_from::<2>(machine, call, 1)?.filter(|_| call.count > 1) {
+        return Ok((w as usize, h as usize));
+    }
+    let element = &world(machine).document.nodes[node];
+    Ok(natural(element.attribute("width"), element.attribute("height")))
+}
 
 /// O tamanho da folha de um `<canvas>`: o que ele diz, ou o de costume.
 pub fn natural(width: Option<&str>, height: Option<&str>) -> (usize, usize) {

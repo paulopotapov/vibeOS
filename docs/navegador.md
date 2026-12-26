@@ -151,6 +151,31 @@ Carrega no jogo para começar e leva a nave com o rato ou com as setas. O teu re
 - Só se volta a pintar o bocado que mudou, para o jogo andar fluido.
 - Os jogos em três dimensões (WebGL) ainda não funcionam.
 
+## O som
+
+As músicas que os sites têm ouvem-se, e os jogos fazem barulhos.
+
+![Um piano dentro do navegador, com uma música a tocar](imagens/navegador-som.png)
+
+Para experimentar sem internet:
+
+```
+abrir /exemplos/piano.html
+```
+
+Toca com o rato ou com as teclas que estão escritas em cada nota. Em baixo há um leitor com uma música: carrega na seta para tocar, na linha para saltar para outro sítio, e no altifalante para a calar. O desenho em cima mostra as notas que se estão a ouvir. O jogo das estrelas também ganhou sons.
+
+- **Calar tudo**: enquanto uma página faz barulho, aparece um altifalante ao lado do endereço. Carrega nele, ou em `Ctrl+M`. A música continua a andar, mas não se ouve.
+- Nenhum site começa a tocar sozinho: só depois de carregares em alguma coisa na página.
+- Quando sais da página, o som acaba.
+- `ler` diz se a música está a tocar e em que ponto vai, e `clicar` com o número do leitor toca-a ou para-a:
+
+```
+[leitor 5] Caixinha de música: a tocar, 0:03 de 0:15
+```
+
+- Abre músicas em MP3 e WAV. Outros tipos, como OGG e AAC, ainda não.
+
 ## O que os sites guardam
 
 Muitos sites lembram-se de coisas: o tema escuro, o que puseste no carrinho, onde ias num jogo. No vibeOS isso fica na pasta `/sites`, num ficheiro de texto para cada site, que podes abrir e ler.
@@ -175,7 +200,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 - As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
 - O que escreves nos campos aparece sempre com as letras do vibeOS, mesmo que o site traga outras.
 - As letras de línguas que se escrevem da direita para a esquerda, ou em que cada letra muda com a do lado, como o árabe.
-- Vídeo e som dentro das páginas, e jogos em três dimensões.
+- Vídeo, músicas em OGG e AAC, e jogos em três dimensões.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.
 - O cadeado das páginas seguras foi feito aqui e ninguém de fora o conferiu. Serve para ler e experimentar. **Não o uses com palavras-passe a sério.**
 - A IA. Quando houver uma, és tu que decides o que ela pode fazer e que contas pode usar. Essa parte ainda não está feita.

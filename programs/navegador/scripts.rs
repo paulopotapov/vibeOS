@@ -5,7 +5,7 @@ use alloc::collections::VecDeque;
 use core::cell::{Cell, RefCell};
 
 use super::css::moves::Told;
-use super::dom::{self, Wish, World};
+use super::dom::{self, Manner, Wish, World};
 use super::http::Share;
 use super::js::machine::Machine;
 use super::js::value::{Answer, Ref, Value as Thing};
@@ -49,7 +49,7 @@ struct Ask {
     address: String,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
-    is_simple: bool,
+    manner: Manner,
 }
 
 /// Para onde um programa quer ir. Quem não conta como passo novo toma o lugar da página.
@@ -75,6 +75,7 @@ static MEANWHILE: Meanwhile = Meanwhile { since: Cell::new(0), asked: Cell::new(
 
 /// A máquina pergunta isto de vez em quando: é para parar?
 fn is_enough() -> bool {
+    speakers::feed();
     let now = system::time();
     if now < MEANWHILE.since.get() + PATIENCE || now < MEANWHILE.asked.get() + 100 {
         return false;
@@ -148,9 +149,20 @@ fn full(address: &str) -> String {
     if address.starts_with('/') { format!("file://{address}") } else { address.to_string() }
 }
 
+/// Num endereço, os espaços e os acentos vêm escritos como `%20`. Num ficheiro, não.
+fn plain(path: &str) -> String {
+    let (mut bytes, mut rest) = (Vec::new(), path.as_bytes());
+    while let [first, after @ ..] = rest {
+        let code = after.get(..2).filter(|_| *first == b'%').and_then(|code| u8::from_str_radix(core::str::from_utf8(code).ok()?, 16).ok());
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &after[2..] } else { after };
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| path.to_string())
+}
+
 pub fn place_of(address: &str) -> Option<Place> {
     match address.strip_prefix("file://") {
-        Some(path) => Some(Place::File(path.split(['#', '?']).next().unwrap_or("/").to_string())),
+        Some(path) => Some(Place::File(plain(path.split(['#', '?']).next().unwrap_or("/")))),
         None => Url::parse(address).filter(|_| address.contains("://")).map(Place::Web),
     }
 }
@@ -168,9 +180,9 @@ fn origin(place: &Place) -> String {
     }
 }
 
-/// Há aqui alguma coisa para correr?
+/// Há aqui alguma coisa para correr? Os leitores de som também são um programa, nosso.
 fn has_programs(document: &Document) -> bool {
-    document.nodes.iter().any(|node| node.name == "script" || node.attributes.iter().any(|(name, value)| name.starts_with("on") || value.starts_with("javascript:")))
+    document.nodes.iter().any(|node| matches!(&node.name[..], "script" | "audio") || node.attributes.iter().any(|(name, value)| name.starts_with("on") || value.starts_with("javascript:")))
 }
 
 impl Browser {
@@ -216,7 +228,7 @@ impl Browser {
 
     /// Faz algo com os programas da página, e depois o que eles pediram. Nada, se ela não os
     /// tiver ou se correr mal.
-    fn script<T>(&mut self, action: impl FnOnce(&mut Machine, Ref) -> Answer<T>) -> Option<T> {
+    pub fn script<T>(&mut self, action: impl FnOnce(&mut Machine, Ref) -> Answer<T>) -> Option<T> {
         let mut script = self.page.script.take()?;
         let (machine, bridge) = (&mut script.machine, script.bridge);
         let world = dom::world(machine);
@@ -387,7 +399,7 @@ impl Browser {
                 match wish {
                     Wish::Run(node) => script.tasks.push_back(Task::Program(node)),
                     Wish::Import { name, from, promise } => script.tasks.push_back(Task::Import { name, from, promise }),
-                    Wish::Ask { id, method, address, headers, body, is_simple } => script.asks.push_back(Ask { id, method, address, headers, body, is_simple }),
+                    Wish::Ask { id, method, address, headers, body, manner } => script.asks.push_back(Ask { id, method, address, headers, body, manner }),
                     _ => {}
                 }
             }
@@ -417,6 +429,7 @@ impl Browser {
         let floor = system::stack_limit() + SPARE_STACK;
         let (mut machine, bridge) = dom::start(floor, clock, system::local, world);
         machine.watch = Some(is_enough);
+        self.page.hall = dom::world(&mut machine).hall.clone();
         self.lend(dom::world(&mut machine));
         let seen = (self.window.width, self.window.height, self.page.scroll);
         self.page.script = Some(Script { machine, bridge, due: None, tasks: VecDeque::new(), asks: VecDeque::new(), is_complete: false, seen }.into());
@@ -668,7 +681,17 @@ impl Browser {
     }
 
     fn serve(&mut self, ask: Ask) {
-        let Some(Place::Web(url)) = place_of(&ask.address) else { return self.refuse(ask.id, "unknown address") };
+        let is_simple = ask.manner != Manner::Open;
+        let url = match (place_of(&ask.address), &self.page.place) {
+            (Some(Place::Web(url)), _) => url,
+            // Uma página do disco ouve o que lá está, e só mexe no que estiver ao pé dela.
+            (Some(Place::File(path)), Place::File(page)) if ask.manner == Manner::Sound => {
+                let is_near = page.rsplit_once('/').is_some_and(|(folder, _)| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/') && !rest.contains("/..")));
+                let Ok(body) = system::read_file(&path) else { return self.refuse(ask.id, "not found") };
+                return self.answer(ask.id, 200, &[], body, &ask.address, is_near);
+            }
+            _ => return self.refuse(ask.id, "unknown address"),
+        };
         let own = match &self.page.place {
             Place::Web(page) if page.secure && !url.secure => return self.refuse(ask.id, "insecure address in a secure page"),
             Place::Web(_) => origin(&self.page.place),
@@ -683,7 +706,7 @@ impl Browser {
             headers.push((String::from("Origin"), own.clone()));
         }
         // A outro site pergunta-se primeiro se deixa, se for um pedido fora do normal.
-        if !is_same && !ask.is_simple && (!special.is_empty() || !matches!(&ask.method[..], "GET" | "HEAD" | "POST")) {
+        if !is_same && !is_simple && (!special.is_empty() || !matches!(&ask.method[..], "GET" | "HEAD" | "POST")) {
             let mut question = Vec::from([(String::from("Origin"), own.clone()), (String::from("Access-Control-Request-Method"), ask.method.clone())]);
             if !special.is_empty() {
                 question.push((String::from("Access-Control-Request-Headers"), special.join(",")));
@@ -718,7 +741,7 @@ impl Browser {
         };
         let is_same = is_own(&url);
         let is_open = is_same || response.header("access-control-allow-origin").is_some_and(|allowed| allowed == "*" || allowed == own);
-        if !is_open && !ask.is_simple {
+        if !is_open && !is_simple {
             return self.refuse(ask.id, "blocked by CORS");
         }
         let exposed = response.header("access-control-expose-headers").unwrap_or("").to_ascii_lowercase();
@@ -727,11 +750,18 @@ impl Browser {
             let is_plain = matches!(&name[..], "content-type" | "content-length" | "content-language" | "cache-control" | "expires" | "last-modified" | "pragma");
             !name.starts_with("set-cookie") && (is_same || is_open && (is_plain || exposed.split(',').any(|one| one.trim() == name || one.trim() == "*")))
         };
+        let headers: Vec<(&str, &str)> = response.headers.iter().filter(|(name, _)| is_shown(name)).map(|(name, value)| (&name[..], &value[..])).collect();
+        let body = if is_open || ask.manner == Manner::Sound { response.body } else { Vec::new() };
+        self.answer(ask.id, response.status, &headers, body, &url.show(), is_open);
+    }
+
+    /// Entrega o que se pediu. `is_open` diz se a página lhe pode mexer.
+    fn answer(&mut self, id: f64, status: u16, headers: &[(&str, &str)], body: Vec<u8>, address: &str, is_open: bool) {
         self.script(|machine, bridge| {
-            let pairs: Vec<Thing> = response.headers.iter().filter(|(name, _)| is_shown(name)).map(|(name, value)| machine.list(Vec::from([name[..].into(), value[..].into()])).into()).collect();
+            let pairs: Vec<Thing> = headers.iter().map(|(name, value)| machine.list(Vec::from([(*name).into(), (*value).into()])).into()).collect();
             let headers = machine.list(pairs).into();
-            let body = machine.bytes(if is_open { response.body } else { Vec::new() }).into();
-            dom::ask(machine, bridge, "answered", &[ask.id.into(), f64::from(response.status).into(), headers, body, url.show()[..].into()])
+            let body = machine.bytes(body).into();
+            dom::ask(machine, bridge, "answered", &[id.into(), f64::from(status).into(), headers, body, address.into(), Thing::Null, is_open.into()])
         });
     }
 
@@ -744,7 +774,7 @@ impl Browser {
         }
         let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll);
         let Some(target) = hit.or_else(|| self.page.document.find("body")) else { return Next::Nothing };
-        let is_text = hit.is_none_or(|node| self.pointed_at(x, y).is_none() && self.page.document.nodes[node].name != "canvas");
+        let is_text = hit.is_none_or(|node| self.pointed_at(x, y).is_none() && !matches!(&self.page.document.nodes[node].name[..], "canvas" | "audio"));
         self.pressed = Some(target);
         let is_allowed = self.script(|machine, bridge| {
             let node = dom::wrap(machine, target);

@@ -7,6 +7,9 @@ extern crate alloc;
 
 #[macro_use]
 mod system;
+#[path = "navegador/audio/mod.rs"]
+#[allow(dead_code)]
+mod audio;
 #[path = "navegador/bend.rs"]
 mod bend;
 #[path = "navegador/boxes.rs"]
@@ -69,8 +72,15 @@ mod sheets;
 mod saved;
 #[path = "navegador/shapes.rs"]
 mod shapes;
+#[path = "navegador/speakers.rs"]
+mod speakers;
+#[path = "navegador/studio.rs"]
+mod studio;
 #[path = "navegador/svg.rs"]
 mod svg;
+#[path = "wav.rs"]
+#[allow(dead_code)]
+mod wav;
 
 core::arch::global_asm!(include_str!("../crc.s"));
 
@@ -141,11 +151,12 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Ctrl+F</code><td>procurar na página; as setas ou Enter saltam para o seguinte
 <tr><td><code>Ctrl+C</code><td>copiar o que se escolheu com o rato; o botão direito mostra mais
 <tr><td><code>Ctrl+N</code><td>mostrar um número em cada coisa onde se pode carregar
+<tr><td><code>Ctrl+M</code><td>calar as páginas, ou voltar a ouvi-las
 <tr><td><code>Backspace</code><td>voltar atrás
 <tr><td><code>Tab</code><td>saltar de campo em campo
 <tr><td><code>+</code> e <code>-</code><td>letras maiores ou mais pequenas
 <tr><td><code>Escape</code><td>desistir de uma página que não chega, ou parar os programas dela</table>
-<p><small>As páginas aparecem com as cores e a arrumação delas, e os programas que trazem também correm. Vídeos e alguns desenhos ainda não se veem.</small></p>";
+<p><small>As páginas aparecem com as cores e a arrumação delas, e os programas que trazem também correm. O som ouve-se; vídeos e alguns desenhos ainda não se veem.</small></p>";
 
 #[derive(Clone, PartialEq)]
 enum Place {
@@ -214,6 +225,8 @@ struct Page {
     easels: BTreeMap<usize, brush::Canvas>,
     /// As imagens que eles fizeram, pelo endereço que lhes deram.
     lent: BTreeMap<String, String>,
+    /// O que ela tem a tocar.
+    hall: Rc<audio::hall::Hall>,
     dots: usize,
     /// As imagens dos fundos, pelo endereço. Nada se não prestarem.
     backdrops: BTreeMap<String, Option<Rc<Image>>>,
@@ -247,6 +260,7 @@ impl Page {
             drawn: BTreeMap::new(),
             easels: BTreeMap::new(),
             lent: BTreeMap::new(),
+            hall: Rc::default(),
             dots: 0,
             backdrops: BTreeMap::new(),
             waiting_backdrops: VecDeque::new(),
@@ -379,6 +393,11 @@ struct Browser {
     stored: BTreeMap<String, [BTreeMap<String, String>; 2]>,
     /// Os sites com coisas que ainda não estão no disco, e quando se guardam.
     unsaved: Vec<(String, u64)>,
+    /// A pessoa calou as páginas, e se há alguma coisa para calar.
+    is_muted: bool,
+    has_sound: bool,
+    /// Quando se volta a dizer à página onde vai a música.
+    next_told: u64,
     /// Para onde um programa da página quer ir.
     trip: Option<Trip>,
     /// Os números das coisas veem-se por cima da página.
@@ -605,6 +624,9 @@ impl Browser {
             has_shift: false,
             stored: BTreeMap::new(),
             unsaved: Vec::new(),
+            is_muted: false,
+            has_sound: false,
+            next_told: 0,
             trip: None,
             shows_numbers: false,
             glow: None,
@@ -946,7 +968,10 @@ impl Browser {
         }
         let width = window.width - FIELD_X - 8;
         window.rounded(FIELD_X, 8, width, 30, DARK);
-        let room = ((width - 32) / 8).max(1) as usize;
+        let room = ((width - if self.has_sound { 60 } else { 32 }) / 8).max(1) as usize;
+        if self.has_sound {
+            speakers::draw_speaker(window, window.width - 34, 15, self.is_muted);
+        }
         if self.focus == Focus::Address {
             draw_line(window, (FIELD_X + 12, 15), room, 16, LIGHT, self.line.text(), Some(self.line.after_cursor()));
         } else {
@@ -1300,6 +1325,7 @@ impl Browser {
                 Some(1) => self.travel(false),
                 Some(2) => return self.reload(),
                 Some(_) => return Next::Go(Place::Home, None),
+                None if self.has_sound && x >= self.window.width - 40 => self.mute(),
                 None if x >= FIELD_X => self.focus_on(Focus::Address),
                 None => {}
             }
@@ -1490,6 +1516,7 @@ impl Browser {
             Key::Ctrl('g') | Key::Down | Key::Enter if self.focus == Focus::Find => self.next_found(true),
             Key::Ctrl('g') => self.next_found(true),
             Key::Ctrl('n') => self.shows_numbers ^= true,
+            Key::Ctrl('m') => self.mute(),
             Key::Up if self.focus == Focus::Find => self.next_found(false),
             Key::Tab => self.next_field(),
             Key::Escape => {
@@ -1590,6 +1617,7 @@ impl Browser {
                 self.add_sheets();
             }
             self.report();
+            self.sound();
             self.save(false);
             if self.touched().0 != self.felt.0 {
                 self.restyle();
@@ -1599,7 +1627,7 @@ impl Browser {
             let next_face = self.page.styles.book.next();
             let is_loading = next_face.is_some() || !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()) })) else {
                 if !self.is_felt {
                     self.feel();
                 }

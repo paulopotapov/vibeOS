@@ -41,7 +41,24 @@ const ceu = document.createElement("canvas");
 }
 const estrela = new Path2D("M0-14 4-4 14-4 6 3 9 13 0 7-9 13-6 3-14-4-4-4Z");
 
+// Os sons fazem-se aqui, nota a nota. Cada uma entra de repente e vai-se embora.
+const mesa = new AudioContext();
+function tocar(onda, ...notas) {
+  notas.forEach((nota, i) => {
+    const quando = mesa.currentTime + i * 0.08;
+    const [som, volume] = [mesa.createOscillator(), mesa.createGain()];
+    som.type = onda;
+    som.frequency.value = nota;
+    volume.gain.setValueAtTime(0.12, quando);
+    volume.gain.exponentialRampToValueAtTime(0.001, quando + 0.25);
+    som.connect(volume).connect(mesa.destination);
+    som.start(quando);
+    som.stop(quando + 0.25);
+  });
+}
+
 function comecar() {
+  tocar("triangle", 440, 660, 880);
   nave = { x: 90, y: ALTURA / 2, alvo: null, raio: 14 };
   [coisas, faiscas, pontos, vidas, tempo, proxima, estado] = [[], [], 0, VIDAS, 0, 0, "jogo"];
 }
@@ -72,9 +89,12 @@ function andar(passo) {
     coisa.volta += passo * (coisa.boa ? 2 : 1);
     if (Math.hypot(coisa.x - nave.x, coisa.y - nave.y) > coisa.raio + nave.raio) return coisa.x > -40;
     for (let i = 0; i < 12; i++) faiscas.push({ x: coisa.x, y: coisa.y, vx: Math.cos(i) * 130, vy: Math.sin(i) * 130, vida: 1, cor: coisa.boa ? "#ffd43b" : "#ff6b6b" });
+    if (coisa.boa) tocar("square", 988, 1319);
+    else tocar("sawtooth", 165, 110);
     if (coisa.boa) pontos += 10;
     else if (--vidas === 0) {
       estado = "fim";
+      tocar("triangle", 392, 330, 262, 196);
       recorde = Math.max(recorde, pontos);
       localStorage.setItem("recorde", recorde);
     }

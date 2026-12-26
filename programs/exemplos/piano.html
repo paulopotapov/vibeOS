@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<title>Piano</title>
+<style>
+body { margin: 0; padding: 24px; text-align: center; color: #e9ecf5; background: #171a2b; }
+h1 { margin: 0 0 4px; font-size: 28px; }
+p { margin: 0 0 16px; color: #9aa3c0; }
+canvas { display: block; width: 640px; height: 110px; margin: 0 auto 14px; border-radius: 12px; background: #0e1020; }
+#teclas { position: relative; width: 640px; height: 170px; margin: 0 auto; }
+#teclas div { position: absolute; top: 0; box-sizing: border-box; padding-bottom: 8px; border-radius: 0 0 8px 8px; display: flex; align-items: flex-end; justify-content: center; cursor: pointer; font-size: 13px; }
+.branca { width: 62px; height: 170px; background: #f4f5fa; color: #6b7290; }
+.preta { width: 40px; height: 104px; background: #23263a; color: #9aa3c0; z-index: 1; }
+#teclas .toca { background: #7c6cff; color: white; }
+#ondas { margin: 18px 0; }
+#ondas button { margin: 0 4px; padding: 8px 16px; border: 0; border-radius: 16px; color: #e9ecf5; background: #2a2f4a; }
+#ondas .escolhida { background: #7c6cff; }
+</style>
+</head>
+<body>
+<h1>Piano</h1>
+<p>Toca com o rato ou com as teclas escritas em cada nota. A música em baixo também passa pelo desenho.</p>
+<canvas id="desenho" width="640" height="110"></canvas>
+<div id="teclas"></div>
+<div id="ondas"></div>
+<audio id="musica" controls loop src="caixinha.mp3" title="Caixinha de música"></audio>
+<script>
+const mesa = new AudioContext();
+const volume = new GainNode(mesa, { gain: 0.25 });
+const ouvido = new AnalyserNode(mesa, { fftSize: 1024 });
+volume.connect(ouvido).connect(mesa.destination);
+const musica = document.getElementById("musica");
+mesa.createMediaElementSource(musica).connect(ouvido);
+// A mesa só trabalha depois de alguém tocar na página.
+musica.onplay = () => mesa.resume();
+
+// As notas todas seguidas, a tecla de cada uma, e se é das pretas.
+const NOTAS = [["Dó", "a"], ["", "w", 1], ["Ré", "s"], ["", "e", 1], ["Mi", "d"], ["Fá", "f"], ["", "t", 1], ["Sol", "g"], ["", "y", 1], ["Lá", "h"], ["", "u", 1], ["Si", "j"], ["Dó", "k"], ["", "o", 1], ["Ré", "l"], ["", "p", 1], ["Mi", "ç"]];
+const NOMES = { sine: "Flauta", triangle: "Suave", square: "Consola", sawtooth: "Rádio" };
+let onda = "triangle";
+const teclas = new Map();
+
+function tocar(numero) {
+  const agora = mesa.currentTime;
+  const som = new OscillatorNode(mesa, { type: onda, frequency: 261.63 * 2 ** (numero / 12) });
+  const forca = new GainNode(mesa, { gain: 0 });
+  forca.gain.setValueAtTime(0, agora);
+  forca.gain.linearRampToValueAtTime(1, agora + 0.01);
+  forca.gain.exponentialRampToValueAtTime(0.001, agora + 1.2);
+  som.connect(forca).connect(volume);
+  som.start();
+  som.stop(agora + 1.2);
+}
+
+let branca = 0;
+NOTAS.forEach(([nome, letra, preta], numero) => {
+  const tecla = document.createElement("div");
+  tecla.className = preta ? "preta" : "branca";
+  tecla.style.left = preta ? `${branca * 64 - 21}px` : `${branca++ * 64}px`;
+  tecla.innerHTML = nome ? `${nome}<br>${letra}` : letra;
+  tecla.setAttribute("aria-label", nome || `Tecla ${letra}`);
+  const carregar = () => {
+    tocar(numero);
+    tecla.classList.add("toca");
+    setTimeout(() => tecla.classList.remove("toca"), 180);
+  };
+  tecla.addEventListener("mousedown", carregar);
+  teclas.set(letra, carregar);
+  document.getElementById("teclas").append(tecla);
+});
+document.addEventListener("keydown", (tecla) => { if (!tecla.repeat) teclas.get(tecla.key.toLowerCase())?.(); });
+
+for (const tipo in NOMES) {
+  const botao = document.createElement("button");
+  botao.textContent = NOMES[tipo];
+  botao.classList.toggle("escolhida", tipo === onda);
+  botao.onclick = () => {
+    onda = tipo;
+    for (const outro of botao.parentNode.children) outro.classList.toggle("escolhida", outro === botao);
+  };
+  document.getElementById("ondas").append(botao);
+}
+
+// O desenho: quanto há de cada nota, das graves para as agudas.
+const pincel = document.getElementById("desenho").getContext("2d");
+const quanto = new Uint8Array(ouvido.frequencyBinCount);
+let estava = true;
+function pintar() {
+  requestAnimationFrame(pintar);
+  ouvido.getByteFrequencyData(quanto);
+  const ha = quanto.some(Boolean);
+  if (!ha && !estava) return;
+  estava = ha;
+  pincel.clearRect(0, 0, 640, 110);
+  for (let barra = 0; barra < 64; barra++) {
+    const altura = quanto[barra + 1] / 255 * 104;
+    pincel.fillStyle = `hsl(${250 + barra * 1.6}, 90%, 68%)`;
+    pincel.fillRect(barra * 10 + 1, 110 - altura, 8, altura);
+  }
+}
+pintar();
+</script>
+</body>
+</html>

@@ -192,7 +192,9 @@ impl Browser {
     /// Um clique no meio da coisa, tal como o da pessoa.
     fn press_thing(&mut self, node: usize) -> Outcome<()> {
         let page = &self.page;
-        let middle = page.numbers.parts(&page.document, &page.layout, node).first().map(|item| (item.x + item.w / 2, item.y + item.h.min(40) / 2));
+        // Num leitor de música, o que se quer é o botão de tocar.
+        let is_player = page.document.nodes[node].name == "audio";
+        let middle = page.numbers.parts(&page.document, &page.layout, node).first().map(|item| (if is_player { item.x + 28 } else { item.x + item.w / 2 }, item.y + item.h.min(40) / 2));
         let (x, y) = middle.ok_or("já não está à vista na página")?;
         let y = y - self.page.scroll + BAR;
         let pressed = self.click(x, y);

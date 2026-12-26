@@ -565,30 +565,30 @@
   const asked = new Map();
   let lastAsk = 0;
   // O navegador responde por aqui. Sem `status`, correu mal, e `reason` diz porquê.
-  d.answered = (id, status, headers, body, address, reason) => {
+  d.answered = (id, status, headers, body, address, reason, isOpen) => {
     const { resolve, reject } = asked.get(id);
     asked.delete(id);
-    if (status) resolve({ status, headers, body, address });
+    if (status) resolve({ status, headers, body, address, isOpen });
     else reject(new TypeError(`Failed to fetch${reason ? ` (${reason})` : ""}`));
   };
-  const request = async (method, address, headers, body, isSimple) => {
+  const request = async (method, address, headers, body, mode) => {
     // Estes já cá estão.
     if (address.startsWith("data:")) {
       const [, kind, isPacked, text] = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(address) ?? [];
       if (text === undefined) throw new TypeError("Failed to fetch");
       const bytes = isPacked ? Uint8Array.from(atob(unplus(text.replace(/\+/g, "%2B"))), (letter) => letter.charCodeAt(0)) : d.encode(unplus(text.replace(/\+/g, "%2B")));
-      return { status: 200, headers: [["content-type", kind || "text/plain;charset=US-ASCII"]], body: bytes, address };
+      return { status: 200, headers: [["content-type", kind || "text/plain;charset=US-ASCII"]], body: bytes, address, isOpen: true };
     }
     if (address.startsWith("blob:")) {
       const blob = blobs.get(address);
       if (!blob) throw new TypeError("Failed to fetch");
-      return { status: 200, headers: [["content-type", blob.type], ["content-length", String(blob.size)]], body: bytesOf(blob), address };
+      return { status: 200, headers: [["content-type", blob.type], ["content-length", String(blob.size)]], body: bytesOf(blob), address, isOpen: true };
     }
     const [content, kind] = pack(body);
     if (kind && !headers.has("content-type")) headers.set("content-type", kind);
     const { promise, resolve, reject } = Promise.withResolvers();
     asked.set(++lastAsk, { resolve, reject });
-    d.ask(lastAsk, method, address, [...headers], content, isSimple);
+    d.ask(lastAsk, method, address, [...headers], content, mode);
     return promise;
   };
 
@@ -671,7 +671,7 @@
     const { promise: stopped, reject } = Promise.withResolvers();
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     const body = own(wanted).body instanceof ReadableStream ? await wanted.bytes() : own(wanted).body;
-    const answer = await Promise.race([request(wanted.method, url, wanted.headers, body, wanted.mode === "no-cors"), stopped]);
+    const answer = await Promise.race([request(wanted.method, url, wanted.headers, body, wanted.mode), stopped]);
     const { status, headers, address } = answer;
     const made = new Response([204, 205, 304].includes(status) ? null : answer.body, { status, statusText: PHRASES[status] ?? "", headers });
     return assign(made, { url: address, type: [location.origin, "null"].includes(URL.parse(address)?.origin) ? "basic" : "cors", redirected: address !== url.split("#")[0] });
@@ -721,7 +721,7 @@
       if (this.timeout > 0) later(() => { if (turn === this.#turn && this.readyState !== 4) this.#fail("timeout"); }, this.timeout);
       let answer;
       try {
-        answer = await request(this.#method, this.#address, this.#headers, ["GET", "HEAD"].includes(this.#method) ? null : body, false);
+        answer = await request(this.#method, this.#address, this.#headers, ["GET", "HEAD"].includes(this.#method) ? null : body, "cors");
       } catch {
         if (turn === this.#turn) this.#fail("error");
         return;

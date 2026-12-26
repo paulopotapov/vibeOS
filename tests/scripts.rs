@@ -92,6 +92,17 @@ impl Page {
             if !dom::world(&mut self.machine).wishes.is_empty() {
                 continue;
             }
+            // Se houver música, o tempo anda ao passo dela.
+            let hall = dom::world(&mut self.machine).hall.clone();
+            if hall.has_news() || hall.is_loud() && NOW.get() < end {
+                if !hall.has_news() {
+                    hall.next();
+                    NOW.set(NOW.get() + 128.0 / 48.0);
+                }
+                self.ask("sounded", &[]);
+                self.ask("tick", &[]);
+                continue;
+            }
             if left < 0.0 || NOW.get() + left > end {
                 return NOW.set(end);
             }
@@ -181,6 +192,22 @@ fn pages_say_what_they_say_in_chromium() {
             }
         });
     }
+}
+
+/// Sem ninguém carregar na página, nenhum leitor toca. Depois, conta o mesmo que no Chromium.
+#[test]
+fn players_say_what_they_say_in_chromium() {
+    with_room(|| {
+        NOW.set(START);
+        let mut page = Page::open(include_str!("paginas/leitor.html"), 1000);
+        page.wait(400.0);
+        let target = page.machine.eval("teste", "p").unwrap_or(Value::Null);
+        for name in ["down", "up"] {
+            page.ask(name, &[target.clone(), 20.0.into(), 20.0.into()]);
+        }
+        page.wait(2200.0);
+        assert_eq!(page.said.join("\n") + "\n", include_str!("paginas/leitor.txt"));
+    });
 }
 
 /// O que a pessoa faz chega aos programas como num navegador a sério.

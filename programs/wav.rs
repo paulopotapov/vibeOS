@@ -51,6 +51,24 @@ impl<'a> Wav<'a> {
         }
     }
 
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Quantos lados tem, e quantas amostras cada um.
+    pub fn sides(&self) -> usize {
+        self.channels.min(2)
+    }
+
+    pub fn length(&self) -> usize {
+        self.data.len() / self.frame
+    }
+
+    /// Os dois lados de uma amostra, tal como está no ficheiro.
+    pub fn pair(&self, index: usize) -> [i32; 2] {
+        [0, 1].map(|channel| self.value(index, channel))
+    }
+
     pub fn milliseconds(&self) -> u64 {
         (self.data.len() / self.frame) as u64 * 1_000 / u64::from(self.rate)
     }

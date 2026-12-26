@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-from vm import VM, check
+from vm import VM, Desktop, check
 
 RATE = 48_000
 WINDOW = RATE // 20
@@ -24,28 +24,40 @@ DATA = struct.pack(f"<{len(SAMPLES)}h", *SAMPLES)
 WAV = b"RIFF" + struct.pack("<I", 36 + len(DATA)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, SLOW, 2 * SLOW, 2, 16) + b"data" + struct.pack("<I", len(DATA)) + DATA
 
 
+PAGE = """<!doctype html><title>Apito</title><button>Apita</button><audio controls src="bip.wav" title="Bip"></audio><script>
+const mesa = new AudioContext();
+document.querySelector("button").onclick = () => {
+  const som = new OscillatorNode(mesa, { frequency: 440 });
+  som.connect(new GainNode(mesa, { gain: 0.3 })).connect(mesa.destination);
+  som.start();
+  som.stop(mesa.currentTime + 0.4);
+};
+</script>""".encode()
+
+
 class Pages(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_: object) -> None:
         pass
 
     def do_GET(self) -> None:
+        data = PAGE if self.path.endswith(".html") else WAV
         self.send_response(200)
-        self.send_header("Content-Length", str(len(WAV)))
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(WAV)
+        self.wfile.write(data)
 
 
 class Ears:
     def __init__(self, path: pathlib.Path) -> None:
         self.path = path
 
-    def hear(self, vm: VM, command: str) -> tuple[list[tuple[int, float]], int, str]:
+    def hear(self, vm: VM, command: str, wait: float = 0.4) -> tuple[list[tuple[int, float]], int, str]:
         """O que se ouviu durante um comando: cada nota com os segundos que durou, e
         a altura máxima a que chegou."""
         start = max(self.path.stat().st_size, HEADER)
         start -= (start - HEADER) % 4
         shown = vm.run(command, timeout=30)
-        time.sleep(0.4)
+        time.sleep(wait)
         data = self.path.read_bytes()[start:]
         samples = array.array("h", data[: len(data) // 4 * 4])[::2]
         notes: list[tuple[int, float]] = []
@@ -70,9 +82,45 @@ def matches(notes: list[tuple[int, float]], wanted: list[tuple[int, float]]) -> 
     )
 
 
+def pages(qemu: str, image: str, port: int) -> None:
+    """O que as páginas do navegador tocam."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder, "som.wav")
+        ears = Ears(path)
+        with Desktop(qemu, image, folder, extra=(
+            "-netdev", "user,id=net", "-device", "virtio-net-device,netdev=net",
+            "-audiodev", f"wav,id=som,path={path},out.frequency={RATE}",
+            "-device", "virtio-sound-device,audiodev=som,streams=1",
+        )) as vm:  # fmt: skip
+            vm.boot()
+            vm.run(f"abrir http://10.0.2.2:{port}/apito.html", timeout=30)
+            notes, _, shown = ears.hear(vm, "clicar 1", 1)
+            check("um programa de uma página faz som, na nota e pelo tempo certos", matches(notes, [(440, 0.4)]), (notes, shown))
+            notes, _, shown = ears.hear(vm, "clicar 2", 1.2)
+            check("e o leitor de uma página toca um ficheiro", matches(notes, [(660, 0.5)]) and "a tocar" in shown, (notes, shown))
+
+            vm.run("abrir /exemplos/piano.html", timeout=30)
+            time.sleep(1)
+            _, loud, shown = ears.hear(vm, "clicar 5", 1.5)
+            check("a música do piano toca", loud > 3000 and "a tocar" in shown, (loud, shown))
+            vm.keys("ctrl-m")
+            time.sleep(0.5)
+            _, loud, shown = ears.hear(vm, "ler", 0.6)
+            check("o navegador cala-se sem parar a música", loud == 0 and "a tocar" in shown, (loud, shown))
+            vm.keys("ctrl-m")
+            time.sleep(0.3)
+            _, loud, _ = ears.hear(vm, "ler", 0.6)
+            check("e volta a ouvir-se", loud > 3000, loud)
+            vm.run("abrir /exemplos/cafe.html", timeout=30)
+            time.sleep(0.5)
+            _, loud, _ = ears.hear(vm, "ler", 0.6)
+            check("ao sair da página, acaba-se a música", loud == 0, loud)
+
+
 def sound(qemu: str, image: str) -> None:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    pages(qemu, image, server.server_port)
     with tempfile.TemporaryDirectory() as folder:
         path = pathlib.Path(folder, "som.wav")
         ears = Ears(path)

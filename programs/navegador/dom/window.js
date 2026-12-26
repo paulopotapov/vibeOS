@@ -309,6 +309,9 @@
       if (value !== undefined) node.value = value;
       if (isDefault) node.defaultSelected = true;
     }),
-    Audio: built("audio", HTMLAudioElement, (node, link) => { if (link) node.src = link; }),
+    Audio: built("audio", HTMLAudioElement, (node, link) => {
+      node.preload = "auto";
+      if (link !== undefined) node.src = link;
+    }),
   });
 });

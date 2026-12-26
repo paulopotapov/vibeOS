@@ -8,6 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::audio::hall::Hall;
 use super::brush::{self, Canvas};
 use super::html::{Document, COMMENT, FRAGMENT};
 use super::http::{Cookies, Url};
@@ -18,6 +19,7 @@ use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::picture::Picture;
 use super::selector::{Now, Selector};
+use super::studio;
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
@@ -27,6 +29,7 @@ const DOM: &str = concat!(
     include_str!("dom/fonts.js"),
     include_str!("dom/document.js"),
     include_str!("dom/network.js"),
+    include_str!("dom/audio.js"),
     include_str!("dom/window.js"),
 );
 /// A espécie dos objetos que são nós da página.
@@ -34,11 +37,22 @@ const NODE: u8 = 1;
 /// Quanto pode guardar um site em cada um dos dois sítios que tem para isso.
 const MAX_STORED: usize = 1 << 20;
 
+/// Como se pede uma coisa que pode ser de outro site.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Manner {
+    /// Só vem se o outro site deixar.
+    Open,
+    /// Vem sempre, mas sem se ver o que lá está.
+    Blind,
+    /// É para um leitor de som: ouve-se sempre, e a página sabe se lhe pode mexer.
+    Sound,
+}
+
 /// Coisas que um programa pede e só o navegador pode fazer, quando o programa parar.
 #[derive(Debug, PartialEq)]
 pub enum Wish {
     /// Pedir dados a um site. A resposta vai com o mesmo número.
-    Ask { id: f64, method: String, address: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, is_simple: bool },
+    Ask { id: f64, method: String, address: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, manner: Manner },
     Open { address: String, is_new: bool },
     Submit { form: usize, pressed: Option<usize> },
     /// Correr um `<script>` que acabou de entrar na página.
@@ -90,6 +104,8 @@ pub struct World {
     pub originals: BTreeMap<usize, Rc<Picture>>,
     /// As imagens feitas pelos programas: o endereço que lhes deram, e elas num `data:`.
     pub lent: BTreeMap<String, String>,
+    /// O que a página tem a tocar.
+    pub hall: Rc<Hall>,
     /// Há tinta nova em alguma.
     pub is_wet: bool,
     /// Os objetos que já se deram para cada nó, e de quem herdam os de cada etiqueta.
@@ -597,8 +613,12 @@ const OUTSIDE: library::Methods<'static> = &[
             None if body.is_nothing() => None,
             None => Some(machine.to_text(&body)?.show().into_bytes()),
         };
-        let is_simple = machine.argument(call, 5).is_true();
-        world(machine).wishes.push(Wish::Ask { id, method, address, headers: pairs, body, is_simple });
+        let manner = match &machine.text_argument(call, 5)?.show()[..] {
+            "no-cors" => Manner::Blind,
+            "sound" => Manner::Sound,
+            _ => Manner::Open,
+        };
+        world(machine).wishes.push(Wish::Ask { id, method, address, headers: pairs, body, manner });
         Ok(Value::Undefined)
     }),
     ("open", 2, |machine, call| {
@@ -732,7 +752,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, brush::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, brush::BRIDGE, studio::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

@@ -10,6 +10,7 @@
     if (observers.size) tell("attributes", node, { attributeName: name, oldValue });
     if (isWatched) call(node, "attributeChangedCallback", name, oldValue, value === null ? null : String(value), null);
     if ((name === "width" || name === "height") && d.name(node) === "canvas") d.resize(node);
+    if (name === "src" && value !== null && node instanceof HTMLMediaElement) openMedia(node);
     if (name !== "src" || value === null) return;
     // Uma imagem que ainda não está na página também se vai buscar.
     if (d.name(node) === "img") { own(node).isBroken = false; if (!isConnected(node)) d.picture(node); }
@@ -833,14 +834,9 @@
     }
   }
   reflect(HTMLDialogElement, { flags: "open" });
-  class HTMLMediaElement extends HTMLElement {
-    canPlayType() { return ""; }
-    play() { return Promise.reject(failure("NotSupportedError", "The element has no supported sources.")); }
-    pause() {}
-    load() {}
-  }
-  hide(HTMLMediaElement.prototype, { paused: true, ended: false, currentTime: 0, duration: NaN, volume: 1, muted: false, readyState: 0, playbackRate: 1 });
-  reflect(HTMLMediaElement, { flags: "autoplay loop controls", texts: "preload", links: "src" });
+  // O que estas sabem fazer está em `audio.js`.
+  class HTMLMediaElement extends HTMLElement {}
+  reflect(HTMLMediaElement, { flags: "autoplay loop controls", links: "src" });
   class HTMLVideoElement extends HTMLMediaElement {}
   class HTMLAudioElement extends HTMLMediaElement {}
   class HTMLCanvasElement extends HTMLElement {

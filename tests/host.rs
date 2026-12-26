@@ -11,6 +11,9 @@ mod drawings;
 mod easels;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
+#[path = "../programs/navegador/audio/mod.rs"]
+#[allow(dead_code)]
+mod audio;
 #[path = "../programs/navegador/bend.rs"]
 mod bend;
 #[path = "../programs/navegador/boxes.rs"]
@@ -52,12 +55,23 @@ mod reader;
 mod saved;
 #[path = "../programs/navegador/shapes.rs"]
 mod shapes;
+#[path = "../programs/navegador/studio.rs"]
+mod studio;
 #[path = "../programs/navegador/svg.rs"]
 mod svg;
+/// O que os programas têm do sistema e aqui faz falta.
+mod system {
+    pub(crate) use super::abi;
+}
+#[path = "../programs/wav.rs"]
+#[allow(dead_code)]
+mod wav;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 mod moves;
 mod reading;
+#[path = "studio.rs"]
+mod studio_tests;
 mod styles;
 mod scripts;
 mod pictures;
