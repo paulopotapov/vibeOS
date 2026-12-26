@@ -26,6 +26,9 @@ pub type Methods<'a> = &'a [(&'a str, u8, Native)];
 /// O que é mais fácil escrever em JavaScript do que aqui.
 const PRELUDE: &str = include_str!("prelude.js");
 
+/// `Intl` e os `toLocale…`: corre logo a seguir ao prelude.
+const INTL: &str = include_str!("intl.js");
+
 /// Uma máquina pronta a usar.
 pub fn new(floor: usize) -> Machine {
     let mut machine = Machine::bare(floor);
@@ -65,6 +68,9 @@ pub fn new(floor: usize) -> Machine {
     json::install(&mut machine);
     dates::install(&mut machine);
     if let Err(thrown) = machine.eval("vibeOS", PRELUDE) {
+        machine.complain(&thrown);
+    }
+    if let Err(thrown) = machine.eval("vibeOS", INTL) {
         machine.complain(&thrown);
     }
     machine.temps.clear();
