@@ -1,6 +1,7 @@
 """O https do vibeOS, sem VM, contra servidores bons, maus e mal configurados."""
 
 import hashlib
+import os
 import shutil
 import socket
 import ssl
@@ -90,8 +91,9 @@ def run(client: str, make: Certificates) -> None:
     make.make("meio2", RSA, AUTHORITY + "\nsubjectKeyIdentifier=hash", "meio", "sha512")
     make.make("curto", P256, AUTHORITY.replace("TRUE", "TRUE,pathlen:0"), "raiz")
 
-    def ask(port: int, name: str = "casa.teste", path: str = "/", later: int = 0) -> str:
-        done = subprocess.run([client, f"127.0.0.1:{port}", name, make.path("raiz.der"), path, str(later)], capture_output=True, text=True, timeout=30)
+    def ask(port: int, name: str = "casa.teste", path: str = "/", later: int = 0, crl: str | None = None) -> str:
+        done = subprocess.run([client, f"127.0.0.1:{port}", name, make.path("raiz.der"), path, str(later)], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "VIBE_TEST_CRL": make.path(crl)} if crl else None)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -133,6 +135,36 @@ def run(client: str, make: Certificates) -> None:
     make.openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "copia.key", "-subj", "/CN=raiz", "-days", "30", "-out", "copia.pem")
     make.make("imitado", P256, SITE + "DNS:casa.teste", "copia")
     check("uma autoridade a fingir que é outra", ask(server(make.chain("imitado", "copia"))) == untrusted)
+
+    # Uma lista completa e direta da raiz. A mesma lista deve excluir
+    # tanto uma folha como uma autoridade intermédia depois da revogação.
+    (make.folder / "index").write_text("")
+    (make.folder / "ca.cnf").write_text("""[ca]
+default_ca = issuer
+[issuer]
+database = index
+certificate = raiz.pem
+private_key = raiz.key
+default_md = sha256
+default_crl_days = 1
+""")
+
+    def generate() -> None:
+        make.openssl("ca", "-config", "ca.cnf", "-gencrl", "-out", "list.pem")
+        make.openssl("crl", "-in", "list.pem", "-outform", "DER", "-out", "list.crl")
+
+    generate()
+    answer = ask(rsa, crl="list.crl")
+    check("lista válida", answer == good, answer)
+    check("lista caducada", ask(rsa, later=172800, crl="list.crl") == untrusted)
+    broken = bytearray((make.folder / "list.crl").read_bytes())
+    broken[-1] ^= 1
+    (make.folder / "bad.crl").write_bytes(broken)
+    check("lista sem assinatura válida", ask(rsa, crl="bad.crl") == untrusted)
+    for cert, port in [("rsa", rsa), ("meio", p256)]:
+        make.openssl("ca", "-config", "ca.cnf", "-revoke", cert + ".pem")
+        generate()
+        check("revogado " + cert, ask(port, crl="list.crl") == untrusted)
 
     def old(context: ssl.SSLContext) -> None:
         context.maximum_version = ssl.TLSVersion.TLSv1_2

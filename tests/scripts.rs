@@ -43,7 +43,7 @@ impl Page {
         world.arrange();
         world.address = address.into();
         world.url = Url::parse(&world.address);
-        world.random = Some(|| NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        world.random = Some(|| Some(NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15)));
         let trail = vec![world.address.clone()];
         let here = 0u8;
         let (mut machine, bridge) = dom::start(&raw const here as usize - (6 << 20), || NOW.get(), |seconds| seconds, world);
@@ -179,6 +179,7 @@ impl Page {
             Wish::Worker { id, address, name, source, .. } => {
                 let mut world = World::new(Document::parse(""));
                 (world.address, world.url) = (address.clone(), dom::world(&mut self.machine).url.clone());
+                world.random = dom::world(&mut self.machine).random;
                 let here = 0u8;
                 let (mut machine, bridge) = crate::workers::start(&raw const here as usize - (2 << 20), || NOW.get(), |seconds| seconds, world, &name);
                 if let Err(thrown) = machine.eval(&address, &source.unwrap_or_default()) {
@@ -417,4 +418,16 @@ pub fn said_at(source: &str, address: &str) -> String {
     });
     let said = said.lock().unwrap().clone();
     said
+}
+#[test]
+fn web_crypto_requires_entropy() {
+    with_room(|| {
+        let mut page = Page::open("", 10000);
+        for code in ["crypto.getRandomValues(new Uint8Array(8))", "crypto.randomUUID()"] {
+            assert!(page.machine.eval("com acaso", code).is_ok());
+            let source = dom::world(&mut page.machine).random.take();
+            assert!(page.machine.eval("sem acaso", code).is_err());
+            dom::world(&mut page.machine).random = source;
+        }
+    });
 }

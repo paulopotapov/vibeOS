@@ -1702,6 +1702,76 @@ mod pages {
     }
 
     #[test]
+    fn unsafe_redirects_stop_before_opening_a_second_connection() {
+        for (code, destination) in [(302, "http://a.pt/"), (307, "https://b.pt/"), (308, "https://a.pt:444/")] {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let mut session = http::Session::<Site>::new(0);
+            let open = |_: &Url, _| Ok(Site {
+                answer: Script(format!("HTTP/1.1 {code} X\r\nLocation: {destination}\r\n\r\n").into(), 100),
+                asked: &asked,
+            });
+            let result = http::send(Url::parse("https://a.pt/").unwrap(), Some("secret"), &mut session, open);
+            assert_eq!(result, Err(Error::UnsafeRedirect));
+            assert_eq!(asked.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn secure_cookies_resist_http_and_public_suffixes() {
+        let mut jar = http::Cookies::default();
+        let site = Url::parse("https://a.co.uk/").unwrap();
+        let plain = Url::parse("http://a.co.uk/").unwrap();
+        jar.learn(&site, "s=original; Secure", true);
+        jar.learn(&plain, "s=falso", true);
+        jar.learn(&plain, "s=; Max-Age=0", true);
+        jar.learn(&site, "x=bad; Domain=co.uk", true);
+        assert_eq!(jar.shown(&site), "s=original");
+        assert_eq!(jar.shown(&plain), "");
+        assert_eq!(jar.shown(&Url::parse("https://b.co.uk/").unwrap()), "");
+    }
+
+    #[test]
+    fn informational_responses_are_bounded() {
+        let raw = "HTTP/1.1 103 Early Hints\r\n\r\n".repeat(17) + "HTTP/1.1 200 OK\r\n\r\n";
+        assert_eq!(http::read_response(&mut Script(raw.into(), 100)), Err(Error::BadAnswer));
+    }
+
+    #[test]
+    fn cross_origin_navigation_omits_strict_cookies() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut session = http::Session::<Site>::new(0);
+        let target = Url::parse("https://b.pt/").unwrap();
+        session.cookies.learn(&target, "a=private; Secure; SameSite=Strict", true);
+        session.cookies.learn(&target, "b=lax; Secure", true);
+        let open = |url: &Url, _| {
+            let reply = if url.host == "a.pt" { "303 X\r\nLocation: https://b.pt/" } else { "200 OK" };
+            Ok(Site { answer: Script(format!("HTTP/1.1 {reply}\r\n\r\n").into(), 100), asked: &asked })
+        };
+        http::send(Url::parse("https://a.pt/").unwrap(), None, &mut session, open).unwrap();
+        assert!(asked.borrow()[1].contains("Cookie: b=lax\r\n"));
+        assert!(!asked.borrow()[1].contains("private"));
+    }
+
+    #[test]
+    fn a_slow_response_expires_even_when_data_arrives() {
+        struct Slow;
+        impl Stream for Slow {
+            type Error = ();
+            fn now_ms() -> u64 {
+                static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                CLOCK.fetch_add(61_000, std::sync::atomic::Ordering::Relaxed)
+            }
+            fn read(&mut self, data: &mut [u8]) -> Result<usize, ()> {
+                let message = b"HTTP/1.1 204 X\r\n\r\n";
+                data[..message.len()].copy_from_slice(message);
+                Ok(message.len())
+            }
+            fn write(&mut self, _: &[u8]) -> Result<(), ()> { Ok(()) }
+        }
+        assert_eq!(http::read_response(&mut Slow), Err(Error::Timeout));
+    }
+
+    #[test]
     fn forms_and_cookies() {
         let asked = std::cell::RefCell::new(Vec::new());
         let mut session = http::Session::<Site>::new(0);
@@ -1722,7 +1792,7 @@ mod pages {
         assert!(!ask("http://a.pt/xy", None, &["200 OK"])[0].contains("Cookie"));
         assert!(!ask("http://b.a.pt/x/", None, &["200 OK"])[0].contains("Cookie"));
         ask("https://b.a.pt/", None, &["200 OK\r\nSet-Cookie: d=2; Domain=.a.pt; Path=/; Secure\r\nSet-Cookie: mau=3; Domain=c.pt\r\nSet-Cookie: pt=4; Domain=pt"]);
-        assert!(ask("https://a.pt/x/y", None, &["200 OK"])[0].contains("Cookie: s=1; d=2\r\n"));
+        assert!(ask("https://a.pt/x/y", None, &["200 OK"])[0].contains("Cookie: s=1\r\n"));
         assert!(!ask("http://a.pt/", None, &["200 OK"])[0].contains("Cookie"));
         assert!(!ask("https://xa.pt/", None, &["200 OK"])[0].contains("Cookie"));
         ask("http://a.pt/x/sair", None, &["200 OK\r\nSet-Cookie: s=; Max-Age=0"]);

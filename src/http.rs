@@ -17,6 +17,10 @@ pub struct Url {
 }
 
 impl Url {
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.secure == other.secure && self.host == other.host && self.port == other.port
+    }
+
     /// Sem `http://` à frente também serve.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
@@ -89,6 +93,8 @@ impl Url {
 /// Por onde se fala com o servidor.
 pub trait Stream {
     type Error;
+    /// Relógio monotónico em milissegundos. Os testes sem relógio usam zero.
+    fn now_ms() -> u64 { 0 }
     /// Zero é o fim.
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Self::Error>;
     fn write(&mut self, data: &[u8]) -> Result<(), Self::Error>;
@@ -110,6 +116,8 @@ pub enum Error<E> {
     /// O servidor respondeu algo que não se percebe.
     BadAnswer,
     TooBig,
+    Timeout,
+    UnsafeRedirect,
     /// Manda de um sítio para outro sem parar.
     Lost,
     Network(E),
@@ -149,9 +157,9 @@ pub struct Cookies {
 }
 
 struct Cookie {
-    /// De que site é, e se também vale para o que está por baixo dele.
+    /// Só se envia ao anfitrião que o definiu.
     host: String,
-    below: bool,
+    strict: bool,
     path: String,
     secure: bool,
     /// O site não quer que os programas da página o vejam.
@@ -177,7 +185,7 @@ impl Cookies {
         let folder = url.path.split('?').next().and_then(|path| path.rsplit_once('/')).map_or("", |(folder, _)| folder);
         let mut cookie = Cookie {
             host: url.host.clone(),
-            below: false,
+            strict: false,
             path: if folder.is_empty() { String::from("/") } else { folder.to_string() },
             secure: false,
             hidden: false,
@@ -187,17 +195,17 @@ impl Cookies {
             until: None,
             partition: None,
         };
-        let (mut age, mut expires, mut has_root) = (None, None, false);
+        let (mut age, mut expires, mut has_root, mut has_domain) = (None, None, false, false);
         for part in parts {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             match &key.trim().to_ascii_lowercase()[..] {
                 "domain" => {
                     let domain = value.trim().trim_start_matches('.').to_ascii_lowercase();
-                    // Um site só fala por si e pelos vizinhos da mesma casa.
-                    if !is_below(&url.host, &domain) || !domain.contains('.') {
+                    // Sem lista de sufixos públicos, nunca alargar o domínio.
+                    if domain != url.host {
                         return;
                     }
-                    (cookie.host, cookie.below) = (domain, true);
+                    has_domain = true;
                 }
                 "path" if value.starts_with('/') => {
                     cookie.path = value.to_string();
@@ -205,12 +213,20 @@ impl Cookies {
                 }
                 "secure" => cookie.secure = true,
                 "httponly" => cookie.hidden = true,
-                "samesite" => cookie.anywhere = value.trim().eq_ignore_ascii_case("none"),
+                "samesite" => {
+                    cookie.strict = value.trim().eq_ignore_ascii_case("strict");
+                    cookie.anywhere = value.trim().eq_ignore_ascii_case("none");
+                }
                 "partitioned" => cookie.partition = Some(self.top.clone()),
                 "max-age" => age = value.trim().parse::<i64>().ok(),
                 "expires" => expires = date_of(value),
                 _ => {}
             }
+        }
+        if cookie.name.bytes().chain(cookie.value.bytes()).any(|byte| byte.is_ascii_control())
+            || !url.secure && self.all.iter().any(|old| old.secure && old.host == cookie.host && old.name == cookie.name)
+        {
+            return;
         }
         cookie.until = match age {
             Some(age) => Some(if age <= 0 { 0 } else { self.date.saturating_add(age as u64) }),
@@ -218,7 +234,7 @@ impl Cookies {
         };
         // Os nomes com estes começos prometem de onde vieram, e tem de ser verdade.
         let is_false = cookie.name.starts_with("__Secure-") && !cookie.secure
-            || cookie.name.starts_with("__Host-") && !(cookie.secure && !cookie.below && has_root)
+            || cookie.name.starts_with("__Host-") && !(cookie.secure && !has_domain && has_root)
             || (cookie.anywhere || cookie.partition.is_some()) && !cookie.secure;
         if is_false || cookie.secure && !url.secure || cookie.name.len() + cookie.value.len() > 4096 {
             return;
@@ -237,22 +253,22 @@ impl Cookies {
     }
 
     /// O que se manda a este site.
-    fn header(&self, url: &Url, cross_site: bool) -> String {
-        let all = self.pairs(url, true, cross_site);
+    fn header(&self, url: &Url, cross_site: bool, navigation: bool) -> String {
+        let all = self.pairs(url, true, cross_site, navigation);
         if all.is_empty() { String::new() } else { alloc::format!("Cookie: {all}\r\n") }
     }
 
     /// O que os programas de uma página deste site podem ver.
     #[allow(dead_code)] // Só o navegador os corre.
     pub fn shown(&self, url: &Url) -> String {
-        self.pairs(url, false, false)
+        self.pairs(url, false, false, false)
     }
 
-    fn pairs(&self, url: &Url, with_hidden: bool, cross_site: bool) -> String {
+    fn pairs(&self, url: &Url, with_hidden: bool, cross_site: bool, navigation: bool) -> String {
         let path = url.path.split('?').next().unwrap_or("/");
         let good = |cookie: &&Cookie| {
             let inside = path.strip_prefix(&cookie.path[..]).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || cookie.path.ends_with('/'));
-            let here = if cookie.below { is_below(&url.host, &cookie.host) } else { url.host == cookie.host };
+            let here = url.host == cookie.host && !(navigation && cookie.strict);
             here && inside && (url.secure || !cookie.secure) && (with_hidden || !cookie.hidden)
                 && (!cross_site || cookie.anywhere)
                 && cookie.until.is_none_or(|until| until > self.date)
@@ -338,10 +354,6 @@ impl<C> Session<C> {
     }
 }
 
-fn is_below(host: &str, domain: &str) -> bool {
-    host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-}
-
 /// Pede uma página e segue para onde ela mandar. Devolve também onde foi parar.
 pub fn get<S: Stream>(url: &str, mut open: impl FnMut(&Url) -> Result<S, S::Error>) -> Result<(Url, Response), Error<S::Error>> {
     send(Url::parse(url).ok_or(Error::BadUrl)?, None, &mut Session::<S>::new(0), |url, _| open(url))
@@ -376,6 +388,8 @@ pub struct Request<'a> {
 pub enum Share {
     /// Com quem responder, mesmo que o pedido acabe noutro site.
     Always,
+    /// Navegação GET vinda de outra origem. Exclui SameSite=Strict.
+    Navigation,
     /// Só com o site a que se pede.
     #[allow(dead_code)] // Só os programas das páginas pedem assim.
     Home,
@@ -406,7 +420,7 @@ impl Request<'_> {
             head.push_str(&alloc::format!("{name}: {value}\r\n"));
         }
         if self.cookies != Share::Never {
-            head.push_str(&session.cookies.header(url, self.cross_site));
+            head.push_str(&session.cookies.header(url, self.cross_site, self.cookies == Share::Navigation));
         }
         if !self.body.is_empty() || !matches!(self.method, "GET" | "HEAD" | "OPTIONS") {
             head.push_str(&alloc::format!("Content-Length: {}\r\n", self.body.len()));
@@ -444,7 +458,16 @@ impl Request<'_> {
             match (response.status, response.header("location")) {
                 (301 | 302 | 303 | 307 | 308, Some(link)) => {
                     let next = url.join(link).ok_or(Error::BadUrl)?;
-                    if (next.secure, &next.host, next.port) != (url.secure, &url.host, url.port) {
+                    if url.secure && !next.secure {
+                        return Err(Error::UnsafeRedirect);
+                    }
+                    if !url.same_origin(&next) {
+                        if matches!(response.status, 307 | 308) && (!self.body.is_empty() || !matches!(self.method, "GET" | "HEAD")) {
+                            return Err(Error::UnsafeRedirect);
+                        }
+                        if self.cookies == Share::Always {
+                            self.cookies = Share::Navigation;
+                        }
                         // Uma chave para um site não se mostra a outro.
                         self.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
                         if self.cookies == Share::Home {
@@ -467,6 +490,7 @@ impl Request<'_> {
 /// Lê aos bocados e guarda o que ainda não se usou.
 struct Reader<'a, S> {
     stream: &'a mut S,
+    deadline: u64,
     data: Vec<u8>,
     at: usize,
 }
@@ -474,12 +498,18 @@ struct Reader<'a, S> {
 impl<S: Stream> Reader<'_, S> {
     /// Falso se já não vier mais nada.
     fn more(&mut self) -> Result<bool, Error<S::Error>> {
+        if S::now_ms() >= self.deadline {
+            return Err(Error::Timeout);
+        }
         if self.at > 64 << 10 {
             self.data.drain(..self.at);
             self.at = 0;
         }
         let mut buffer = [0; 4096];
         let count = self.stream.read(&mut buffer).map_err(Error::Network)?;
+        if S::now_ms() >= self.deadline {
+            return Err(Error::Timeout);
+        }
         self.data.extend_from_slice(&buffer[..count]);
         Ok(count > 0)
     }
@@ -527,7 +557,7 @@ impl<S: Stream> Reader<'_, S> {
 /// pena tentar por uma nova.
 fn ask<S: Stream>(stream: &mut S, request: &[u8], is_head: bool) -> Result<(Response, bool), (Error<S::Error>, bool)> {
     let sent = stream.write(request).map_err(Error::Network);
-    sent.and_then(|()| read_from(&mut Reader { stream, data: Vec::new(), at: 0 }, is_head)).map_err(|error| {
+    sent.and_then(|()| read_from(&mut Reader { stream, deadline: S::now_ms().saturating_add(120_000), data: Vec::new(), at: 0 }, is_head)).map_err(|error| {
         let was_cut = match &error {
             Error::Network(error) => S::is_cut(error),
             error => matches!(error, Error::BadAnswer),
@@ -538,12 +568,13 @@ fn ask<S: Stream>(stream: &mut S, request: &[u8], is_head: bool) -> Result<(Resp
 
 #[allow(dead_code)] // Só os testes leem uma resposta sem a pedir.
 pub fn read_response<S: Stream>(stream: &mut S) -> Result<Response, Error<S::Error>> {
-    read_from(&mut Reader { stream, data: Vec::new(), at: 0 }, false).map(|(response, _)| response)
+    read_from(&mut Reader { stream, deadline: S::now_ms().saturating_add(120_000), data: Vec::new(), at: 0 }, false).map(|(response, _)| response)
 }
 
 /// Lê uma resposta. Verdadeiro se a ligação ficar pronta para outra. As de um `HEAD` dizem
 /// o tamanho do que não mandam.
 fn read_from<S: Stream>(reader: &mut Reader<'_, S>, is_head: bool) -> Result<(Response, bool), Error<S::Error>> {
+    let mut informational = 0;
     let mut is_new;
     let mut response = Response::default();
     loop {
@@ -572,6 +603,10 @@ fn read_from<S: Stream>(reader: &mut Reader<'_, S>, is_head: bool) -> Result<(Re
         if response.status >= 200 {
             break;
         }
+        informational += 1;
+        if response.status < 100 || informational > 16 {
+            return Err(Error::BadAnswer);
+        }
     }
     let stays = is_new && !response.header("connection").is_some_and(|value| value.to_ascii_lowercase().contains("close"));
     if is_head || matches!(response.status, 204 | 304) {
@@ -586,11 +621,13 @@ fn read_from<S: Stream>(reader: &mut Reader<'_, S>, is_head: bool) -> Result<(Re
             let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| Error::BadAnswer)?;
             if size == 0 {
                 // Ainda podem vir umas linhas, até uma vazia. Há quem desligue sem elas.
+                let mut remaining = MAX_HEADERS;
                 has_end = loop {
                     match reader.line() {
                         Ok(line) if line.is_empty() => break true,
-                        Ok(_) => {}
-                        Err(_) => break false,
+                        Ok(line) => remaining = remaining.checked_sub(line.len() + 1).ok_or(Error::TooBig)?,
+                        Err(Error::BadAnswer) => break false,
+                        Err(error) => return Err(error),
                     }
                 };
                 break;

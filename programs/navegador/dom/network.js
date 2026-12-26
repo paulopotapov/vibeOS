@@ -388,7 +388,14 @@
   const crypto = {
     getRandomValues(list) {
       const bytes = new Uint8Array(list.buffer, list.byteOffset, list.byteLength);
-      for (let at = 0; at < bytes.length; at++) bytes[at] = d.random() & 255;
+      if (bytes.length > 65536) throw new RangeError("getRandomValues quota exceeded");
+      const fresh = new Uint8Array(bytes.length);
+      for (let at = 0; at < bytes.length; at += 4) {
+        const word = d.random();
+        if (word === undefined) throw new Error("Secure random source unavailable");
+        for (let i = 0; i < 4 && at + i < bytes.length; i++) fresh[at + i] = (word >>> (8 * i)) & 255;
+      }
+      bytes.set(fresh);
       return list;
     },
     randomUUID() {

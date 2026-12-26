@@ -1399,6 +1399,8 @@ extern "C" fn exists(name: &Object) -> bool {
 // ---- A rede ----
 
 impl http::Stream for Connection {
+    fn now_ms() -> u64 { system::time() }
+
     type Error = i64;
 
     fn read(&mut self, data: &mut [u8]) -> Result<usize, i64> {
@@ -1417,6 +1419,8 @@ fn get(url: &str) -> Result<String, String> {
         Ok((_, response)) => return Err(alloc::format!("o servidor respondeu {}", response.status)),
         Err(http::Error::BadUrl) => "o endereço não está bem escrito",
         Err(http::Error::BadAnswer) => "o servidor respondeu algo que não se percebe",
+        Err(http::Error::Timeout) => "O servidor demorou demasiado.",
+        Err(http::Error::UnsafeRedirect) => "O redirecionamento foi bloqueado por segurança.",
         Err(http::Error::TooBig) => "a página é grande demais",
         Err(http::Error::Lost) => "a página anda às voltas de um sítio para outro",
         Err(http::Error::Network(error)) => explain_network(error),

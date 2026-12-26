@@ -136,7 +136,7 @@ mod browser {
                 Some(Place::Web(url)) => Some(url),
                 _ => if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None },
             };
-            world.random = Some(|| system::random(u64::MAX));
+            world.random = Some(|| u64::try_from(system::call(abi::SECURE_RANDOM, [0; 6])).ok());
             world.time = system::time();
             world.lent = core::mem::take(&mut beside.imports);
             let (mut machine, bridge) = super::start(system::stack_limit() + (96 << 10), scripts::clock, system::local, world, &beside.name);

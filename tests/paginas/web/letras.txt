@@ -1,0 +1,69 @@
+\p{C} 9 0 7f ad 200d feff e000 378
+\p{Cc} 9 0 7f
+\p{Cf} ad 200d feff
+\p{Cn} 378
+\p{Co} e000
+\p{Cs} 
+\p{L} 61 41 1c5 2b0 aa 3b2 416 6f22 3042 30a2 e9
+\p{LC} 61 41 1c5 3b2 416 e9
+\p{Ll} 61 3b2 e9
+\p{Lm} 2b0
+\p{Lo} aa 6f22 3042 30a2
+\p{Lt} 1c5
+\p{Lu} 41 416
+\p{M} 301 903 20dd
+\p{Mc} 903
+\p{Me} 20dd
+\p{Mn} 301
+\p{N} 35 663 2167 bd 37
+\p{Nd} 35 663 37
+\p{Nl} 2167
+\p{No} bd
+\p{P} 5f 2d 28 5b 5d 29 ab bb a1 21 23 2a
+\p{Pc} 5f
+\p{Pd} 2d
+\p{Pe} 5d 29
+\p{Pf} bb
+\p{Pi} ab
+\p{Po} a1 21 23 2a
+\p{Ps} 28 5b
+\p{S} fffd 2b 24 5e a9 1f600 1f44d 1f3fd 1f1f5
+\p{Sc} 24
+\p{Sk} 5e 1f3fd
+\p{Sm} 2b
+\p{So} fffd a9 1f600 1f44d 1f1f5
+\p{Z} 20 a0 2028 2029
+\p{Zl} 2028
+\p{Zp} 2029
+\p{Zs} 20 a0
+\p{Any} 61 41 1c5 2b0 aa 3b2 416 6f22 3042 30a2 35 663 2167 bd 20 a0 2028 2029 9 0 7f ad 200d feff e000 fffd 5f 2d 28 5b 5d 29 ab bb a1 21 2b 24 5e a9 301 903 20dd 1f600 1f44d 1f3fd 1f1f5 23 2a 37 e9 378
+\p{ASCII} 61 41 35 20 9 0 7f 5f 2d 28 5b 5d 29 21 2b 24 5e 23 2a 37
+\p{ASCII_Hex_Digit} 61 41 35 37
+\p{Alphabetic} 61 41 1c5 2b0 aa 3b2 416 6f22 3042 30a2 2167 903 e9
+\p{Uppercase} 41 416 2167
+\p{Lowercase} 61 2b0 aa 3b2 e9
+\p{White_Space} 20 a0 2028 2029 9
+\p{Emoji} 35 a9 1f600 1f44d 1f3fd 1f1f5 23 2a 37
+\p{Emoji_Presentation} 1f600 1f44d 1f3fd 1f1f5
+\p{Emoji_Modifier} 1f3fd
+\p{Emoji_Component} 35 200d 1f3fd 1f1f5 23 2a 37
+\p{Extended_Pictographic} a9 1f600 1f44d
+\p{Regional_Indicator} 1f1f5
+\p{ID_Start} 61 41 1c5 2b0 aa 3b2 416 6f22 3042 30a2 2167 e9
+\p{IDC} 61 41 1c5 2b0 aa 3b2 416 6f22 3042 30a2 35 663 2167 200d 5f 301 903 37 e9
+\p{Default_Ignorable_Code_Point} ad 200d feff
+\p{Math} 2b 5e
+\p{Script=Latin} 61 41 1c5 2b0 aa 2167 e9
+\p{sc=Grek} 3b2
+\p{scx=Hira} 3042
+\p{Script_Extensions=Han} 6f22
+\p{General_Category=Control} 9 0 7f
+\p{gc=Nd} 35 663 37
+\p{Latin} SyntaxError
+\p{Nada} SyntaxError
+\p{sc=Nada} SyntaxError
+\P{L} 35 663 2167 bd 20 a0 2028 2029 9 0 7f ad 200d feff e000 fffd 5f 2d 28 5b 5d 29 ab bb a1 21 2b 24 5e a9 301 903 20dd 1f600 1f44d 1f3fd 1f1f5 23 2a 37 378
+[\p{Cc}\u2028\u2029\ufffd] 2028 2029 9 0 7f fffd
+[^\P{L}a] 41 1c5 2b0 aa 3b2 416 6f22 3042 30a2 e9
+[\P{L}a] 61 35 663 2167 bd 20 a0 2028 2029 9 0 7f ad 200d feff e000 fffd 5f 2d 28 5b 5d 29 ab bb a1 21 2b 24 5e a9 301 903 20dd 1f600 1f44d 1f3fd 1f1f5 23 2a 37 378
+a.b. true true

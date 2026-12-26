@@ -174,7 +174,7 @@ accessors(IDBRequest.prototype, ["success", "error"]);
 accessors(IDBOpenDBRequest.prototype, ["blocked", "upgradeneeded"]);
 const IDBVersionChangeEvent = kindOfEvent("IDBVersionChangeEvent", { oldVersion: 0, newVersion: null });
 
-const settle = (request, result, error = null) => {
+const idbSettle = (request, result, error = null) => {
   Object.assign(own(request), { result, error, readyState: "done" });
 };
 // Dispara um acontecimento. Devolve `false` se alguém o impediu.
@@ -251,12 +251,12 @@ const stepTransaction = (tx) => {
     value = next.run();
   } catch (thrown) {
     const error = thrown instanceof DOMException ? thrown : failure("UnknownError", String(thrown));
-    settle(next.request, undefined, error);
+    idbSettle(next.request, undefined, error);
     const event = new Event("error", { bubbles: true, cancelable: true });
     if (send(next.request, event) && fire(tx, event)) abortTransaction(tx, error);
     return t.done ? TX_DONE : TX_AGAIN;
   }
-  settle(next.request, value);
+  idbSettle(next.request, value);
   send(next.request, new Event("success"));
   return TX_AGAIN;
 };
@@ -293,12 +293,12 @@ const abortTransaction = (tx, error) => {
   t.error = error;
   later(() => {
     for (const next of pending) {
-      settle(next.request, undefined, failure("AbortError", "The transaction was aborted, so the request cannot be fulfilled."));
+      idbSettle(next.request, undefined, failure("AbortError", "The transaction was aborted, so the request cannot be fulfilled."));
       send(next.request, new Event("error", { bubbles: true, cancelable: true }));
     }
     fire(tx, "abort", { bubbles: true });
     if (t.upgrade) {
-      settle(t.upgrade, undefined, failure("AbortError", "The version change was aborted."));
+      idbSettle(t.upgrade, undefined, failure("AbortError", "The version change was aborted."));
       fire(t.upgrade, "error", { bubbles: true, cancelable: true });
     }
   }, 0);
@@ -782,14 +782,14 @@ class IDBFactory {
         const current = record ? record.version : 0;
         const wanted = version === undefined ? (current === 0 ? 1 : current) : version;
         if (wanted < current) {
-          settle(request, undefined, failure("VersionError", `The requested version (${wanted}) is less than the existing version (${current}).`));
+          idbSettle(request, undefined, failure("VersionError", `The requested version (${wanted}) is less than the existing version (${current}).`));
           fire(request, "error", { bubbles: true, cancelable: true });
           return TX_DONE;
         }
         if (record && wanted === current) {
           const connection = new IDBDatabase(record);
           record.open.add(connection);
-          settle(request, connection);
+          idbSettle(request, connection);
           fire(request, "success");
           return TX_DONE;
         }
@@ -826,7 +826,7 @@ class IDBFactory {
         const oldVersion = record ? record.version : 0;
         databases.delete(name);
         persistAll();
-        settle(request, undefined);
+        idbSettle(request, undefined);
         fire(request, new IDBVersionChangeEvent("success", { oldVersion, newVersion: null }));
         return TX_DONE;
       },
@@ -908,7 +908,7 @@ const hexOf = (bytes) => {
   for (const byte of bytes) text += (byte < 16 ? "0" : "") + byte.toString(16);
   return text;
 };
-const hexBytes = (text) => {
+const idbHexBytes = (text) => {
   const bytes = new Uint8Array(text.length / 2);
   for (let at = 0; at < bytes.length; at++) bytes[at] = parseInt(text.slice(at * 2, at * 2 + 2), 16);
   return bytes;
@@ -920,7 +920,7 @@ const decodeValue = (encoded) => {
     case "n": return Number(encoded.v);
     case "d": return new Date(encoded.v);
     case "b": {
-      const bytes = hexBytes(encoded.v);
+      const bytes = idbHexBytes(encoded.v);
       if (encoded.k === "ArrayBuffer") return bytes.buffer;
       if (encoded.k === "DataView") return new DataView(bytes.buffer);
       return new globalThis[encoded.k](bytes.buffer);

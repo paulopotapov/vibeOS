@@ -110,6 +110,10 @@ impl Direction {
 
     /// Cada pacote usa um número diferente. `None` se já não houver mais.
     fn nonce(&mut self) -> Option<[u8; 12]> {
+        // Fechar antes do limite de utilização AES-GCM (RFC 8446, 5.5).
+        if matches!(self.lock, Lock::Aes(_)) && self.count >= 1 << 24 {
+            return None;
+        }
         let mut nonce = self.iv;
         nonce[4..].iter_mut().zip(self.count.to_be_bytes()).for_each(|(byte, count)| *byte ^= count);
         self.count = self.count.checked_add(1)?;
@@ -167,6 +171,8 @@ pub struct Secure<S> {
     at: usize,
     finished: bool,
     broken: bool,
+    deadline: u64,
+    compatibility_left: u8,
 }
 
 type Outcome<T, S> = Result<T, Error<<S as Stream>::Error>>;
@@ -177,7 +183,7 @@ where
 {
     /// Combina as chaves e confirma quem está do outro lado. `random` tem de ser
     /// impossível de adivinhar, e `now` são os segundos desde 1970.
-    pub fn open(stream: S, host: &str, roots: &[Root], now: u64, random: &[u8; 96]) -> Outcome<Self, S> {
+    pub fn open(stream: S, host: &str, roots: &[Root], crls: &[Vec<u8>], now: u64, random: &[u8; 96]) -> Outcome<Self, S> {
         let mut line = Self {
             stream,
             reading: None,
@@ -188,6 +194,8 @@ where
             at: 0,
             finished: false,
             broken: false,
+            deadline: S::now_ms().saturating_add(30_000),
+            compatibility_left: 8,
         };
         let mut secret = [0; 32];
         secret.copy_from_slice(&random[64..]);
@@ -222,7 +230,7 @@ where
             asked = Some(Fields(&message[4..]).list(1).ok_or(Error::Broken)?.0.to_vec());
             message = line.message(&mut heard)?;
         }
-        let key = check_certificates(&message, host, now, roots)?;
+        let key = check_certificates(&message, host, now, roots, crls)?;
         let signed = heard.clone().finish();
         let message = line.message(&mut heard)?;
         if !check_signature(&message, &key, &signed).ok_or(Error::Broken)? {
@@ -235,6 +243,7 @@ where
             return Err(Error::Broken);
         }
 
+        line.compatibility_left = 0;
         let master = hmac(&label::<32>(&handshake, "derived", &empty), &[&[0; 32]]);
         let whole = heard.clone().finish();
         // Há equipamento pelo caminho que estranha se isto não for às claras.
@@ -290,7 +299,13 @@ where
     fn fill(&mut self, wanted: usize) -> Outcome<(), S> {
         let mut buffer = [0; 4096];
         while self.raw.len() < wanted {
+            if S::now_ms() >= self.deadline {
+                return Err(Error::Cut);
+            }
             let count = self.stream.read(&mut buffer).map_err(Error::Stream)?;
+            if S::now_ms() >= self.deadline {
+                return Err(Error::Cut);
+            }
             if count == 0 {
                 return Err(Error::Cut);
             }
@@ -313,6 +328,7 @@ where
             self.raw.drain(..5 + len);
             // Um aviso antigo que já não quer dizer nada.
             if head[0] == CHANGE && data == [1] {
+                self.compatibility_left = self.compatibility_left.checked_sub(1).ok_or(Error::Broken)?;
                 continue;
             }
             let Some(keys) = &mut self.reading else {
@@ -429,12 +445,21 @@ where
 {
     type Error = Error<S::Error>;
 
+    fn now_ms() -> u64 { S::now_ms() }
+
     fn is_pending(error: &Self::Error) -> bool {
         matches!(error, Error::Stream(error) if S::is_pending(error))
     }
 
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Self::Error> {
+        self.deadline = S::now_ms().saturating_add(30_000);
+        let mut remaining = 128u16;
         while self.at == self.ready.len() && !self.finished && !data.is_empty() {
+            if remaining == 0 {
+                self.broken = true;
+                return Err(Error::Broken);
+            }
+            remaining -= 1;
             if self.broken {
                 return Err(Error::Broken);
             }
@@ -559,7 +584,7 @@ fn encrypted_extensions(message: &[u8]) -> Option<()> {
     (message[0] == EXTENSIONS).then_some(())
 }
 
-fn check_certificates<E>(message: &[u8], host: &str, now: u64, roots: &[Root]) -> Result<Key, Error<E>> {
+fn check_certificates<E>(message: &[u8], host: &str, now: u64, roots: &[Root], crls: &[Vec<u8>]) -> Result<Key, Error<E>> {
     let parse = || {
         let mut fields = Fields(&message[4..]);
         fields.list(1)?.end()?;
@@ -567,12 +592,19 @@ fn check_certificates<E>(message: &[u8], host: &str, now: u64, roots: &[Root]) -
         fields.end()?;
         let mut chain = Vec::new();
         while list.end().is_none() {
-            chain.push(list.list(3)?.0);
+            if chain.len() >= 16 {
+                return None;
+            }
+            let entry = list.list(3)?.0;
+            if entry.is_empty() {
+                return None;
+            }
+            chain.push(entry);
             list.list(2)?;
         }
-        (message[0] == CERTIFICATE && chain.len() <= 16).then_some(chain)
+        (message[0] == CERTIFICATE && !chain.is_empty()).then_some(chain)
     };
-    x509::check(&parse().ok_or(Error::Broken)?, host, now, roots).map_err(Error::Certificate)
+    x509::check(&parse().ok_or(Error::Broken)?, host, now, roots, crls).map_err(Error::Certificate)
 }
 
 /// O servidor prova que tem a chave do certificado, assinando o que já se disse.
@@ -595,4 +627,35 @@ fn check_signature(message: &[u8], key: &Key, heard: &[u8; 32]) -> Option<bool> 
         (0x0806, Key::Rsa(key)) => key.check_pss(Hash::Sha512, &data, signature),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn aes_limit_requires_fresh_keys() {
+        let mut keys = Direction::new(Cipher::Aes, [0; 32]);
+        keys.count = (1 << 24) - 1;
+        assert!(keys.nonce().is_some());
+        assert!(keys.nonce().is_none());
+        keys.renew();
+        assert_eq!(keys.count, 0);
+        assert!(keys.nonce().is_some());
+    }
+
+    #[test]
+    fn compatibility_records_cannot_stall_handshake() {
+        struct Compatibility;
+        impl Stream for Compatibility {
+            type Error = ();
+            fn read(&mut self, data: &mut [u8]) -> Result<usize, ()> {
+                data[..6].copy_from_slice(&[CHANGE, 3, 3, 0, 1, 1]);
+                Ok(6)
+            }
+            fn write(&mut self, _: &[u8]) -> Result<(), ()> { Ok(()) }
+        }
+        let result = Secure::open(Compatibility, "site.test", &[], &[], 0, &[1; 96]);
+        assert!(matches!(result, Err(Error::Broken)));
+    }
 }

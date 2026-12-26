@@ -51,7 +51,8 @@ fn main() {
 
     let cable = TcpStream::connect(address).unwrap();
     cable.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let mut line = match tls::Secure::open(Cable(cable), host, &roots, now, &random) {
+    let crls: Vec<_> = std::env::var_os("VIBE_TEST_CRL").into_iter().map(|file| std::fs::read(file).unwrap()).collect();
+    let mut line = match tls::Secure::open(Cable(cable), host, &roots, &crls, now, &random) {
         Ok(line) => line,
         Err(error) => return println!("{error:?}"),
     };
