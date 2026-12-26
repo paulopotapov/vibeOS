@@ -86,6 +86,8 @@ pub struct Sheet {
     kits: Vec<(Kit, Option<u32>)>,
     /// As variáveis que valem na página toda antes de alguém lhes mexer.
     initial: Vec<(Rc<str>, Rc<str>)>,
+    /// Das de cima, as que não passam para o que está dentro (`inherits: false`), com o valor que lá têm.
+    private: Vec<(Rc<str>, Option<Rc<str>>)>,
 }
 
 /// Os passos de uma animação: em que altura do caminho, e as declarações desse passo.
@@ -284,7 +286,11 @@ impl Sheet {
                 self.declare(text, from, to, deeper);
                 let read = |span: Span| &text[span.0 as usize..span.1 as usize];
                 let value = self.declarations[first..].iter().find(|one| read(one.name) == "initial-value").map(|one| read(one.value).into());
+                let is_private = self.declarations[first..].iter().any(|one| read(one.name) == "inherits" && read(one.value) == "false");
                 self.declarations.truncate(first);
+                if is_private {
+                    self.private.push((rest.into(), value.clone()));
+                }
                 self.initial.extend(value.map(|value| (rest.into(), value)));
                 return;
             }
@@ -645,6 +651,8 @@ pub struct Styles {
     used: Vec<(usize, *const Sheet, String)>,
     view: View,
     sheets: Vec<Rc<Sheet>>,
+    /// O que as folhas dizem que não passa (`Sheet::private`), tudo junto.
+    private: Vec<(Rc<str>, Option<Rc<str>>)>,
     index: Index,
     /// A página traz estilos dela.
     pub is_dressed: bool,
@@ -887,6 +895,7 @@ impl Styles {
             names.extend(sheet.initial.iter().cloned());
         }
         first.letters.names = Rc::new(names);
+        self.private = self.sheets.iter().flat_map(|sheet| sheet.private.iter().cloned()).collect();
         let first = Rc::new(first);
         looks.own[0] = Some(first.clone());
         let mut moves = core::mem::take(&mut self.moves);
@@ -1111,7 +1120,18 @@ impl Styles {
         all.extend(inline_at(true));
 
         let mut look = Look::new(&parent.letters);
-        look.letters.names = names(&parent.letters.names, &all);
+        // As que não passam voltam ao valor de partida, se quem está por cima as mudou.
+        let mut passed = parent.letters.names.clone();
+        for (name, initial) in &self.private {
+            if passed.get(name) != initial.as_ref() {
+                let own = Rc::make_mut(&mut passed);
+                match initial {
+                    Some(value) => _ = own.insert(name.clone(), value.clone()),
+                    None => _ = own.remove(name),
+                }
+            }
+        }
+        look.letters.names = names(&passed, &all);
         // O `color-scheme` deste nó (ou o de fora) diz o que o `light-dark()` escolhe.
         if let Some((_, scheme, _)) = all.iter().rev().find(|(name, _, _)| *name == "color-scheme") {
             look.letters.is_dark = scheme.split_ascii_whitespace().next() == Some("dark");

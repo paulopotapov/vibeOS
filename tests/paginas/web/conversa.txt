@@ -1,0 +1,1 @@
+nao passa 15px 20px

@@ -1289,6 +1289,9 @@ fn track(text: &str, units: &Units) -> Option<Track> {
     }
 }
 
+/// Em volta do nome de um atributo, dentro de `content`.
+pub const ATTRIBUTE: char = '\u{1}';
+
 /// O texto entre aspas de `content`, com as barras já lidas.
 pub fn quoted(text: &str) -> Option<String> {
     let quote = text.chars().next().filter(|letter| matches!(letter, '"' | '\''))?;
@@ -1749,7 +1752,14 @@ impl Look {
                                 (Some(text), _) => out.push_str(&text),
                                 (None, "open-quote") => out.push('“'),
                                 (None, "close-quote") => out.push('”'),
-                                _ => {}
+                                // O atributo só se sabe quando se fazem as caixas: fica o nome entre marcas.
+                                (None, word) => {
+                                    if let Some(inside) = word.strip_prefix("attr(").and_then(|rest| rest.strip_suffix(')')) {
+                                        out.push(ATTRIBUTE);
+                                        out.push_str(inside.split([',', ' ']).next().unwrap_or(""));
+                                        out.push(ATTRIBUTE);
+                                    }
+                                }
                             }
                         }
                         Some(out.into())
