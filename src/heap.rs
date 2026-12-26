@@ -12,6 +12,7 @@ const MIN_BLOCK: usize = HEADER + 16;
 const USED: usize = 1;
 const LISTS: usize = 48;
 /// Até este tamanho, o que se devolve fica de lado para o próximo pedido igual.
+#[allow(dead_code)] // o kernel não a usa
 pub const SMALL: usize = 512;
 /// Entre quantos blocos livres se escolhe o mais justo.
 const CHOICES: usize = 32;
@@ -52,10 +53,12 @@ impl Block {
 /// Os pedaços pequenos devolvidos, numa pilha por tamanho: dar e receber não custa
 /// quase nada, que é o que um motor de JavaScript faz sem parar. Continuam
 /// marcados como ocupados, até `flush`.
+#[allow(dead_code)] // o kernel não a usa
 pub struct Cache {
     bins: [*mut u8; SMALL / HEADER + 1],
 }
 
+#[allow(dead_code)] // o kernel não a usa
 impl Cache {
     pub const fn new() -> Self {
         Self { bins: [ptr::null_mut(); SMALL / HEADER + 1] }

@@ -63,7 +63,7 @@ ink_rows:
 6:  ret
 
 // Multiplica dois bytes e divide por 255, oito de cada vez.
-.macro share to, from, by
+.macro ink_share to, from, by
     umull v30.8h, \from\().8b, \by\().8b
     urshr v31.8h, v30.8h, #8
     raddhn \to\().8b, v30.8h, v31.8h
@@ -73,10 +73,10 @@ ink_rows:
 .macro join
     mvn v20.8b, v7.8b
     ld4 {v16.8b, v17.8b, v18.8b, v19.8b}, [x0]
-    share v16, v16, v20
-    share v17, v17, v20
-    share v18, v18, v20
-    share v19, v19, v20
+    ink_share v16, v16, v20
+    ink_share v17, v17, v20
+    ink_share v18, v18, v20
+    ink_share v19, v19, v20
     uqadd v16.8b, v16.8b, v4.8b
     uqadd v17.8b, v17.8b, v5.8b
     uqadd v18.8b, v18.8b, v6.8b
@@ -108,10 +108,10 @@ ink_blend:
     stp q28, q28, [x0]              // tudo tapado: fica a cor
     b 3f
 2:  fmov d1, x6
-    share v4, v24, v1
-    share v5, v25, v1
-    share v6, v26, v1
-    share v7, v27, v1
+    ink_share v4, v24, v1
+    ink_share v5, v25, v1
+    ink_share v6, v26, v1
+    ink_share v7, v27, v1
     join
 3:  add x0, x0, #32
     b 1b
@@ -134,10 +134,10 @@ ink_blend:
     subs x11, x11, #1
     b.ne 5b
     ldr d1, [x9, #32]
-    share v4, v24, v1
-    share v5, v25, v1
-    share v6, v26, v1
-    share v7, v27, v1
+    ink_share v4, v24, v1
+    ink_share v5, v25, v1
+    ink_share v6, v26, v1
+    ink_share v7, v27, v1
     mov x10, x0
     mov x0, x9
     join
@@ -156,10 +156,10 @@ ink_lay:
     b.lt 4f
     ldr d1, [x1], #8
     ld4 {v24.8b, v25.8b, v26.8b, v27.8b}, [x3], #32
-    share v4, v24, v1
-    share v5, v25, v1
-    share v6, v26, v1
-    share v7, v27, v1
+    ink_share v4, v24, v1
+    ink_share v5, v25, v1
+    ink_share v6, v26, v1
+    ink_share v7, v27, v1
     join
     add x0, x0, #32
     b 1b
@@ -187,10 +187,10 @@ ink_lay:
     ldr d1, [x9, #64]
     add x12, x9, #32
     ld4 {v24.8b, v25.8b, v26.8b, v27.8b}, [x12]
-    share v4, v24, v1
-    share v5, v25, v1
-    share v6, v26, v1
-    share v7, v27, v1
+    ink_share v4, v24, v1
+    ink_share v5, v25, v1
+    ink_share v6, v26, v1
+    ink_share v7, v27, v1
     mov x10, x0
     mov x0, x9
     join
@@ -208,7 +208,7 @@ ink_meet:
     b.lt 2f
     ldr d0, [x0]
     ldr d1, [x1], #8
-    share v0, v0, v1
+    ink_share v0, v0, v1
     str d0, [x0], #8
     b 1b
 2:  adds x2, x2, #8
