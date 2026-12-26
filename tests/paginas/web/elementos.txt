@@ -1,0 +1,13 @@
+lack none
+svg all
+text before remove addEventListener contains getRootNode
+comment before remove addEventListener contains getRootNode
+fragment querySelector append addEventListener contains getRootNode
+shadow querySelector append addEventListener contains getRootNode
+document querySelector append addEventListener contains getRootNode
+window addEventListener
+focusin div function
+active function function
+click target DIV
+keydown target g
+load target #document

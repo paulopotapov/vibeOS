@@ -221,9 +221,14 @@
     light.forEach(remove);
     const extra = { host, mode, getRootNode: () => host.getRootNode(), adoptedStyleSheets: [], activeElement: null, nodeType: 11, nodeName: "#document-fragment" };
     const inside = Object.getPrototypeOf(host);
+    // O que é só dos elementos não passa de quem tem a sombra para ela, que é um fragmento.
+    const elementOnly = new Set(("tagName localName namespaceURI prefix id className classList attributes hasAttribute hasAttributeNS hasAttributes getAttribute getAttributeNS getAttributeNames getAttributeNode " +
+      "setAttribute setAttributeNS removeAttribute removeAttributeNS toggleAttribute matches closest getBoundingClientRect getClientRects before after replaceWith remove insertAdjacentElement insertAdjacentText insertAdjacentHTML " +
+      "attachShadow shadowRoot scrollIntoView animate").split(" "));
     const shadow = new Proxy(create(ShadowRoot.prototype), {
       get(_, name) {
         if (name in extra) return extra[name];
+        if (elementOnly.has(name)) return undefined;
         const value = Reflect.get(inside, name, host);
         if (typeof value !== "function") return value;
         return (...rest) => {
@@ -238,7 +243,7 @@
         settle();
         return true;
       },
-      has: (_, name) => name in extra || name in host,
+      has: (_, name) => name in extra || (!elementOnly.has(name) && name in host),
     });
     // Por fora só se vê o que lá estava antes, como se a sombra não existisse.
     const alive = () => (settle(), light);

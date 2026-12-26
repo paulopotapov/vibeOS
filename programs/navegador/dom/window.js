@@ -206,7 +206,9 @@
     if (!Object.hasOwn(Class.prototype, Symbol.toStringTag)) defineProperty(Class.prototype, Symbol.toStringTag, { value: Class.name, configurable: true });
   }
   for (const [tag, Class] of Object.entries(CLASSES)) d.parents(tag, Class.prototype);
-  for (const tag of "svg path g circle rect line polyline polygon ellipse defs use tspan lineargradient radialgradient stop clippath mask symbol".split(" ")) d.parents(tag, SVGElement.prototype);
+  for (const tag of ("svg path g circle rect line polyline polygon ellipse defs use tspan lineargradient radialgradient stop clippath mask symbol " +
+    "text textpath image foreignobject filter pattern marker switch view desc metadata animate animatemotion animatetransform set mpath feblend fecolormatrix fecomponenttransfer fecomposite " +
+    "feconvolvematrix fediffuselighting fedisplacementmap fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr fegaussianblur feimage femerge femergenode femorphology feoffset fepointlight fespecularlighting fespotlight fetile feturbulence").split(" ")) d.parents(tag, SVGElement.prototype);
   d.parents("*", HTMLElement.prototype);
   d.parents("#text", Text.prototype);
   d.parents("#comment", Comment.prototype);
