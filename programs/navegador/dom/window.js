@@ -161,6 +161,18 @@
     permissions: { query: async () => ({ state: "denied", addEventListener: nothing }) },
     serviceWorker,
   };
+
+  // Não há chaves de acesso: diz-se que não, em vez de a página achar que o navegador nem sabe o que são.
+  const noPasskey = () => Promise.reject(new DOMException("Não há autenticadores neste computador.", "NotAllowedError"));
+  if (location.protocol === "https:" || location.protocol === "file:") {
+    class PublicKeyCredential {
+      constructor() { throw new TypeError("Illegal constructor"); }
+      static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }
+      static isConditionalMediationAvailable() { return Promise.resolve(false); }
+    }
+    hide(global, { PublicKeyCredential });
+    navigator.credentials = { get: noPasskey, create: noPasskey, store: noPasskey, preventSilentAccess: () => Promise.resolve() };
+  }
   const screen = {
     get width() { return d.view()[0]; },
     get height() { return d.view()[1]; },

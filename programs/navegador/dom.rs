@@ -14,6 +14,7 @@ use super::fields;
 use super::html::{Document, COMMENT, FRAGMENT};
 use super::http::{Cookies, Url};
 use super::js::library;
+use super::js::names::Key;
 use super::js::machine::{Call, Machine};
 use super::js::value::*;
 use super::css::{self, Styles, View};
@@ -916,6 +917,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     (machine.clock, machine.zone) = (clock, zone);
     machine.random = page.random.and_then(|random| random()).unwrap_or(0x5eed) | 1;
     machine.host = Some(Box::new(page));
+    machine.host_hooks = Some(super::js::objects::Hooks { get: form_field, set: |_, _, _, _| Ok(false), delete: |_, _, _| Ok(false), keys: |_, _| Ok(None) });
     let bridge = machine.object();
     machine.roots.push(bridge.into());
     for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, scrolls::BRIDGE, brush::BRIDGE, studio::BRIDGE, workers::BRIDGE, framed::BRIDGE, editable::BRIDGE, cipher::BRIDGE] {
@@ -952,6 +954,30 @@ fn wrap_root(machine: &mut Machine, _: &Call) -> Answer {
 pub fn ask(machine: &mut Machine, bridge: Ref, name: &str, arguments: &[Value]) -> Answer {
     let function = machine.get_named(bridge, name)?;
     machine.call(&function, &Value::Undefined, arguments)
+}
+
+/// Num `<form>`, um campo com o nome de uma propriedade passa-lhe à frente, como nos outros
+/// navegadores: é assim que quem limpa HTML (DOMPurify) dá por um formulário armadilhado.
+fn form_field(machine: &mut Machine, object: Ref, key: Key) -> Answer<Option<Value>> {
+    let Class::Host { kind: NODE, id } = machine.heap[object].class else { return Ok(None) };
+    if world(machine).document.nodes[id].name != "form" {
+        return Ok(None);
+    }
+    let Value::Text(name) = machine.key_text(key) else { return Ok(None) };
+    let name = name.show();
+    let nodes = &world(machine).document.nodes;
+    let mut waiting = nodes[id].children.clone();
+    while let Some(node) = waiting.pop() {
+        let element = &nodes[node];
+        if matches!(&element.name[..], "input" | "select" | "textarea" | "button" | "img" | "fieldset" | "output" | "object")
+            && !name.is_empty()
+            && (element.attribute("name") == Some(&name[..]) || element.attribute("id") == Some(&name[..]))
+        {
+            return Ok(Some(wrap(machine, node)));
+        }
+        waiting.extend_from_slice(&element.children);
+    }
+    Ok(None)
 }
 
 /// O texto de um programa que está escrito na página.
