@@ -75,3 +75,19 @@ t("manyClasses", () => { let sum = 0; const keep = []; for (let i = 0; i < 300; 
   await ta("asyncArrow", async () => { class A { #x = 1; #f = async () => { await 0; return this.#x; }; run() { return Promise.resolve().then(() => this.#f()); } } return new A().run(); });
   await ta("awaitField", async () => { class A { #x = Promise.resolve(5); async run() { return await this.#x; } } return new A().run(); });
 })();
+// Métodos compridos, que o motor só traduz quando se chamam.
+t("lazy", () => {
+  const make = (tag) => class Long {
+    #value = 1;
+    [tag + "Name"] = () => this.#value;
+    static [tag] = 1;
+    #helper(amount) { const some = "a long enough body to be left for later, padding padding padding padding padding"; return this.#value + amount + (some.length > 0 ? 0 : 1); }
+    run(other) {
+      const some = "a long enough body to be left for later, padding padding padding padding padding padding";
+      const inner = function (o) { const more = "another long body so that this one is left for later too, padding padding"; return o.#helper(2) + (#value in o ? o.#value : 0) + more.length * 0; };
+      return [this.#helper(1), inner(other), this[tag + "Name"](), some.length > 0, Long[tag]];
+    }
+  };
+  const A = make("a"), B = make("b");
+  return [new A().run(new A()), new B().run(new B())];
+});
