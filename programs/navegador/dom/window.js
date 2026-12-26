@@ -193,6 +193,8 @@
   const navigator = {
     userAgent: "Mozilla/5.0 (vibeOS)", appName: "Netscape", appVersion: "5.0 (vibeOS)", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", platform: "vibeOS", vendor: "",
     language: "pt-PT", languages: ["pt-PT", "pt", "en"], onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [],
+    storage: storageManager,
+    locks: lockManager,
     javaEnabled: () => false,
     vibrate: () => false,
     sendBeacon(link, body) {

@@ -1,0 +1,70 @@
+cmp -1 -1 -1 -1 -1 1 1 1
+cmp erro DataError DataError
+range true false true false
+range erro DataError
+upgrade 0 1 versionchange
+lojas 3 kv,notes,people
+nome base 1 true
+modo readwrite kv,notes,people
+put 2
+put 1
+add erro ConstraintError
+nota 1
+nota 2
+nota 10
+nota 11
+escrito
+get {"id":1,"name":"Ana","age":30}
+get inexistente 
+todos [1,2,3]
+chaves [2,3]
+contagem 2
+por nome [1,3]
+chave do nome 2
+nomes 3
+chaves de nomes [1,3,2]
+lido
+cursor 3 Ana prev
+chave sem valor Ana 1 
+ana 1 30
+a partir de 2 2
+nota 11 after
+cursor 2 Bea prev
+chave sem valor Bea 2 
+ana 3 26
+a partir de 2 3
+nota 10 {"a":1}
+cursor 1 Ana prev
+nota 2 second
+fim prev
+nota 1 first
+cursores feitos
+depois de apagar 2
+depois de cancelar InvalidStateError
+cancelada abort null
+depois do cancelamento 2
+so leitura ReadOnlyError
+loja de fora NotFoundError
+sem chave DataError
+chave inválida DataError
+modo errado TypeError
+sem lojas InvalidAccessError
+versionchange 1 2
+upgrade 1 2 versionchange
+mudanças log,notes,people NotFoundError
+versão 2 log,notes,people
+versão antiga VersionError
+apagada 0 null
+copia {"id":7,"list":[1,2],"nested":{"t":"a"}}
+log 1
+log 2
+base TypeError
+espaco number number
+persistido false
+trinco trinco exclusive
+valor 4
+ocupados 1 1
+segundo trinco
+trinco libertado
+solo {}
+solo feito
