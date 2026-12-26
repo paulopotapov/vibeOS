@@ -13,6 +13,8 @@ from vm import Desktop, Picture, check
 TEXT = 0xE6E8F0
 # Onde começa o texto no Editor, a contar do canto da janela.
 FIRST_LINE = 48
+# A largura, medida assim, do Terminal que se abre para correr um programa.
+TERMINAL_WIDTH = 495
 APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, NOTES, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(12)
 
 
@@ -34,11 +36,30 @@ def corner(vm: Desktop) -> tuple[int, int] | None:
         return None
 
 
+def front_width(vm: Desktop) -> int | None:
+    """A largura da janela da frente, pela cor do cimo da barra do título."""
+    place = corner(vm)
+    if not place:
+        return None
+    (x, y), picture = place, vm.picture()
+    ends = (at for at in range(x + 60, picture.width) if picture.at(at, y - 25) != picture.at(x + 60, y - 25))
+    # Falta sempre um ponto, o do canto redondo.
+    return next(ends, picture.width) - x
+
+
 def opening(vm: Desktop, name: str, action) -> tuple[int, int]:
     """Faz algo que abre uma janela e espera por ela. Nunca abre no sítio da anterior."""
     before = corner(vm)
     action()
-    eventually(f"abre {name}", lambda: corner(vm) not in (None, before) and name in vm.run("tasks"))
+
+    def is_open() -> bool:
+        if corner(vm) in (None, before) or name not in vm.run("tasks"):
+            return False
+        # Um programa corrido do Editor abre primeiro o Terminal, e só depois a janela dele. Isto
+        # só se vê no fim: antes, a da frente ainda podia ser a do Editor.
+        return name not in ("vibe", "asm") or front_width(vm) != TERMINAL_WIDTH
+
+    eventually(f"abre {name}", is_open, timeout=10)
     time.sleep(0.2)
     return vm.window()
 
