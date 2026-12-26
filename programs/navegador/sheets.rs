@@ -1,5 +1,7 @@
 //! O que uma página vai buscar para se vestir: as folhas de estilo e as imagens dos fundos.
 
+use super::rounds::Corners;
+use super::shades::{round_off, Shades};
 use super::css::look::{Art, Fit};
 use super::grounds::Kept;
 use super::css::{self, Sheet, View};
@@ -22,7 +24,7 @@ const MAX_READY_DOTS: usize = 3 << 20;
 type Key = (usize, i32, i32);
 
 #[derive(Default)]
-pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>, pub RefCell<Vec<Kept>>);
+pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>, pub RefCell<Vec<Kept>>, pub Shades);
 
 impl Ready {
     /// Esta imagem vai deixar de existir, e o endereço dela pode ser de outra a seguir.
@@ -128,11 +130,10 @@ impl Page {
                 let is_same = self.drawn.get(&node) == Some(&(0, item.w, item.h)) && self.pictures.contains_key(&node);
                 if easel.is_wet || !is_same {
                     let look = layout.looks.get(node).and_then(Option::as_ref);
-                    // Por dentro da borda, os cantos são mais apertados.
-                    let radius = look.map_or(0, |look| look.corners(item.w).0 - look.edge(0) as i32);
+                    let corners = look.map_or_else(Default::default, |look| layout::corners_within(look, (item.w, item.h)));
                     let old = self.pictures.remove(&node).and_then(|old| Rc::try_unwrap(old).ok());
                     let old = old.map_or(Vec::new(), |old| old.pixels);
-                    let shown = Shown::easel(&easel, (item.w, item.h), radius.max(0), old);
+                    let shown = Shown::easel(&easel, (item.w, item.h), corners, old);
                     self.pictures.insert(node, Rc::new(shown));
                     self.drawn.insert(node, (0, item.w, item.h));
                     easel.is_wet = false;
@@ -211,7 +212,7 @@ impl Page {
             return shown.clone();
         }
         let pixels = match &**picture {
-            Image::Dots(picture) => picture.part((0, 0, picture.width as i32, picture.height as i32), w as usize, h as usize),
+            Image::Dots(picture) => stretched(picture, (0, 0, picture.width as i32, picture.height as i32), (w, h), true),
             Image::Drawing(drawing) => drawing.draw((w, h)),
         };
         let shown = Rc::new(Shown::new(w, pixels));
@@ -265,9 +266,9 @@ impl Image {
     }
 
     /// A imagem no tamanho em que se vê.
-    pub fn fitted(&self, (w, h): (i32, i32), fit: Fit, radius: i32, zoom: f32) -> Shown {
+    pub fn fitted(&self, (w, h): (i32, i32), fit: Fit, corners: Corners, zoom: f32, is_blocky: bool) -> Shown {
         let drawing = match self {
-            Image::Dots(picture) => return Shown::fitted(picture, (w, h), fit, radius, zoom),
+            Image::Dots(picture) => return Shown::fitted(picture, (w, h), fit, corners, zoom, is_blocky),
             Image::Drawing(drawing) => drawing,
         };
         // Um desenho pinta-se logo com os pontos que são precisos.
@@ -276,8 +277,20 @@ impl Image {
         let size = |real: i32| ((real as f32 * scale + 0.5) as i32).clamp(1, 4096);
         let (wide, tall) = if matches!(fit, Fit::Cover) { (size(real_w), size(real_h)) } else { (w, h) };
         let picture = Picture { width: wide as usize, height: tall as usize, pixels: drawing.draw((wide, tall)) };
-        Shown::fitted(&picture, (w, h), if matches!(fit, Fit::Cover) { fit } else { Fit::Fill }, radius, zoom)
+        Shown::fitted(&picture, (w, h), if matches!(fit, Fit::Cover) { fit } else { Fit::Fill }, corners, zoom, false)
     }
+}
+
+/// Um bocado de uma imagem noutro tamanho. Aumentada, passa-se aos poucos de um ponto para o outro,
+/// a não ser que a página queira ver os quadrados.
+fn stretched(picture: &Picture, from: (i32, i32, i32, i32), (w, h): (i32, i32), is_smooth: bool) -> Vec<u32> {
+    if !is_smooth || w <= from.2 && h <= from.3 {
+        return picture.part(from, w as usize, h as usize);
+    }
+    let mut easel = Easel::new(w as usize, h as usize);
+    let from = [from.0 as f32, from.1 as f32, from.2 as f32, from.3 as f32];
+    easel.draw(&picture.pixels, (picture.width, picture.height), from, [0.0, 0.0, w as f32, h as f32]);
+    easel.dots
 }
 
 impl Shown {
@@ -287,7 +300,7 @@ impl Shown {
 
     /// Uma folha de um `<canvas>`, no tamanho em que se vê. `pixels` é a memória da
     /// imagem anterior, que se aproveita: um jogo pinta uma destas a cada instante.
-    pub fn easel(easel: &Easel, (w, h): (i32, i32), radius: i32, mut pixels: Vec<u32>) -> Self {
+    pub fn easel(easel: &Easel, (w, h): (i32, i32), corners: Corners, mut pixels: Vec<u32>) -> Self {
         let is_same = (easel.width, easel.height) == (w as usize, h as usize);
         if is_same {
             pixels.clear();
@@ -298,12 +311,12 @@ impl Shown {
             pixels = other.dots;
         }
         pixels.resize((w * h) as usize, 0);
-        round_off(&mut pixels, (w, h), radius);
+        round_off(&mut pixels, (w, h), corners);
         Shown::new(w, pixels)
     }
 
     /// Uma imagem da página, no tamanho em que se vê e com os cantos que a página quer.
-    pub fn fitted(picture: &Picture, (w, h): (i32, i32), fit: Fit, radius: i32, zoom: f32) -> Self {
+    pub fn fitted(picture: &Picture, (w, h): (i32, i32), fit: Fit, corners: Corners, zoom: f32, is_blocky: bool) -> Self {
         let (real_w, real_h) = (picture.width as f32, picture.height as f32);
         // Quantos pontos da imagem cabem em cada ponto da janela.
         let scale = match fit {
@@ -314,29 +327,9 @@ impl Shown {
         };
         let (wide, tall) = if fit == Fit::Fill { (real_w as i32, real_h as i32) } else { ((w as f32 * scale + 0.5) as i32, (h as f32 * scale + 0.5) as i32) };
         let from = ((real_w as i32 - wide) / 2, (real_h as i32 - tall) / 2, wide.max(1), tall.max(1));
-        let mut pixels = picture.part(from, w as usize, h as usize);
-        round_off(&mut pixels, (w, h), radius);
+        let mut pixels = stretched(picture, from, (w, h), !is_blocky);
+        round_off(&mut pixels, (w, h), corners);
         Shown::new(w, pixels)
-    }
-}
-
-/// Corta os cantos de uma imagem.
-fn round_off(pixels: &mut [u32], (w, h): (i32, i32), radius: i32) {
-    let radius = radius.min(w.min(h) / 2);
-    for y in 0..if radius > 0 { h } else { 0 } {
-        let down = (radius - y).max(y + 1 + radius - h).max(0);
-        if down == 0 {
-            continue;
-        }
-        for x in (0..radius).chain(w - radius..w) {
-            let across = (radius - x).max(x + 1 + radius - w);
-            // Quanto deste ponto fica dentro do canto.
-            let far = maths::sqrt32((across * across + down * down) as f32 - (across + down) as f32 + 0.5);
-            let inside = (radius as f32 - far + 0.5).clamp(0.0, 1.0);
-            let dot = &mut pixels[(y * w + x) as usize];
-            let alpha = ((*dot >> 24) as f32 * inside) as u32;
-            *dot = alpha << 24 | *dot & 0xff_ffff;
-        }
     }
 }
 

@@ -27,6 +27,8 @@ pub struct Bend {
     pub area: Area,
     pub clip: Option<Area>,
     pub pin: u32,
+    /// O que a corta pelos cantos, como em `Item`.
+    pub round: u32,
 }
 
 impl Bend {
@@ -110,6 +112,13 @@ impl Sheet {
             *dark = (255 - gap) << 24 | *dark & 0xff_ffff;
         }
         Self { area, pixels: black }
+    }
+
+    /// Os pontos, prontos para se porem por cima do resto.
+    pub fn into_pixels(self) -> Vec<u32> {
+        let mut pixels = self.pixels;
+        pixels.iter_mut().for_each(|dot| *dot = parted(*dot));
+        pixels
     }
 
     /// Metade do tamanho, com cada quatro pontos juntos num.

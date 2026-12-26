@@ -12,7 +12,7 @@ use crate::selector::Now;
 
 const VIEW: View = View { width: 948, height: 574, size: 16 };
 
-fn dressed(source: &str, view: View) -> Layout {
+pub fn dressed(source: &str, view: View) -> Layout {
     page::arrange(&Document::parse(source), &Sizes::new(), &mut Styles::default(), Now::default(), view)
 }
 

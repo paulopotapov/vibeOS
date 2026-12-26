@@ -45,6 +45,12 @@ mod easel;
 mod gradient;
 #[path = "navegador/grounds.rs"]
 mod grounds;
+#[path = "navegador/frames.rs"]
+mod frames;
+#[path = "navegador/rounds.rs"]
+mod rounds;
+#[path = "navegador/shades.rs"]
+mod shades;
 #[path = "navegador/faces/mod.rs"]
 mod faces;
 #[path = "../src/font.rs"]
@@ -735,8 +741,8 @@ impl Browser {
                         continue;
                     }
                     self.page.dots += count;
-                    let (fit, radius) = self.page.frame_of(item, node);
-                    let shown = Rc::new(picture.fitted((item.w, item.h), fit, radius, zoom));
+                    let (fit, corners, is_blocky) = self.page.frame_of(item, node);
+                    let shown = Rc::new(picture.fitted((item.w, item.h), fit, corners, zoom, is_blocky));
                     done.push(((item.w, item.h), shown.clone()));
                     shown
                 }

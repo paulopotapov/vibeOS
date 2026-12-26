@@ -2,9 +2,13 @@
 
 use super::bend::Sheet;
 use super::css::dots;
-use super::css::look::{Shadow, TextAlign};
+use super::css::look::{Stroke, TextAlign};
 use super::faces::Set;
+use super::frames::Frame;
 use super::page::{Area, Dip, Dress, Panel};
+use super::rounds::Round;
+use super::shades::dim_row;
+use alloc::vec;
 use super::*;
 
 const WHITE: u32 = 0xffffff;
@@ -56,25 +60,47 @@ impl Painter<'_> {
 
     /// Pinta o que está na página, fora das caixas tortas, ou então dentro de uma delas.
     fn items(&self, bend: u32, view: Area) {
+        self.run(&self.page.layout.order, bend, view, false);
+    }
+
+    /// Pinta estas coisas, pela ordem. `is_cut` diz que os cantos das caixas de fora já estão
+    /// tratados.
+    fn run(&self, order: &[u32], bend: u32, view: Area, is_cut: bool) {
         let (window, layout) = (self.window, &self.page.layout);
         let mut clip = view;
         window.clip(clip.x, clip.y, clip.w, clip.h);
         let mut done = Vec::new();
-        for index in &layout.order {
+        let mut next = 0;
+        while let Some(index) = order.get(next) {
+            let first = next;
+            next += 1;
             let index = *index as usize;
             let item = &layout.items[index];
             if item.bend != bend {
                 // Uma caixa torta pinta-se toda de uma vez, no sítio da primeira coisa que tem.
                 if let Some(inner) = layout.next_bend(bend, item.bend).filter(|inner| !done.contains(inner)) {
                     done.push(inner);
-                    self.bent(inner, view);
+                    match layout.bends[inner as usize - 1].round {
+                        0 => self.bent(inner, view),
+                        round => self.within(round, view, &|view| self.bent(inner, view)),
+                    }
                     window.clip(clip.x, clip.y, clip.w, clip.h);
                 }
                 continue;
             }
+            if item.round > 0 && !is_cut {
+                // As que se seguem e estão na mesma caixa vão todas com esta.
+                let is_same = |index: &&u32| (layout.items[**index as usize].bend, layout.items[**index as usize].round) == (bend, item.round);
+                next += order[next..].iter().take_while(is_same).count();
+                let all = &order[first..next];
+                self.within(item.round, view, &|view| self.run(all, bend, view, true));
+                window.clip(clip.x, clip.y, clip.w, clip.h);
+                continue;
+            }
             let y = item.y - self.page.scroll + BAR;
             // A sombra pode ver-se mesmo com a caixa já fora da janela.
-            if y + item.h.max(4) < view.y - 40 || y > view.y + view.h + 40 {
+            let more = item.around();
+            if y + item.h.max(4) < view.y - more || y > view.y + view.h + more {
                 continue;
             }
             let wanted = item.clip.map_or(view, |own| self.in_window(own).meet(view));
@@ -86,8 +112,14 @@ impl Painter<'_> {
                 window.clip(clip.x, clip.y, clip.w, clip.h);
             }
             match &item.kind {
-                Kind::Text { text, size, bold, color, struck, under, set, dip } => {
+                Kind::Text { text, size, bold, color, struck, under, set, dip, shadows } => {
                     self.behind(index, item, y, text);
+                    if !shadows.is_empty() {
+                        self.glows(shadows, (item.x, y, item.w, *size), clip, |color, (x, more)| self.text(set.as_ref(), (item.x + x, y + more), *size, color, *bold, text));
+                    }
+                    if *dip == Dip::Clear {
+                        continue;
+                    }
                     if let Dip::From(panel, area) = dip {
                         let area = Area { x: item.x + area.x, y: y + area.y, ..*area };
                         self.dipped(panel, area, clip, (item.x, y, item.w, *size), |color| self.text(set.as_ref(), (item.x, y), *size, color, *bold, text));
@@ -108,8 +140,58 @@ impl Painter<'_> {
                 Kind::Picture(node) => self.picture(item, *node, y, clip),
                 Kind::Dot(color) => window.circle(item.x, y, item.w, *color),
                 Kind::Field(dress) => self.field(item, dress, y, clip),
-                Kind::Anchor | Kind::Bend(_) => {}
+                Kind::Anchor | Kind::Bend(_) | Kind::Round(_) => {}
             }
+        }
+    }
+
+    /// Pinta o que está numa caixa que corta pelos cantos. O meio pinta-se logo, aos bocados, e cada
+    /// canto numa folha à parte, para se poder apagar o que sai.
+    fn within(&self, number: u32, view: Area, paint: &dyn Fn(Area)) {
+        let layout = &self.page.layout;
+        let mut rounds = Vec::new();
+        let (mut whole, mut at) = (view, number);
+        while let Some(round) = (at as usize).checked_sub(1).and_then(|at| layout.rounds.get(at)) {
+            let shape = Round::new(self.in_window(round.area), round.corners);
+            whole = whole.meet(shape.area());
+            rounds.push(shape);
+            at = round.parent;
+        }
+        if whole.w <= 0 || whole.h <= 0 {
+            return;
+        }
+        // Até onde chegam os cantos, de cada lado.
+        let (right, bottom) = (whole.x + whole.w, whole.y + whole.h);
+        let mut edges = (whole.x, whole.y, right, bottom);
+        for round in &rounds {
+            let ([up, east, down, west], own) = (round.reach(), round.area());
+            let far = |size: f32| -(super::maths::floor32(-size) as i32);
+            edges = (edges.0.max(own.x + far(west)), edges.1.max(own.y + far(up)), edges.2.min(own.x + own.w - far(east)), edges.3.min(own.y + own.h - far(down)));
+        }
+        let (left, top) = (edges.0.min(right), edges.1.min(bottom));
+        let (east, low) = (edges.2.max(left), edges.3.max(top));
+        let area = |x: i32, y: i32, right: i32, bottom: i32| Area { x, y, w: right - x, h: bottom - y };
+        for part in [area(left, whole.y, east, top), area(whole.x, top, right, low), area(left, low, east, bottom)] {
+            if part.w > 0 && part.h > 0 {
+                paint(part);
+            }
+        }
+        for part in [area(whole.x, whole.y, left, top), area(east, whole.y, right, top), area(east, low, right, bottom), area(whole.x, low, left, bottom)] {
+            if part.w <= 0 || part.h <= 0 {
+                continue;
+            }
+            let on = |color: u32| self.window.layer((part.x, part.y), (part.w, part.h), color, || paint(part));
+            let (Some(black), Some(white)) = (on(0), on(WHITE)) else { return };
+            let mut pixels = Sheet::between(part, black, &white).into_pixels();
+            let mut cover = vec![0u8; part.w as usize];
+            for (row, y) in pixels.chunks_mut(part.w as usize).zip(part.y..) {
+                for round in &rounds {
+                    round.row(y, part.x, &mut cover);
+                    dim_row(row, &cover);
+                }
+            }
+            self.window.clip(part.x, part.y, part.w, part.h);
+            self.window.sprite(part.x, part.y, part.w, &pixels);
         }
     }
 
@@ -123,7 +205,7 @@ impl Painter<'_> {
         let inside = layout.items.iter().filter(|item| item.bend == number || layout.next_bend(number, item.bend).is_some());
         let areas = inside.map(|item| {
             // As sombras saem para fora da caixa.
-            let more = if matches!(&item.kind, Kind::Panel(panel) if panel.shadow.is_some()) { 40 } else { 1 };
+            let more = item.around().max(1);
             let own = Area { x: item.x - more, y: item.y - more, w: item.w + 2 * more, h: item.h + 2 * more };
             layout.seen(own, bend::WHOLE, item.bend, number)
         });
@@ -210,143 +292,38 @@ impl Painter<'_> {
     }
 
     fn panel(&self, panel: &Panel, (x, y): (i32, i32), (w, h): (i32, i32), clip: Area) {
-        // Os cantos nunca passam de metade do lado.
-        let corners = (panel.radius.min(w.min(h) / 2).max(0), panel.square);
-        if let Some(shadow) = &panel.shadow {
-            self.shadow(shadow, (x, y), (w, h), corners);
+        let own = Round::new(Area { x, y, w, h }, panel.corners);
+        for shadow in panel.shadows.iter().rev().filter(|shadow| !shadow.is_inside && shadow.color >> 24 != 0) {
+            self.shadow(&own, shadow, clip);
         }
-        self.ground(panel, Area { x, y, w, h }, corners, clip);
-        self.border(panel, (x, y), (w, h), corners, clip);
-    }
-
-    /// Uma sombra é a mesma caixa várias vezes, cada vez maior e mais transparente.
-    fn shadow(&self, shadow: &Shadow, (x, y): (i32, i32), (w, h): (i32, i32), (radius, square): (i32, u8)) {
-        let alpha = (shadow.color >> 24) as f32;
-        let blur = (shadow.blur as i32).clamp(0, 60);
-        let steps = (blur * 2 / 3).clamp(1, 12);
-        let (away_x, away_y) = (shadow.x as i32, shadow.y as i32);
-        let (x, y) = (x + away_x, y + away_y);
-        // Começa e acaba devagar, para não se notar onde.
-        let sum = |step: i32| {
-            let part = step as f32 / steps as f32;
-            (alpha * part * part * (3.0 - 2.0 * part)) as u32
-        };
-        for step in 0..steps {
-            let more = shadow.spread as i32 + if blur > 0 { (blur - 2 * blur * step / steps) * 4 / 5 } else { 0 };
-            let (w, h) = (w + 2 * more, h + 2 * more);
-            let own = sum(step + 1) - sum(step);
-            // Por baixo da caixa não se vê, por isso pinta-se só a parte de fora.
-            let edge = more + away_x.abs().max(away_y.abs()) + radius + 1;
-            if w > 0 && h > 0 && own > 0 && edge > 0 {
-                let round = if radius > 0 || blur > 0 { (radius + more).max(blur / 3) } else { 0 };
-                let edge = if 2 * edge < w.min(h) { edge } else { 0 };
-                self.window.panel((x - more, y - more), (w, h), (round.clamp(0, w.min(h) / 2), if blur > 0 { 0 } else { square }), edge, own << 24 | plain(shadow.color), None);
+        self.ground(panel, &own, clip);
+        if panel.shadows.iter().any(|shadow| shadow.is_inside) {
+            let room = own.inside(panel.border.map(|side| side as f32));
+            for shadow in panel.shadows.iter().rev().filter(|shadow| shadow.is_inside && shadow.color >> 24 != 0) {
+                self.sunk(&room, shadow, clip);
             }
         }
+        self.border(panel, own, clip);
+        if let Some(outline) = &panel.outline {
+            self.outline(&own, outline, clip);
+        }
     }
 
-    fn border(&self, panel: &Panel, (x, y): (i32, i32), (w, h): (i32, i32), corners: (i32, u8), clip: Area) {
+    fn border(&self, panel: &Panel, own: Round, clip: Area) {
         let ([top, right, bottom, left], edge) = (panel.border, panel.edge);
-        let is_even = [right, bottom, left] == [top; 3] && edge[1..] == [edge[0]; 3];
-        if is_even {
-            if top > 0 && edge[0] >> 24 != 0 {
-                self.window.panel((x, y), (w, h), corners, top, edge[0], None);
-            }
+        let is_solid = (0..4).all(|side| panel.border[side] <= 0 || edge[side] >> 24 == 0 || panel.lines[side] == Stroke::Solid);
+        // O mais comum são riscos a direito: um retângulo por lado. Os mais grossos encontram-se
+        // na diagonal, e é assim que as páginas fazem triângulos.
+        let is_alike = edge[1..] == [edge[0]; 3] && edge[0] >> 24 == 255;
+        if own.is_square() && is_solid && (is_alike || top.max(right).max(bottom).max(left) <= 2) {
+            let Area { x, y, w, h } = own.area();
+            self.tint((x, y), (w, top), edge[0]);
+            self.tint((x, y + h - bottom), (w, bottom), edge[2]);
+            self.tint((x, y + top), (left, h - top - bottom), edge[3]);
+            self.tint((x + w - right, y + top), (right, h - top - bottom), edge[1]);
             return;
         }
-        // Se só faltam lados, como nos separadores, é a borda toda com o que falta de fora.
-        let seen: Vec<usize> = (0..4).filter(|side| panel.border[*side] > 0 && edge[*side] >> 24 != 0).collect();
-        let is_alike = seen.iter().all(|side| (panel.border[*side], edge[*side]) == (panel.border[seen[0]], edge[seen[0]]));
-        if corners.0 > 0 && corners.1 != 15 && is_alike && (2..4).contains(&seen.len()) {
-            let more = |side: usize| if seen.contains(&side) { 0 } else { corners.0 + panel.border[seen[0]] };
-            let whole = ((x - more(3), y - more(0)), (w + more(3) + more(1), h + more(0) + more(2)));
-            let own = Area { x, y, w, h }.meet(clip);
-            self.window.clip(own.x, own.y, own.w, own.h);
-            self.window.panel(whole.0, whole.1, corners, panel.border[seen[0]], edge[seen[0]], None);
-            self.window.clip(clip.x, clip.y, clip.w, clip.h);
-            return;
-        }
-        if corners.0 > 0 && corners.1 != 15 && !seen.is_empty() {
-            self.round_border(panel, Area { x, y, w, h }, corners, clip);
-            return;
-        }
-        // Lados diferentes encontram-se na diagonal. É assim que as páginas fazem triângulos.
-        let is_thin = top.max(right).max(bottom).max(left) <= 2;
-        for (size, color, is_top) in [(top, edge[0], true), (bottom, edge[2], false)] {
-            if size <= 0 || color >> 24 == 0 {
-                continue;
-            }
-            let start = |row: i32| if is_top { y + row } else { y + h - 1 - row };
-            if is_thin {
-                self.tint((x, start(if is_top { 0 } else { size - 1 })), (w, size), color);
-                continue;
-            }
-            for row in 0..size {
-                let (from, to) = (left * row / size, right * row / size);
-                self.tint((x + from, start(row)), (w - from - to, 1), color);
-            }
-        }
-        for (size, color, is_left) in [(left, edge[3], true), (right, edge[1], false)] {
-            if size <= 0 || color >> 24 == 0 {
-                continue;
-            }
-            let start = |column: i32| if is_left { x + column } else { x + w - 1 - column };
-            if is_thin || top + bottom == 0 {
-                self.tint((start(if is_left { 0 } else { size - 1 }), y + top), (size, h - top - bottom), color);
-                continue;
-            }
-            for column in 0..size {
-                let (from, to) = (top * column / size, bottom * column / size);
-                self.tint((start(column), y + from), (1, h - from - to), color);
-            }
-        }
-    }
-
-    /// A borda de uma caixa redonda com os lados diferentes, como as rodas que dizem que uma
-    /// página ainda está a chegar. Cada lado é a volta toda, cortada pelas diagonais. Se o fundo
-    /// tapa tudo, pinta-se cheia e põe-se o meio por cima, e cada lado pode ter a sua grossura.
-    fn round_border(&self, panel: &Panel, own: Area, corners: (i32, u8), clip: Area) {
-        let is_solid = panel.paper >> 24 == 255 && panel.layers.is_empty();
-        let side = |side: usize, area: Area| {
-            let (size, color, seen) = (panel.border[side], panel.edge[side], area.meet(clip));
-            if size > 0 && color >> 24 != 0 && seen.w > 0 && seen.h > 0 {
-                self.window.clip(seen.x, seen.y, seen.w, seen.h);
-                self.window.panel((own.x, own.y), (own.w, own.h), corners, if is_solid { 0 } else { size }, color, None);
-            }
-        };
-        let most = panel.border.iter().fold(0, |most, size| most.max(*size)) + corners.0 + 1;
-        let most = most.min((own.h + 1) / 2);
-        let [top, right, bottom, left] = panel.border;
-        for row in 0..most {
-            for (at, vertical, y) in [(0, top, own.y + row), (2, bottom, own.y + own.h - 1 - row)] {
-                if at == 2 && 2 * row + 1 == own.h {
-                    continue;
-                }
-                let across = |size: i32| if vertical > 0 { (row * size / vertical).min(own.w / 2) } else { own.w / 2 };
-                let (from, to) = (across(left), across(right));
-                side(3, Area { x: own.x, y, w: from, h: 1 });
-                side(at, Area { x: own.x + from, y, w: own.w - from - to, h: 1 });
-                side(1, Area { x: own.x + own.w - to, y, w: to, h: 1 });
-            }
-        }
-        // No meio já só há os dos lados.
-        let half = own.w / 2;
-        side(3, Area { x: own.x, y: own.y + most, w: half, h: own.h - 2 * most });
-        side(1, Area { x: own.x + half, y: own.y + most, w: own.w - half, h: own.h - 2 * most });
-        if is_solid {
-            let inner = Area { x: own.x + left, y: own.y + top, w: own.w - left - right, h: own.h - top - bottom };
-            let tall = own.h / 2;
-            for (corner, x, y, w, h, sides) in [(0, own.x, own.y, half, tall, (top, left)), (1, own.x + half, own.y, own.w - half, tall, (top, right)), (2, own.x + half, own.y + tall, own.w - half, own.h - tall, (bottom, right)), (3, own.x, own.y + tall, half, own.h - tall, (bottom, left))] {
-                let seen = Area { x, y, w, h }.meet(clip);
-                let is_square = corners.1 >> corner & 1 == 1 || sides.0.max(sides.1) >= corners.0;
-                let round = if is_square { 0 } else { corners.0 - (sides.0 + sides.1) / 2 };
-                if seen.w > 0 && seen.h > 0 && inner.w > 0 && inner.h > 0 {
-                    self.window.clip(seen.x, seen.y, seen.w, seen.h);
-                    self.window.panel((inner.x, inner.y), (inner.w, inner.h), (round.clamp(0, inner.w.min(inner.h) / 2), 0), 0, panel.paper, None);
-                }
-            }
-        }
-        self.window.clip(clip.x, clip.y, clip.w, clip.h);
+        self.frame(&Frame { own, sides: panel.border, colors: edge, lines: panel.lines }, clip);
     }
 
     /// Só as linhas de uma imagem que se veem.
@@ -443,8 +420,8 @@ impl Painter<'_> {
             self.panel(panel, (x, y), (w, h), clip);
         }
         if focused {
-            let corners = dress.panel.as_ref().map_or((0, 0), |panel| (panel.radius.min(h / 2), panel.square));
-            window.panel((x, y), (w, h), corners, 2, 0xff00_0000 | ACCENT, None);
+            let corners = dress.panel.as_ref().map_or_else(Default::default, |panel| panel.corners);
+            self.frame(&Frame::even(Round::new(Area { x, y, w, h }, corners), 2, 0xff00_0000 | ACCENT, Stroke::Solid), clip);
         }
         let room = (own.w / (size / 2).max(1)).max(1) as usize;
         let faint = |color: u32| css::values::over(0x8000_0000 | color, self.paper_of(dress));

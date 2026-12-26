@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::look::{is_pen, Backs, Ink, Look};
+use super::look::{is_pen, Backs, Ink, Look, Outline, Shadow, Stroke};
 use super::turn::{self, Step};
 use super::values::{mix, parts, words, Color, Length};
 
@@ -254,9 +254,9 @@ impl Motion {
 }
 
 /// O que sabe passar aos poucos de um valor para o outro.
-const ALL: [&str; 29] = [
+const ALL: [&str; 31] = [
     "color", "background-color", "border-color", "border-width", "border-radius", "box-shadow", "opacity", "transform", "translate", "rotate", "scale", "width", "height",
-    "min-width", "max-width", "min-height", "max-height", "margin", "padding", "inset", "font-size", "line-height", "gap", "pen", "visibility", "flex", "font-weight", "background-position", "background-size",
+    "min-width", "max-width", "min-height", "max-height", "margin", "padding", "inset", "font-size", "line-height", "gap", "pen", "visibility", "flex", "font-weight", "background-position", "background-size", "outline", "text-shadow",
 ];
 
 /// Os nomes daqui a que corresponde uma propriedade: um lado só conta como os quatro.
@@ -271,7 +271,7 @@ pub fn groups(name: &str) -> &'static [&'static str] {
         "background-position-x" | "background-position-y" => &["background-position"],
         "border" => &["border-color", "border-width"],
         "top" | "right" | "bottom" | "left" => &["inset"],
-        "outline" | "font" | "-webkit-transform" => if name == "font" { &["font-size", "line-height", "font-weight"] } else { &["transform"] },
+        "font" | "-webkit-transform" => if name == "font" { &["font-size", "line-height", "font-weight"] } else { &["transform"] },
         "row-gap" | "column-gap" => &["gap"],
         "flex-grow" | "flex-shrink" | "flex-basis" => &["flex"],
         "display" => &["display"],
@@ -279,6 +279,7 @@ pub fn groups(name: &str) -> &'static [&'static str] {
         "z-index" => &["z-index"],
         "clip-path" => &["clip-path"],
         _ if is_pen(name) => &["pen"],
+        _ if name.starts_with("outline") => &["outline"],
         _ if name.starts_with("margin") => &["margin"],
         _ if name.starts_with("padding") => &["padding"],
         _ if name.starts_with("inset") => &["inset"],
@@ -291,6 +292,31 @@ pub fn groups(name: &str) -> &'static [&'static str] {
 
 fn between(from: f32, to: f32, part: f32) -> f32 {
     from + (to - from) * part
+}
+
+/// As sombras a meio do caminho. À lista mais curta juntam-se umas que não se veem.
+fn cast(from: &[Shadow], to: &[Shadow], part: f32) -> Rc<[Shadow]> {
+    let none = |other: &Shadow| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: other.color & 0xff_ffff, ..*other };
+    let both = |at: usize| match (from.get(at), to.get(at)) {
+        (Some(from), Some(to)) => Some((*from, *to)),
+        (Some(from), None) => Some((*from, none(from))),
+        (None, Some(to)) => Some((none(to), *to)),
+        (None, None) => None,
+    };
+    let pairs: Vec<(Shadow, Shadow)> = (0..from.len().max(to.len())).filter_map(both).collect();
+    // Uma sombra por dentro não se torna noutra por fora.
+    if pairs.iter().any(|(from, to)| from.is_inside != to.is_inside) {
+        return if part < 0.5 { from.into() } else { to.into() };
+    }
+    let mix = |(from, to): &(Shadow, Shadow)| Shadow {
+        is_inside: from.is_inside,
+        x: between(from.x, to.x, part),
+        y: between(from.y, to.y, part),
+        blur: between(from.blur, to.blur, part).max(0.0),
+        spread: between(from.spread, to.spread, part),
+        color: dye(from.color, to.color, part),
+    };
+    pairs.iter().map(mix).collect()
 }
 
 fn dye(from: Color, to: Color, part: f32) -> Color {
@@ -328,21 +354,17 @@ impl Look {
             "border-width" => {
                 for side in 0..4 {
                     self.border[side] = least(from.edge(side), to.edge(side));
-                    self.is_drawn[side] = from.is_drawn[side] || to.is_drawn[side];
+                    self.lines[side] = if to.lines[side] == Stroke::None { from.lines[side] } else { to.lines[side] };
                 }
             }
-            "border-radius" => self.radius = [0, 1, 2, 3].map(|corner| from.radius[corner].between(&to.radius[corner], clamped)),
-            "box-shadow" => {
-                self.tinge = dye(from.tinge, to.tinge, part);
-                let none = |other: super::look::Shadow| super::look::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: other.color & 0xff_ffff };
-                let (Some(from), Some(to)) = (from.shadow.or(to.shadow.map(none)), to.shadow.or(from.shadow.map(none))) else { return self.shadow = None };
-                self.shadow = Some(super::look::Shadow {
-                    x: between(from.x, to.x, part),
-                    y: between(from.y, to.y, part),
-                    blur: least(from.blur, to.blur),
-                    spread: between(from.spread, to.spread, part),
-                    color: dye(from.color, to.color, part),
-                });
+            "border-radius" => self.radius = [0, 1, 2, 3].map(|corner| [0, 1].map(|axis| from.radius[corner][axis].between(&to.radius[corner][axis], clamped))),
+            "box-shadow" => self.shadows = cast(&from.shadows, &to.shadows, part),
+            "text-shadow" => self.letters.shadows = cast(&from.letters.shadows, &to.letters.shadows, part),
+            "outline" => {
+                let line = if to.outline.line == Stroke::None { from.outline.line } else { to.outline.line };
+                let width = |look: &Look| if look.outline.line == Stroke::None { 0.0 } else { look.outline.width };
+                let ink = |look: &Look| look.outline.color.unwrap_or(look.letters.color);
+                self.outline = Outline { width: least(width(from), width(to)), line, color: Some(dye(ink(from), ink(to), part)), away: between(from.outline.away, to.outline.away, part) };
             }
             "opacity" => self.opacity = between(from.opacity, to.opacity, part).clamp(0.0, 1.0),
             "transform" => self.turns = turn::between(&from.turns, &to.turns, part),

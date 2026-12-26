@@ -104,7 +104,7 @@ impl Numbers {
     /// A coisa de que este bocado da página faz parte.
     fn target(&self, document: &Document, item: &Item) -> Option<usize> {
         match item.kind {
-            Kind::Anchor | Kind::Bend(_) | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
+            Kind::Anchor | Kind::Bend(_) | Kind::Round(_) | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
             Kind::Field(_) => return item.node,
             _ if item.node.is_some() => return item.node,
             _ => {}
@@ -260,7 +260,7 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
             Kind::Text { text, .. } => text.to_string(),
             Kind::Dot(_) => String::from("-"),
             Kind::Field(_) => String::new(),
-            Kind::Fill(_) | Kind::Panel(_) | Kind::Anchor | Kind::Bend(_) | Kind::Picture(_) => continue,
+            Kind::Fill(_) | Kind::Panel(_) | Kind::Anchor | Kind::Bend(_) | Kind::Round(_) | Kind::Picture(_) => continue,
         };
         let is_list = matches!(item.kind, Kind::Dot(_)) && out.rsplit('\n').next().is_some_and(|line| line.starts_with("- "));
         let gap = if is_list { "\n" } else { last.map_or("", |last| between(last, item)) };

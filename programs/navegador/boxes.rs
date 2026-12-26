@@ -98,7 +98,7 @@ fn is_blank(bit: &Bit) -> bool {
 
 /// Uma etiqueta que se vê mesmo sem nada dentro.
 pub fn is_drawn(look: &Look) -> bool {
-    look.fill() != 0 || (0..4).any(|side| look.edge(side) > 0.0) || look.padding.iter().any(|side| side.or_zero(0.0) > 0.0)
+    look.fill() != 0 || !look.shadows.is_empty() || look.outline.line != super::css::look::Stroke::None || (0..4).any(|side| look.edge(side) > 0.0) || look.padding.iter().any(|side| side.or_zero(0.0) > 0.0)
 }
 
 /// Se há blocos, o texto solto entre eles também fica em blocos.

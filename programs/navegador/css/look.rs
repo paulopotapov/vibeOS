@@ -187,11 +187,55 @@ pub enum Line {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
+    /// Vê-se por dentro da caixa, como se ela fosse um buraco.
+    pub is_inside: bool,
     pub x: f32,
     pub y: f32,
     pub blur: f32,
     pub spread: f32,
     pub color: Color,
+}
+
+/// O traço de uma borda.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Stroke {
+    #[default]
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    /// As que fazem de conta que têm altura: um sulco, uma aresta, para dentro e para fora.
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+impl Stroke {
+    const NAMES: [(&'static str, Stroke); 10] = [
+        ("none", Stroke::None), ("hidden", Stroke::None), ("solid", Stroke::Solid), ("dashed", Stroke::Dashed), ("dotted", Stroke::Dotted), ("double", Stroke::Double),
+        ("groove", Stroke::Groove), ("ridge", Stroke::Ridge), ("inset", Stroke::Inset), ("outset", Stroke::Outset),
+    ];
+
+    fn read(text: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(name, _)| text.eq_ignore_ascii_case(name)).map(|(_, one)| *one)
+    }
+
+    fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(_, one)| *one == self).map_or("none", |(name, _)| name)
+    }
+}
+
+/// Uma linha à volta da caixa, por fora, que não ocupa lugar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub width: f32,
+    pub line: Stroke,
+    /// Nada é a cor das letras.
+    pub color: Option<Color>,
+    /// A que distância fica da caixa.
+    pub away: f32,
 }
 
 /// O que se pinta no fundo de uma caixa, por cima da cor.
@@ -690,6 +734,10 @@ pub struct Letters {
     pub hand: Option<Rc<Hand>>,
     /// Quanto se afastam as letras umas das outras, a mais.
     pub track: f32,
+    /// As sombras delas. A primeira fica por cima.
+    pub shadows: Rc<[Shadow]>,
+    /// As imagens aumentadas mostram os quadrados.
+    pub is_blocky: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -703,17 +751,16 @@ pub struct Look {
     pub padding: [Length; 4],
     /// A grossura das bordas, se têm traço e a cor (nada é a das letras).
     pub border: [f32; 4],
-    pub is_drawn: [bool; 4],
+    pub lines: [Stroke; 4],
     pub edge: [Option<Color>; 4],
     /// Os cantos: em cima à esquerda, em cima à direita, em baixo à direita, em baixo à esquerda.
-    pub radius: [Length; 4],
-    /// O que uma sombra por dentro põe por cima do fundo todo.
-    pub tinge: Color,
+    pub radius: [[Length; 2]; 4],
     pub paper: Color,
     /// Nada se a página não disser nada do fundo, além da cor.
     pub backs: Option<Rc<Backs>>,
-    pub shadow: Option<Shadow>,
-    pub outline: f32,
+    /// A primeira fica por cima.
+    pub shadows: Rc<[Shadow]>,
+    pub outline: Outline,
     /// Largura e altura: a pedida, a menor e a maior.
     pub width: [Length; 3],
     pub height: [Length; 3],
@@ -797,6 +844,8 @@ impl Letters {
             families: "".into(),
             hand: None,
             track: 0.0,
+            shadows: Rc::from([]),
+            is_blocky: false,
         }
     }
 
@@ -859,14 +908,13 @@ impl Look {
             margin: [NONE; 4],
             padding: [NONE; 4],
             border: [3.0; 4],
-            is_drawn: [false; 4],
+            lines: [Stroke::None; 4],
             edge: [None; 4],
-            radius: [NONE; 4],
-            tinge: CLEAR,
+            radius: [const { [NONE; 2] }; 4],
             paper: CLEAR,
             backs: None,
-            shadow: None,
-            outline: 0.0,
+            shadows: Rc::from([]),
+            outline: Outline { width: 3.0, line: Stroke::None, color: None, away: 0.0 },
             width: [AUTO; 3],
             height: [AUTO; 3],
             is_border_box: false,
@@ -959,24 +1007,30 @@ impl Look {
 
     /// A cor que o fundo tem mesmo.
     pub fn fill(&self) -> Color {
-        match (self.tinge >> 24, self.paper >> 24) {
+        // Uma sombra por dentro muito grossa enche a caixa: é uma maneira de lhe pintar o fundo.
+        let tinge = self.shadows.iter().find(|shadow| shadow.is_inside && shadow.spread > 100.0).map_or(CLEAR, |shadow| shadow.color);
+        match (tinge >> 24, self.paper >> 24) {
             (0, _) => self.paper,
-            (255, _) | (_, 0) => self.tinge,
-            (alpha, _) => super::values::mix(self.tinge | 0xff00_0000, self.paper, alpha as f32 / 255.0),
+            (255, _) | (_, 0) => tinge,
+            (alpha, _) => super::values::mix(tinge | 0xff00_0000, self.paper, alpha as f32 / 255.0),
         }
     }
 
-    /// Os cantos numa caixa desta largura: o raio, e um bit por cada um que fica direito.
-    pub fn corners(&self, width: i32) -> (i32, u8) {
-        let all = [0, 1, 2, 3].map(|corner| super::dots(self.radius[corner].or_zero(width as f32)).max(0));
-        let square = (0..4).filter(|corner| all[*corner] == 0).fold(0, |bits, corner| bits | 1 << corner);
-        let radius = all.into_iter().max().unwrap_or(0);
-        (radius, if radius == 0 { 0 } else { square })
+    /// Os cantos numa caixa deste tamanho.
+    pub fn corners(&self, (width, height): (i32, i32)) -> [[f32; 2]; 4] {
+        [0, 1, 2, 3].map(|corner| {
+            let [across, down] = &self.radius[corner];
+            [across.or_zero(width as f32).max(0.0), down.or_zero(height as f32).max(0.0)]
+        })
+    }
+
+    pub fn is_round(&self) -> bool {
+        self.radius.iter().flatten().any(|size| *size != Length::ZERO)
     }
 
     /// A grossura de uma borda que se vê.
     pub fn edge(&self, side: usize) -> f32 {
-        if self.is_drawn[side] { self.border[side] } else { 0.0 }
+        if self.lines[side] != Stroke::None { self.border[side] } else { 0.0 }
     }
 
     pub fn edge_color(&self, side: usize) -> Color {
@@ -1053,12 +1107,45 @@ fn thickness(text: &str, units: &Units) -> Option<f32> {
     }
 }
 
-fn is_drawn(text: &str) -> Option<bool> {
-    match text {
-        "none" | "hidden" => Some(false),
-        "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => Some(true),
-        _ => None,
+/// O que diz `border` ou `outline`: a grossura, o traço e a cor.
+fn stroke(value: &str, units: &Units, current: Color) -> Option<(f32, Stroke, Option<Color>)> {
+    let (mut width, mut line, mut dye) = (None, None, None);
+    for word in words(value) {
+        if let Some(one) = Stroke::read(word).filter(|_| line.is_none()) {
+            line = Some(one);
+        } else if let Some(one) = thickness(word, units).filter(|_| width.is_none()) {
+            width = Some(one);
+        } else if dye.is_none() {
+            dye = Some(if word.eq_ignore_ascii_case("currentcolor") { None } else { Some(color(word, current)?) });
+        } else {
+            return None;
+        }
     }
+    Some((width.unwrap_or(3.0 * units.zoom), line.unwrap_or_default(), dye.flatten()))
+}
+
+/// As sombras de uma caixa, ou as de um texto, que não se podem alargar nem são por dentro.
+fn shadows(value: &str, units: &Units, current: Color, is_text: bool) -> Option<Rc<[Shadow]>> {
+    if value.eq_ignore_ascii_case("none") {
+        return Some(Rc::from([]));
+    }
+    let one = |layer: &str| {
+        let (mut numbers, mut dye, mut is_inside) = (Vec::new(), None, false);
+        for word in words(layer) {
+            if word.eq_ignore_ascii_case("inset") && !is_text && !is_inside {
+                is_inside = true;
+            } else if let Some(number) = length(word, units).and_then(|length| length.of(None)) {
+                numbers.push(number);
+            } else if dye.replace(color(word, current)?).is_some() {
+                return None;
+            }
+        }
+        // Mais longe do que isto não se vê, e as contas deixavam de caber.
+        let at = |at: usize| numbers.get(at).map_or(0.0, |number| number.clamp(-1e5, 1e5));
+        let is_good = (2..=if is_text { 3 } else { 4 }).contains(&numbers.len()) && at(2) >= 0.0;
+        is_good.then(|| Shadow { is_inside, x: at(0), y: at(1), blur: at(2), spread: at(3), color: dye.unwrap_or(current) })
+    };
+    parts(value, b',').into_iter().map(one).collect::<Option<Vec<_>>>().map(Rc::from)
 }
 
 fn overflow(text: &str) -> Option<Overflow> {
@@ -1207,6 +1294,8 @@ impl Look {
             }
             "font-style" => self.letters.is_slanted = value.starts_with("italic") || value.starts_with("oblique"),
             "font-family" => self.letters.families = value.into(),
+            "image-rendering" => self.letters.is_blocky = matches!(value, "pixelated" | "crisp-edges" | "-webkit-crisp-edges" | "-moz-crisp-edges"),
+            "text-shadow" => self.letters.shadows = shadows(value, units, current, true)?,
             "letter-spacing" => self.letters.track = if value == "normal" { 0.0 } else { measure(value)?.of(Some(units.em))? },
             "font" => {
                 let words = words(value);
@@ -1372,16 +1461,7 @@ impl Look {
             "top" | "right" | "bottom" | "left" => self.inset[side_of(name)?] = measure(value)?,
             "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start" | "border-inline-end"
             | "border-block-start" | "border-block-end" => {
-                let (mut width, mut drawn, mut edge) = (3.0 * units.zoom, false, None);
-                for word in words(value) {
-                    if let Some(is_drawn) = is_drawn(word) {
-                        drawn = is_drawn;
-                    } else if let Some(thickness) = thickness(word, units) {
-                        width = thickness;
-                    } else {
-                        edge = if word.eq_ignore_ascii_case("currentcolor") { None } else { Some(dye(word)?) };
-                    }
-                }
+                let (width, line, edge) = stroke(value, units, current)?;
                 let which: &[usize] = match name.strip_prefix("border-") {
                     None => &[0, 1, 2, 3],
                     Some("inline") => &[1, 3],
@@ -1389,23 +1469,30 @@ impl Look {
                     Some(side) => &[side_of(side)?],
                 };
                 for side in which {
-                    (self.border[*side], self.is_drawn[*side], self.edge[*side]) = (width, drawn, edge);
+                    (self.border[*side], self.lines[*side], self.edge[*side]) = (width, line, edge);
                 }
                 self.is_dressed = true;
             }
             "border-width" => self.border = sides(&words(value).into_iter().map(|word| thickness(word, units)).collect::<Option<Vec<_>>>()?)?,
-            "border-style" => self.is_drawn = sides(&words(value).into_iter().map(is_drawn).collect::<Option<Vec<_>>>()?)?,
+            "border-style" => self.lines = sides(&words(value).into_iter().map(Stroke::read).collect::<Option<Vec<_>>>()?)?,
             "border-color" => {
                 let one = |word: &str| if word.eq_ignore_ascii_case("currentcolor") { Some(None) } else { dye(word).map(Some) };
                 self.edge = sides(&words(value).into_iter().map(one).collect::<Option<Vec<_>>>()?)?;
             }
-            // Só há um arredondado, igual nos quatro cantos: o maior dos pedidos.
             "border-radius" => {
-                let all = words(value.split('/').next()?).into_iter().map(measure).collect::<Option<Vec<_>>>()?;
-                let first = all.first()?;
-                let second = all.get(1).unwrap_or(first);
-                self.radius = [first.clone(), second.clone(), all.get(2).unwrap_or(first).clone(), all.get(3).unwrap_or(second).clone()];
+                // Depois da barra vêm as alturas, se não forem iguais às larguras.
+                let (across, down) = value.split_once('/').unwrap_or((value, value));
+                let (across, down) = (four(across)?, four(down)?);
+                self.radius = [0, 1, 2, 3].map(|corner| [across[corner].clone(), down[corner].clone()]);
             }
+            "outline" => {
+                let (width, line, color) = stroke(value, units, current)?;
+                self.outline = Outline { width, line, color, ..self.outline };
+            }
+            "outline-width" => self.outline.width = thickness(value, units)?,
+            "outline-style" => self.outline.line = Stroke::read(value)?,
+            "outline-color" => self.outline.color = if value.eq_ignore_ascii_case("currentcolor") { None } else { Some(dye(value)?) },
+            "outline-offset" => self.outline.away = measure(value)?.of(None)?,
             "background" => {
                 let (backs, paper) = Backs::read(value, units, base, current)?;
                 self.paper = paper;
@@ -1423,27 +1510,7 @@ impl Look {
                 self.paper = dye(value)?;
                 self.is_dressed = true;
             }
-            "box-shadow" | "-webkit-box-shadow" => {
-                (self.shadow, self.tinge) = (None, CLEAR);
-                for layer in parts(value, b',') {
-                    let words = words(layer);
-                    let is_inside = words.contains(&"inset");
-                    let numbers: Vec<f32> = words.iter().filter_map(|word| measure(word)?.of(None)).collect();
-                    let shade = words.iter().find_map(|word| dye(word)).unwrap_or(current);
-                    let at = |at: usize| numbers.get(at).copied().unwrap_or(0.0);
-                    if is_inside {
-                        // Uma muito grossa enche a caixa: é uma maneira de lhe pintar o fundo.
-                        if at(3) > 100.0 && self.tinge == CLEAR {
-                            self.tinge = shade;
-                        }
-                        continue;
-                    }
-                    if numbers.len() >= 2 && shade >> 24 != 0 && numbers.iter().any(|number| *number != 0.0) {
-                        self.shadow = Some(Shadow { x: at(0), y: at(1), blur: at(2).max(0.0), spread: at(3), color: shade });
-                        break;
-                    }
-                }
-            }
+            "box-shadow" | "-webkit-box-shadow" => self.shadows = shadows(value, units, current, false)?,
             "width" | "inline-size" => self.width[0] = measure(value)?,
             "min-width" | "min-inline-size" => self.width[1] = measure(value)?,
             "max-width" | "max-inline-size" => self.width[2] = measure(value)?,
@@ -1651,7 +1718,8 @@ impl Look {
                             "bottom-right" | "end-end" => 2,
                             _ => 3,
                         };
-                        self.radius[corner] = length(words(value).first()?, units)?;
+                        let all = words(value);
+                        self.radius[corner] = [length(all.first()?, units)?, length(all.last()?, units)?];
                         return Some(());
                     }
                     None => return None,
@@ -1660,7 +1728,7 @@ impl Look {
             for side in which {
                 match what {
                     "width" => self.border[*side] = thickness(value, units)?,
-                    "style" => self.is_drawn[*side] = is_drawn(value)?,
+                    "style" => self.lines[*side] = Stroke::read(value)?,
                     "color" => self.edge[*side] = if value.eq_ignore_ascii_case("currentcolor") { None } else { Some(color(value, self.letters.color)?) },
                     _ => return None,
                 }
@@ -1683,6 +1751,8 @@ impl Look {
             "font" => (to.size, to.weight, to.is_slanted, to.tall, to.families) = (from.size, from.weight, from.is_slanted, from.tall, from.families.clone()),
             "font-family" => to.families = from.families.clone(),
             "letter-spacing" => to.track = from.track,
+            "text-shadow" => to.shadows = from.shadows.clone(),
+            "image-rendering" => to.is_blocky = from.is_blocky,
             "line-height" => to.tall = from.tall,
             "text-align" => to.align = from.align,
             "text-transform" => to.case = from.case,
@@ -1707,9 +1777,10 @@ impl Look {
                 let side = side_of(name).unwrap_or(0);
                 self.inset[side] = other.inset[side].clone();
             }
-            "border" => (self.border, self.is_drawn, self.edge) = (other.border, other.is_drawn, other.edge),
+            "border" => (self.border, self.lines, self.edge) = (other.border, other.lines, other.edge),
             "border-width" => self.border = other.border,
-            "border-style" => self.is_drawn = other.is_drawn,
+            "border-style" => self.lines = other.lines,
+            "outline" => self.outline = other.outline,
             "border-color" => self.edge = other.edge,
             "border-radius" => self.radius = other.radius.clone(),
             "background" => (self.paper, self.backs) = (other.paper, other.backs.clone()),
@@ -1728,7 +1799,7 @@ impl Look {
                 self.backs = (backs != Backs::default()).then(|| Rc::new(backs));
             }
             "background-color" => self.paper = other.paper,
-            "box-shadow" => (self.shadow, self.tinge) = (other.shadow, other.tinge),
+            "box-shadow" => self.shadows = other.shadows.clone(),
             "width" => self.width[0] = other.width[0].clone(),
             "min-width" => self.width[1] = other.width[1].clone(),
             "max-width" => self.width[2] = other.width[2].clone(),
@@ -1764,7 +1835,7 @@ impl Look {
                         self.border[side] = other.border[side];
                     }
                     if matches!(what, "" | "style") {
-                        self.is_drawn[side] = other.is_drawn[side];
+                        self.lines[side] = other.lines[side];
                     }
                     if matches!(what, "" | "color") {
                         self.edge[side] = other.edge[side];
@@ -1809,7 +1880,16 @@ impl Look {
                 top
             }
         };
-        let line_style = |side: usize| if self.is_drawn[side] { "solid" } else { "none" };
+        let cast = |shadows: &[Shadow], is_text: bool| {
+            let one = |shadow: &Shadow| {
+                let mut out = format!("{} {} {} {}", dye(shadow.color), points(shadow.x), points(shadow.y), points(shadow.blur));
+                if !is_text {
+                    out += &format!(" {}", points(shadow.spread));
+                }
+                out + if shadow.is_inside { " inset" } else { "" }
+            };
+            if shadows.is_empty() { String::from("none") } else { shadows.iter().map(one).collect::<Vec<_>>().join(", ") }
+        };
         let word = |align: Align, usual: &str| {
             let word = match align {
                 Align::Normal => usual,
@@ -1857,6 +1937,12 @@ impl Look {
             "font-weight" => letters.weight.to_string(),
             "font-style" => text(if letters.is_slanted { "italic" } else { "normal" }),
             "font-family" => text(if letters.families.is_empty() { "sans-serif" } else { &letters.families }),
+            "text-shadow" => cast(&letters.shadows, true),
+            "box-shadow" => cast(&self.shadows, false),
+            "outline-width" => points(if self.outline.line == Stroke::None { 0.0 } else { self.outline.width }),
+            "outline-style" => text(self.outline.line.name()),
+            "outline-color" => dye(self.outline.color.unwrap_or(letters.color)),
+            "outline-offset" => points(self.outline.away),
             "letter-spacing" => if letters.track == 0.0 { text("normal") } else { points(letters.track) },
             "line-height" => match letters.tall {
                 Tall::Normal => text("normal"),
@@ -1910,8 +1996,16 @@ impl Look {
             "padding" => four([0, 1, 2, 3].map(|side| measure(&self.padding[side], "0px"))),
             "border-width" => four([0, 1, 2, 3].map(|side| points(self.edge(side)))),
             "border-color" => four([0, 1, 2, 3].map(|side| dye(self.edge_color(side)))),
-            "border-style" => four([0, 1, 2, 3].map(|side| text(line_style(side)))),
-            "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" => measure(&self.radius[if name.contains("top-r") { 1 } else if name.contains("bottom-r") { 2 } else if name.contains("bottom") { 3 } else { 0 }], "0px"),
+            "border-style" => four([0, 1, 2, 3].map(|side| text(self.lines[side].name()))),
+            "border-radius" => {
+                let [across, down] = [0, 1].map(|axis| four([0, 1, 2, 3].map(|corner| measure(&self.radius[corner][axis], "0px"))));
+                if across == down { across } else { format!("{across} / {down}") }
+            }
+            "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" => {
+                let corner = match name { "border-top-left-radius" => 0, "border-top-right-radius" => 1, "border-bottom-right-radius" => 2, _ => 3 };
+                let [across, down] = self.radius[corner].each_ref().map(|size| measure(size, "0px"));
+                if across == down { across } else { format!("{across} {down}") }
+            }
             "min-width" => measure(&self.width[1], "auto"),
             "max-width" => measure(&self.width[2], "none"),
             "min-height" => measure(&self.height[1], "auto"),
@@ -1960,7 +2054,7 @@ impl Look {
                     let side = side_of(side)?;
                     match what {
                         "width" => points(self.edge(side)),
-                        "style" => text(line_style(side)),
+                        "style" => text(self.lines[side].name()),
                         "color" => dye(self.edge_color(side)),
                         _ => return None,
                     }

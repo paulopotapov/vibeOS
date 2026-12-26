@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt">
+<meta charset="utf-8">
+<title>Sombras</title>
+<!-- Tudo aqui se faz com cantos redondos, bordas e sombras. Muda um número, guarda, e carrega no R
+     do navegador. Passa também com o rato por cima das coisas. -->
+<style>
+  * { margin: 0; box-sizing: border-box }
+  body { min-height: 100vh; padding: 34px 44px; background: #e6e9f2; color: #39405a; font: 15px/1.5 sans-serif }
+  h1 { font-size: 46px; line-height: 1.2; color: #e6e9f2; text-shadow: -2px -2px 3px #fff, 2px 2px 4px #9aa3bd }
+  h1 + p { margin: 2px 0 26px; color: #7780a0 }
+  main { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 26px }
+  section { border-radius: 26px; padding: 22px; background: #e6e9f2; box-shadow: -8px -8px 18px #fff, 8px 8px 20px #b4bbd1 }
+
+  .foto { padding: 0; overflow: hidden; background: #12142b; color: #fff }
+  .foto div { height: 128px; background: radial-gradient(circle at 74% 34%, #fff6d0 0 17px, #ffcf7055 19px, transparent 74px), linear-gradient(#2b1c63, #ff7a90) }
+  .foto div::after { content: ""; display: block; height: 128px; border-radius: 50% 50% 0 0 / 34% 58% 0 0; background: #12142b; transform: translateY(78px) }
+  .foto p { position: relative; padding: 14px 22px 0 }
+  .foto small { color: #aab }
+
+  .tocador { text-align: center }
+  .disco { width: 96px; height: 96px; margin: 0 auto 16px; border-radius: 50%; border: 12px solid #e6e9f2; background: conic-gradient(#7a5cff, #ff5fa2, #ffc857, #7a5cff); box-shadow: -4px -4px 10px #fff, 5px 5px 12px #aab2ca, inset 0 0 12px #0006 }
+  .barra { height: 14px; border-radius: 7px; overflow: hidden; background: #dde1ec; box-shadow: inset 2px 2px 5px #aab2ca, inset -2px -2px 5px #fff }
+  .barra i { display: block; width: 62%; height: 14px; background: linear-gradient(90deg, #7a5cff, #ff5fa2) }
+
+  .botoes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px }
+  .botoes b { padding: 13px 0; text-align: center; border-radius: 14px; cursor: pointer; transition: box-shadow .25s, color .25s; box-shadow: -4px -4px 9px #fff, 4px 4px 10px #b4bbd1 }
+  .botoes b:hover { color: #7a5cff; box-shadow: inset -3px -3px 7px #fff, inset 3px 3px 8px #b4bbd1 }
+
+  .neon { grid-column: span 2; background: #14122b; color: #fff; text-align: center; font-size: 40px; font-weight: bold; border: 3px solid #ff5fa2; box-shadow: 0 0 22px #ff5fa2, inset 0 0 26px #ff5fa288; text-shadow: 0 0 6px #fff, 0 0 16px #ff5fa2, 0 0 34px #ff5fa2 }
+  .bilhete { background: #fff8e4; border: 3px dashed #d9a441; border-radius: 40px 10px; box-shadow: 0 14px 18px -10px #0006; color: #7a5a1c }
+</style>
+<body>
+<h1>Luz e sombra</h1>
+<p>Nenhuma imagem: só cantos, bordas e sombras. Passa com o rato pelos botões.</p>
+<main>
+  <section class="foto"><div></div><p>Noite no monte<br><small>O monte não sai pelos cantos</small></p></section>
+  <section class="tocador"><div class="disco"></div><div class="barra"><i></i></div></section>
+  <section class="botoes"><b>Um</b><b>Dois</b><b>Três</b><b>Quatro</b><b>Cinco</b><b>Seis</b></section>
+  <section class="neon">aberto</section>
+  <section class="bilhete"><b>Bilhete n.º 7</b><br>Guarda-o bem.</section>
+</main>
+</body>
+</html>

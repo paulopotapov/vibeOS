@@ -25,6 +25,8 @@ mod easel;
 #[path = "../programs/navegador/gradient.rs"]
 mod gradient;
 mod gradients;
+#[path = "rounds.rs"]
+mod round_tests;
 #[path = "../programs/navegador/faces/mod.rs"]
 mod faces;
 #[path = "faces.rs"]
@@ -52,6 +54,10 @@ mod net;
 mod selector;
 #[path = "../programs/navegador/page.rs"]
 mod page;
+#[path = "../programs/navegador/rounds.rs"]
+mod rounds;
+#[path = "../programs/navegador/shades.rs"]
+mod shades;
 #[path = "../programs/navegador/reader.rs"]
 mod reader;
 #[path = "../programs/navegador/saved.rs"]

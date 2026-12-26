@@ -99,13 +99,13 @@ impl Page {
 
     /// Uma imagem com o tamanho e a forma com que este nó a mostra.
     fn dress(&self, picture: &Picture, item: &Item, node: usize, zoom: f32) -> Rc<Shown> {
-        let (fit, radius) = self.frame_of(item, node);
-        Rc::new(Shown::fitted(picture, (item.w, item.h), fit, radius, zoom))
+        let (fit, corners, is_blocky) = self.frame_of(item, node);
+        Rc::new(Shown::fitted(picture, (item.w, item.h), fit, corners, zoom, is_blocky))
     }
 
     /// Como uma imagem enche o lugar dela, e quanto se arredondam os cantos.
-    pub fn frame_of(&self, item: &Item, node: usize) -> (css::look::Fit, i32) {
+    pub fn frame_of(&self, item: &Item, node: usize) -> (css::look::Fit, rounds::Corners, bool) {
         let look = self.layout.looks.get(node).and_then(Option::as_ref);
-        look.map_or_else(Default::default, |look| (look.fit, look.corners(item.w).0))
+        look.map_or_else(Default::default, |look| (look.fit, layout::corners_within(look, (item.w, item.h)), look.letters.is_blocky))
     }
 }

@@ -2,11 +2,13 @@
 //! cantos redondos ou só onde há letras.
 
 use super::css::values::Length;
-use super::css::look::{Art, Edge, Fit, Layer, Repeat, Spread};
+use super::css::look::{Art, Edge, Fit, Layer, Repeat, Spread, Stroke};
 use super::gradient::Brush;
-use super::maths::{floor32, sqrt32};
+use super::maths::floor32;
 use super::page::Panel;
 use super::painter::Painter;
+use super::rounds::Round;
+use super::shades::dim_row;
 use alloc::vec;
 
 use super::*;
@@ -46,40 +48,24 @@ struct Tile {
     steps: [Option<f32>; 2],
     /// Fora daqui não se pinta, e estes são os cantos.
     clip: Area,
-    corners: (i32, u8),
+    round: Round,
 }
 
-/// Uma caixa sem as bordas, ou sem as bordas e o espaço de dentro, e os cantos com que fica.
-fn inside(panel: &Panel, area: Area, (radius, square): (i32, u8), edge: Edge) -> (Area, (i32, u8)) {
+/// Uma caixa sem as bordas, ou sem as bordas e o espaço de dentro.
+fn inside(panel: &Panel, own: &Round, edge: Edge) -> Round {
     let side = |side: usize| match edge {
-        Edge::Border | Edge::Text => 0,
-        Edge::Padding => panel.border[side],
-        Edge::Content => panel.border[side] + panel.padding[side],
+        Edge::Border | Edge::Text => 0.0,
+        Edge::Padding => panel.border[side] as f32,
+        Edge::Content => (panel.border[side] + panel.padding[side]) as f32,
     };
-    let [top, right, bottom, left] = [0, 1, 2, 3].map(side);
-    let area = Area { x: area.x + left, y: area.y + top, w: (area.w - left - right).max(0), h: (area.h - top - bottom).max(0) };
-    let less = (top + right + bottom + left) / 4;
-    (area, ((radius - less).clamp(0, area.w.min(area.h) / 2), square))
+    own.inside([0, 1, 2, 3].map(side))
 }
 
-/// Quanto deste ponto fica dentro de uma caixa com os cantos redondos. São as contas que o
-/// vibeOS faz para as outras caixas, para as beiras darem certo umas com as outras.
-fn cover(area: Area, (radius, square): (i32, u8), x: i32, y: i32) -> f32 {
-    let (dx, dy) = ((x - area.x).min(area.x + area.w - 1 - x), (y - area.y).min(area.y + area.h - 1 - y));
-    if dx >= radius || dy >= radius {
-        return 1.0;
-    }
-    let corner = match (x >= area.x + area.w / 2, y >= area.y + area.h / 2) {
-        (false, false) => 1,
-        (true, false) => 2,
-        (true, true) => 4,
-        (false, true) => 8,
-    };
-    if square & corner != 0 {
-        return 1.0;
-    }
-    let (dx, dy) = (radius as f32 - 0.5 - dx as f32, radius as f32 - 0.5 - dy as f32);
-    (radius as f32 + 0.5 - sqrt32(dx * dx + dy * dy)).clamp(0.0, 1.0)
+/// O mesmo, para pintar: se a borda tapa tudo, o fundo fica um ponto mais para dentro, para não
+/// aparecer à volta das curvas dela.
+fn painted(panel: &Panel, own: &Round, edge: Edge) -> Round {
+    let is_covered = (0..4).all(|side| panel.border[side] >= 2 && panel.edge[side] >> 24 == 255 && panel.lines[side] == Stroke::Solid);
+    if edge == Edge::Border && is_covered && !own.is_square() { own.inside([1.0; 4]) } else { inside(panel, own, edge) }
 }
 
 fn dim(dot: &mut u32, part: f32) {
@@ -212,14 +198,15 @@ impl Tile {
     }
 
     fn round(&self, area: Area, dots: &mut [u32]) {
-        let (radius, clip) = (self.corners.0, self.clip);
-        for y in area.y..area.y + if radius > 0 { area.h } else { 0 } {
-            if (y - clip.y).min(clip.y + clip.h - 1 - y) >= radius {
-                continue;
-            }
-            let row = &mut dots[((y - area.y) * area.w) as usize..][..area.w as usize];
-            for x in (clip.x..clip.x + radius).chain(clip.x + clip.w - radius..clip.x + clip.w).filter(|x| (area.x..area.x + area.w).contains(x)) {
-                dim(&mut row[(x - area.x) as usize], cover(clip, self.corners, x, y));
+        if self.round.is_square() {
+            return;
+        }
+        let belt = self.round.belt();
+        let mut cover = vec![0u8; area.w as usize];
+        for (row, y) in dots.chunks_mut(area.w as usize).zip(area.y..) {
+            if !(belt.y..belt.y + belt.h).contains(&y) {
+                self.round.row(y, area.x, &mut cover);
+                dim_row(row, &cover);
             }
         }
     }
@@ -233,20 +220,22 @@ impl Tile {
         };
         let is_tight = |axis: bool| self.steps[usize::from(axis)].is_some_and(|step| step <= if axis { self.at.h } else { self.at.w } as f32);
         let reach = |axis: bool| is_tight(axis) || self.steps[usize::from(axis)].is_none() && if axis { self.at.y <= area.y && self.at.y + self.at.h >= area.y + area.h } else { self.at.x <= area.x && self.at.x + self.at.w >= area.x + area.w };
-        let is_round = self.corners.0 > 0 && (area.y < self.clip.y + self.corners.0 || area.y + area.h > self.clip.y + self.clip.h - self.corners.0);
+        let is_round = !self.round.is_square() && area.meet(self.round.belt()) != area;
         is_source && self.alpha >= 1.0 && reach(false) && reach(true) && !is_round && area.meet(self.clip) == area
     }
 }
 
 impl Painter<'_> {
     /// Uma das camadas do fundo de uma caixa, com as medidas todas. Nada se a imagem ainda não chegou.
-    fn tile(&self, panel: &Panel, layer: &Layer, own: Area, corners: (i32, u8)) -> Option<Tile> {
+    fn tile(&self, panel: &Panel, layer: &Layer, own: &Round) -> Option<Tile> {
         let way = &layer.way;
-        let (clip, corners) = inside(panel, own, corners, way.clip);
+        let round = painted(panel, own, way.clip);
+        let clip = round.area();
         let base = if way.is_fixed {
             Area { x: 0, y: BAR, w: self.window.width - SCROLL, h: self.window.height - BAR }
         } else {
-            inside(panel, Area { h: panel.tall.unwrap_or(own.h), ..own }, (0, 0), way.origin).0
+            let bottom = panel.tall.map_or(own.bottom, |tall| own.top + tall as f32);
+            inside(panel, &Round { bottom, ..*own }, way.origin).area()
         };
         let picture = match &layer.art {
             Art::Link { from, link } => Some(self.page.backdrops.get(&self.page.backdrop_address(from, link)?)?.as_ref()?),
@@ -299,7 +288,7 @@ impl Painter<'_> {
             }
             _ => return None,
         };
-        Some(Tile { source, alpha, at, steps, clip, corners })
+        Some(Tile { source, alpha, at, steps, clip, round })
     }
 
     fn brush(&self, gradient: &Rc<css::gradient::Gradient>, (w, h): (i32, i32), alpha: f32) -> Source {
@@ -323,16 +312,12 @@ impl Painter<'_> {
     }
 
     /// Pinta o fundo de uma caixa, que está em `own`.
-    pub fn ground(&self, panel: &Panel, own: Area, corners: (i32, u8), clip: Area) {
+    pub fn ground(&self, panel: &Panel, own: &Round, clip: Area) {
         if panel.paper >> 24 != 0 {
-            let (area, corners) = inside(panel, own, corners, panel.paper_edge);
-            match corners.0 {
-                0 => self.tint((area.x, area.y), (area.w, area.h), panel.paper),
-                _ => self.window.panel((area.x, area.y), (area.w, area.h), corners, 0, panel.paper, None),
-            }
+            self.round(&painted(panel, own, panel.paper_edge), panel.paper, clip);
         }
         for layer in panel.layers.iter().rev() {
-            let Some(tile) = self.tile(panel, layer, own, corners) else { continue };
+            let Some(tile) = self.tile(panel, layer, own) else { continue };
             let mut seen = tile.clip.meet(clip);
             // Sem se repetir, só é preciso pintar onde ela está.
             if tile.steps[0].is_none() {
@@ -366,7 +351,8 @@ impl Painter<'_> {
         }
         // Branco sobre preto, para se saber onde estão.
         let Some(ink) = self.window.layer((area.x, area.y), (area.w, area.h), 0, || write(0xffffff)) else { return };
-        let (paper_area, _) = inside(panel, own, (0, 0), Edge::Text);
+        let paper_area = own;
+        let own = Round::new(own, [[0.0; 2]; 4]);
         let mut dots = vec![0u32; ink.len()];
         if panel.paper >> 24 != 0 {
             let seen = paper_area.meet(area);
@@ -376,7 +362,7 @@ impl Painter<'_> {
             }
         }
         for layer in panel.layers.iter().rev() {
-            if let Some(tile) = self.tile(panel, layer, own, (0, 0)) {
+            if let Some(tile) = self.tile(panel, layer, &own) {
                 dots.iter_mut().zip(tile.part(area)).for_each(|(under, top)| *under = over(*under, top));
             }
         }

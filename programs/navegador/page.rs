@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 
 use super::bend::{self, Bend};
 use super::boxes;
-use super::css::look::{Case, Edge, Layer, Look, Shadow, TextAlign};
+use super::css::look::{Case, Edge, Layer, Look, Outline, Shadow, Stroke, TextAlign};
+use super::rounds::{Corners, Round};
+use super::shades::cast_reach;
 use super::css::{Change, Looks, Styles, View};
 use super::faces::Set;
 use super::html::Document;
@@ -68,15 +70,16 @@ pub struct Panel {
     pub border: [i32; 4],
     pub padding: [i32; 4],
     pub edge: [u32; 4],
-    pub radius: i32,
-    /// Um bit por cada canto que fica direito.
-    pub square: u8,
-    pub shadow: Option<Shadow>,
+    pub lines: [Stroke; 4],
+    pub corners: Corners,
+    /// A primeira fica por cima.
+    pub shadows: Rc<[Shadow]>,
+    pub outline: Option<Outline>,
 }
 
 impl Panel {
     pub fn plain(paper: u32) -> Self {
-        Panel { paper, paper_edge: Edge::Border, layers: Vec::new(), alpha: 1.0, tall: None, border: [0; 4], padding: [0; 4], edge: [0; 4], radius: 0, square: 0, shadow: None }
+        Panel { paper, paper_edge: Edge::Border, layers: Vec::new(), alpha: 1.0, tall: None, border: [0; 4], padding: [0; 4], edge: [0; 4], lines: [Stroke::None; 4], corners: [[0.0; 2]; 4], shadows: Rc::from([]), outline: None }
     }
 
     /// Fica só com o que é da caixa, e devolve o que é das letras.
@@ -90,9 +93,16 @@ impl Panel {
         (letters.paper >> 24 != 0 || !letters.layers.is_empty()).then_some(letters)
     }
 
+    /// Quanto sai para fora da caixa: as sombras e a linha de fora.
+    pub fn around(&self) -> i32 {
+        let shadows = self.shadows.iter().filter(|shadow| !shadow.is_inside);
+        let outline = self.outline.map_or(0.0, |outline| (outline.width + outline.away).max(0.0) + 1.0);
+        shadows.map(cast_reach).fold(outline as i32, i32::max)
+    }
+
     /// Não se vê nada dela.
     pub fn is_empty(&self) -> bool {
-        self.paper >> 24 == 0 && self.layers.is_empty() && self.shadow.is_none() && (0..4).all(|side| self.border[side] <= 0 || self.edge[side] >> 24 == 0)
+        self.paper >> 24 == 0 && self.layers.is_empty() && self.shadows.is_empty() && self.outline.is_none() && (0..4).all(|side| self.border[side] <= 0 || self.edge[side] >> 24 == 0)
     }
 }
 
@@ -129,7 +139,7 @@ pub enum Dip {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// Um texto, com as letras que a página trouxe se não forem as do vibeOS.
-    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Option<Set>, dip: Dip },
+    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Option<Set>, dip: Dip, shadows: Rc<[Shadow]> },
     /// Um retângulo de uma cor.
     Fill(u32),
     /// O fundo de uma caixa.
@@ -143,6 +153,8 @@ pub enum Kind {
     Anchor,
     /// Onde ficou uma caixa torta. Só existe enquanto se arruma a página.
     Bend(u32),
+    /// O mesmo para uma que corta pelos cantos o que tem dentro.
+    Round(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +179,38 @@ pub struct Item {
     pub pin: u32,
     /// A caixa torta mais de dentro onde está: zero é nenhuma, um é a primeira de `Layout::bends`.
     pub bend: u32,
+    /// A mais de dentro das que o cortam pelos cantos: zero é nenhuma, um é a primeira de
+    /// `Layout::rounds`.
+    pub round: u32,
+}
+
+/// Uma caixa que esconde o que lhe sai pelos cantos redondos.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rounded {
+    pub parent: u32,
+    pub area: Area,
+    pub corners: Corners,
+    pub pin: u32,
+    /// A caixa torta onde está.
+    pub bend: u32,
+}
+
+impl Rounded {
+    pub fn shape(&self) -> Round {
+        Round::new(self.area, self.corners)
+    }
+}
+
+impl Item {
+    /// Quanto se vê fora do lugar dele, como as sombras.
+    pub fn around(&self) -> i32 {
+        match &self.kind {
+            Kind::Panel(panel) => panel.around(),
+            Kind::Field(dress) => dress.panel.as_ref().map_or(0, Panel::around),
+            Kind::Text { shadows, .. } => shadows.iter().map(cast_reach).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
 }
 
 /// Uma caixa que não desliza com o resto da página, ou só a partir de certo ponto.
@@ -207,6 +251,8 @@ pub struct Layout {
     pub view: i32,
     /// O que a página roda, inclina ou muda de tamanho.
     pub bends: Vec<Bend>,
+    /// As caixas que cortam pelos cantos.
+    pub rounds: Vec<Rounded>,
     /// As etiquetas de `places` que vão com eles.
     pub held: Vec<(usize, u32)>,
 }
@@ -242,6 +288,9 @@ impl Layout {
             if let Some(clip) = &mut bend.clip {
                 clip.y += more;
             }
+        }
+        for round in self.rounds.iter_mut().filter(|round| round.pin > 0) {
+            round.area.y += moves[round.pin as usize - 1];
         }
         for (node, pin) in &self.held {
             if let Some(place) = self.places.get_mut(node) {

@@ -1142,7 +1142,7 @@ impl Styles {
 fn is_passed(name: &str) -> bool {
     matches!(
         name,
-        "color" | "-webkit-text-fill-color" | "font" | "font-size" | "font-weight" | "font-style" | "font-family" | "letter-spacing" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
+        "color" | "-webkit-text-fill-color" | "font" | "font-size" | "font-weight" | "font-style" | "font-family" | "letter-spacing" | "text-shadow" | "image-rendering" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
             | "word-break" | "visibility" | "list-style" | "list-style-type" | "border-collapse" | "border-spacing"
     )
 }

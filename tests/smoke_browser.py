@@ -133,12 +133,12 @@ class Patient(Site):
 
 def starve(qemu: str, image: str) -> None:
     """Numa máquina pequena abre janelas até não caber mais nenhuma: o sistema tem de continuar."""
-    page = "<body style='margin:0'><p style='margin:0;height:200px;background:url(/exemplos/nave.png) center/90000%,red'></p><p style='margin:0;height:80px;background:#0a0'></p>"
+    page = "<body style='margin:0'><p style='margin:0;height:200px;background:url(/exemplos/nave.png) center/90000%,red'></p><p style='margin:0;width:60px;height:40px;border-radius:50%;box-shadow:0 0 9px 9999px #00f'></p><p style='margin:0;height:80px;background:#0a0'></p>"
     with tempfile.TemporaryDirectory() as folder, Desktop(qemu, image, folder, memory="96M") as vm:
         vm.boot()
         vm.save("/grande.html", page)
         vm.run("open /grande.html")
-        eventually("uma imagem de fundo enorme não gasta a memória", lambda: vm.picture().count(0x00AA00, (0, 0, vm.WIDTH, vm.HEIGHT)) > 5_000)
+        eventually("uma imagem de fundo e uma sombra enormes não gastam a memória", lambda: vm.picture().count(0x00AA00, (0, 0, vm.WIDTH, vm.HEIGHT)) > 5_000)
         for _ in range(16):
             vm.run("open /exemplos/cores.html")
             time.sleep(0.4)
@@ -342,6 +342,24 @@ def run(qemu: str, image: str, folder: str) -> None:
             return max(away) > 0 and sum(one > 24 for one in away) < 200 and sum(one > 3 for one in away) < 4000
 
         eventually("são iguais", is_alike)
+
+        # O mesmo com os cantos, as bordas e as sombras. Aqui as curvas têm os pontos das beiras um
+        # bocadinho diferentes, e as bolinhas mais pequenas não calham no mesmo sítio.
+        samples = pathlib.Path(__file__).parent / "paginas" / "cantos"
+        PAGES["/cantos"] = ("text/html", (samples / "cantos.html").read_text())
+        PAGES["/cantos.png"] = ("image/png", (samples / "cantos.png").read_bytes())
+        PAGES["/chromium2"] = ("text/html", "<style>* { margin: 0 }</style><img src=cantos.png>")
+        went("as sombras que o Chromium pintou", "/cantos.png", lambda: address(f"{home}/chromium2"))
+        eventually("que são outra imagem", lambda: vm.picture().at(x + 12 + 25, y + 46 + 12 + 17) == 0x4488FF)
+        time.sleep(0.5)
+        theirs = vm.picture().part(area)
+        went("e as mesmas, pintadas aqui", "/cantos", lambda: address(f"{home}/cantos"))
+
+        def is_near() -> bool:
+            away = [abs(ours - other) for ours, other in zip(vm.picture().part(area), theirs)]
+            return max(away) > 0 and sum(one > 24 for one in away) < 7000 and sum(one > 3 for one in away) < 25_000
+
+        eventually("são quase iguais", is_near)
 
         # As folhas de estilo, uma dentro da outra, e o que elas pedem.
         PAGES["/vestida"] = ("text/html", "<link rel=stylesheet href=/estilos/uma.css><header>cimo</header><main>meio</main><aside></aside>")
