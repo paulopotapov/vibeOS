@@ -263,6 +263,7 @@ const stepTransaction = (tx) => {
 const complete = (tx) => {
   const t = own(tx);
   t.done = true;
+  if (t.mode !== "readonly") persistAll();
   fire(tx, "complete");
   if (t.upgrade) {
     own(t.conn).upgrading = false;
@@ -292,7 +293,7 @@ const abortTransaction = (tx, error) => {
   t.error = error;
   later(() => {
     for (const next of pending) {
-      settle(next.request, undefined, failure("AbortError", "The transaction was aborted."));
+      settle(next.request, undefined, failure("AbortError", "The transaction was aborted, so the request cannot be fulfilled."));
       send(next.request, new Event("error", { bubbles: true, cancelable: true }));
     }
     fire(tx, "abort", { bubbles: true });
@@ -346,6 +347,7 @@ const writeNow = (tx, store, value, key, add) => {
 };
 // Quanto ocupam, juntos, todos os armazéns deste programa.
 const storeBytes = () => {
+  loadAll();
   let total = 0;
   for (const record of databases.values()) {
     for (const store of record.stores.values()) total += store.bytes;
@@ -694,9 +696,12 @@ class IDBDatabase extends EventTarget {
   get objectStoreNames() { return nameList(own(this).record.stores.keys()); }
   close() {
     const c = own(this);
+    if (c.closed) return;
     c.closed = true;
-    c.record.open.delete(this);
-    kick();
+    // Fechar-se dentro de `versionchange` vale já; fora disso, chega ao disco só umas tarefas
+    // depois, e quem pede abrir antes disso ainda vê a ligação aberta.
+    if (versionDispatch) c.record.open.delete(this);
+    else later(() => later(() => { c.record.open.delete(this); kick(); }, 0), 0);
   }
   createObjectStore(name, options = {}) {
     const c = own(this);
@@ -742,9 +747,15 @@ class IDBDatabase extends EventTarget {
 accessors(IDBDatabase.prototype, ["versionchange", "close", "abort", "error"]);
 
 // Um pedido de abrir ou de apagar: avisa as ligações antigas, e espera se alguma ficar aberta.
+let versionDispatch = false;
 const blockedBy = (request, record, newVersion, state) => {
-  for (const connection of [...record.open]) {
-    fire(connection, new IDBVersionChangeEvent("versionchange", { oldVersion: record.version, newVersion }));
+  versionDispatch = true;
+  try {
+    for (const connection of [...record.open]) {
+      if (!own(connection).closed) fire(connection, new IDBVersionChangeEvent("versionchange", { oldVersion: record.version, newVersion }));
+    }
+  } finally {
+    versionDispatch = false;
   }
   if (!record.open.size) return false;
   if (!state.blocked) {
@@ -756,6 +767,7 @@ const blockedBy = (request, record, newVersion, state) => {
 
 class IDBFactory {
   open(name, version) {
+    loadAll();
     name = String(name);
     if (version !== undefined) {
       version = Number(version);
@@ -803,6 +815,7 @@ class IDBFactory {
     return request;
   }
   deleteDatabase(name) {
+    loadAll();
     name = String(name);
     const request = new IDBOpenDBRequest(null, null);
     const state = { blocked: false };
@@ -812,6 +825,7 @@ class IDBFactory {
         if (record && blockedBy(request, record, null, state)) return TX_WAIT;
         const oldVersion = record ? record.version : 0;
         databases.delete(name);
+        persistAll();
         settle(request, undefined);
         fire(request, new IDBVersionChangeEvent("success", { oldVersion, newVersion: null }));
         return TX_DONE;
@@ -820,6 +834,7 @@ class IDBFactory {
     return request;
   }
   databases() {
+    loadAll();
     return Promise.resolve([...databases.values()].map((record) => ({ name: record.name, version: record.version })));
   }
   cmp(first, second) {
@@ -871,6 +886,97 @@ class IDBKeyRange {
   }
 }
 hide(global, { IDBKeyRange, indexedDB: new IDBFactory() });
+
+// ---- O disco: o que se commit escreve-se como texto (`world.databases`), e volta a ler-se
+// da primeira vez que o site usa as bases. Os valores têm etiquetas, para as chaves e os
+// bytes voltarem a ser o que eram.
+let loaded = false;
+const encodeValue = (value) => {
+  if (value === undefined || typeof value === "bigint" || typeof value === "symbol" || typeof value === "function") return { t: "u" };
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0) ? value : { t: "n", v: Object.is(value, -0) ? "-0" : String(value) };
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (value instanceof Date) return { t: "d", v: value.getTime() };
+  if (value instanceof ArrayBuffer) return { t: "b", k: "ArrayBuffer", v: hexOf(new Uint8Array(value)) };
+  if (ArrayBuffer.isView(value)) return { t: "b", k: value instanceof DataView ? "DataView" : value.constructor.name, v: hexOf(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) };
+  if (Array.isArray(value)) return { t: "a", v: value.map(encodeValue) };
+  if (value instanceof Map) return { t: "m", v: [...value].map(([key, inner]) => [encodeValue(key), encodeValue(inner)]) };
+  if (value instanceof Set) return { t: "s", v: [...value].map(encodeValue) };
+  return { t: "o", v: Object.keys(value).map((name) => [name, encodeValue(value[name])]) };
+};
+const hexOf = (bytes) => {
+  let text = "";
+  for (const byte of bytes) text += (byte < 16 ? "0" : "") + byte.toString(16);
+  return text;
+};
+const hexBytes = (text) => {
+  const bytes = new Uint8Array(text.length / 2);
+  for (let at = 0; at < bytes.length; at++) bytes[at] = parseInt(text.slice(at * 2, at * 2 + 2), 16);
+  return bytes;
+};
+const decodeValue = (encoded) => {
+  if (encoded === null || typeof encoded !== "object") return encoded;
+  switch (encoded.t) {
+    case "u": return undefined;
+    case "n": return Number(encoded.v);
+    case "d": return new Date(encoded.v);
+    case "b": {
+      const bytes = hexBytes(encoded.v);
+      if (encoded.k === "ArrayBuffer") return bytes.buffer;
+      if (encoded.k === "DataView") return new DataView(bytes.buffer);
+      return new globalThis[encoded.k](bytes.buffer);
+    }
+    case "a": return encoded.v.map(decodeValue);
+    case "m": return new Map(encoded.v.map(([key, inner]) => [decodeValue(key), decodeValue(inner)]));
+    case "s": return new Set(encoded.v.map(decodeValue));
+    default: {
+      const object = {};
+      for (const [name, inner] of encoded.v) object[name] = decodeValue(inner);
+      return object;
+    }
+  }
+};
+// Escreve tudo o que há, depois de um commit que mudou algo.
+const persistAll = () => {
+  const all = [...databases.values()].map((record) => ({
+    name: record.name,
+    version: record.version,
+    stores: [...record.stores.values()].map((store) => ({
+      name: store.name,
+      keyPath: store.keyPath,
+      autoIncrement: store.autoIncrement,
+      counter: store.counter,
+      records: store.records.map((row) => [encodeValue(row.key), encodeValue(row.value)]),
+      indexes: [...store.indexes.values()].map((index) => ({ name: index.name, keyPath: index.keyPath, unique: index.unique, multiEntry: index.multiEntry })),
+    })),
+  }));
+  d.keepDatabases(JSON.stringify(all));
+};
+// Lê o que o site guardou da última vez, e recalcula os índices a partir dos registos.
+const loadAll = () => {
+  if (loaded) return;
+  loaded = true;
+  const text = d.databases();
+  if (!text) return;
+  for (const saved of JSON.parse(text)) {
+    const record = { name: saved.name, version: saved.version, stores: new Map(), open: new Set() };
+    for (const savedStore of saved.stores) {
+      const store = { name: savedStore.name, keyPath: savedStore.keyPath, autoIncrement: savedStore.autoIncrement, records: [], bytes: 0, counter: savedStore.counter, indexes: new Map() };
+      for (const savedIndex of savedStore.indexes) store.indexes.set(savedIndex.name, { ...savedIndex, entries: [] });
+      for (const [encodedKey, encodedValue] of savedStore.records) {
+        const key = decodeValue(encodedKey);
+        const value = decodeValue(encodedValue);
+        const size = idbBytes(value) + idbBytes(key);
+        store.records.push({ key, value, size });
+        store.bytes += size;
+        for (const index of store.indexes.values()) {
+          for (const indexKey of idbIndexKeys(index, value)) index.entries.splice(idbFind(index.entries, indexKey, key), 0, { key: indexKey, pk: key });
+        }
+      }
+      record.stores.set(store.name, store);
+    }
+    databases.set(record.name, record);
+  }
+};
 
 // ---- `navigator.storage` e `navigator.locks`.
 

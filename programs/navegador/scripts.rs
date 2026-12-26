@@ -201,6 +201,7 @@ impl Browser {
         swap(&mut page.lent, &mut world.lent);
         swap(&mut self.session.cookies, &mut world.cookies);
         swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
+        swap(self.databases.entry(origin(&page.place)).or_default(), &mut world.databases);
     }
 
     /// O que este site guardou das outras vezes.
@@ -208,7 +209,11 @@ impl Browser {
         let site = origin(&self.page.place);
         if !self.stored.contains_key(&site) {
             let known = saved::file(&site).and_then(|path| system::read_file(&path).ok()).and_then(|data| String::from_utf8(data).ok());
-            self.stored.insert(site, [known.map_or_else(BTreeMap::new, |text| saved::read(&text)), BTreeMap::new()]);
+            self.stored.insert(site.clone(), [known.map_or_else(BTreeMap::new, |text| saved::read(&text)), BTreeMap::new()]);
+        }
+        if !self.databases.contains_key(&site) {
+            let known = saved::database_file(&site).and_then(|path| system::read_file(&path).ok()).and_then(|data| String::from_utf8(data).ok());
+            self.databases.insert(site, known.unwrap_or_default());
         }
     }
 
@@ -220,6 +225,12 @@ impl Browser {
         self.unsaved = waiting;
         let ready: Vec<(String, u64)> = ready;
         for (site, _) in ready {
+            if let (Some(path), Some(text)) = (saved::database_file(&site), self.databases.get(&site)) {
+                if !text.is_empty() {
+                    let _ = system::make_folder(saved::FOLDER);
+                    let _ = system::write_file(&path, text.as_bytes());
+                }
+            }
             let (Some(path), Some([kept, _])) = (saved::file(&site), self.stored.get(&site)) else { continue };
             let _ = system::make_folder(saved::FOLDER);
             // Se o disco estiver cheio, fica só enquanto a janela estiver aberta.

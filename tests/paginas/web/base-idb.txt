@@ -1,0 +1,18 @@
+upgrade 0 1
+nomes ["cfg","items"]
+erro ConstraintError
+get {"id":1,"tags":["a","b"],"n":1}
+todos [1,2]
+por tag [1,2]
+chaves tag [1]
+conta 2
+cursor 1 1
+cursor 2 2
+tx feita
+depois 1
+cancelada AbortError
+depois de cancelar 1
+bloqueado2
+upgrade2 1 2
+versao 2 ["items"]
+fim

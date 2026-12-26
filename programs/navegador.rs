@@ -442,6 +442,8 @@ struct Browser {
     wet: Option<Area>,
     /// O que cada site guarda, para sempre e só enquanto a janela está aberta.
     stored: BTreeMap<String, [BTreeMap<String, String>; 2]>,
+    /// As bases de dados (`indexedDB`) de cada site, já escritas como texto.
+    databases: BTreeMap<String, String>,
     /// Os sites com coisas que ainda não estão no disco, e quando se guardam.
     unsaved: Vec<(String, u64)>,
     /// A pessoa calou as páginas, e se há alguma coisa para calar.
@@ -672,6 +674,7 @@ impl Browser {
             pressed: None,
             has_shift: false,
             stored: BTreeMap::new(),
+            databases: BTreeMap::new(),
             unsaved: Vec::new(),
             is_muted: false,
             has_sound: false,
