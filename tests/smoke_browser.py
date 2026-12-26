@@ -332,13 +332,14 @@ def run(qemu: str, image: str, folder: str) -> None:
         went("https", "/", lambda: address(f"https://{secure}/"))
         check("mostra que é seguro", vm.picture().count(GOOD, bar) > 8 and vm.picture().count(WARNING, bar) == 0)
 
-        # Quatro imagens e uma página, sempre pela mesma ligação.
+        # Quatro imagens ao mesmo tempo aproveitam a ligação da página, e a página seguinte uma delas.
         PAGES["/muitas"] = ("text/html", "".join(f"<img src={number}.png>" for number in range(4)))
         PAGES.update({f"/{number}.png": ("image/png", png(10 + number, 10, GOOD)) for number in range(4)})
         went("mais imagens por https", "/3.png", lambda: address(f"https://10.0.2.2:{patient.server_port}/muitas"))
-        check("tudo por uma só ligação", Patient.visits == 1, Patient.visits)
+        check("não se abrem ligações a mais", Patient.visits <= 4, Patient.visits)
+        before = Patient.visits
         went("e a página seguinte também", "/", lambda: address(f"https://10.0.2.2:{patient.server_port}/"))
-        check("continua a ser a mesma", Patient.visits == 1, Patient.visits)
+        check("sem abrir mais nenhuma", Patient.visits == before, Patient.visits)
 
         # A de um lado ao outro, a encolhida pela largura, e uma que nunca chega.
         plum = lambda size: lambda: vm.picture().count(PLUM, (x, y, 960, 500)) == size
