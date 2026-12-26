@@ -274,7 +274,7 @@ fn restyles_after_a_change() {
         world.settle();
         world
     };
-    let looks = |world: &World| world.layout.looks.iter().map(|look| look.as_deref().cloned()).collect::<Vec<_>>();
+    let looks = |world: &World| world.layout.looks.iter().map(|look| format!("{look:?}")).collect::<Vec<_>>();
     let mut old = world(body);
     let node = old.document.inside(0).into_iter().find(|node| old.document.nodes[*node].attribute("id") == Some("d")).unwrap();
     old.document.nodes[node].attributes.iter_mut().find(|(name, _)| name == "class").unwrap().1 = String::from("on x");
@@ -285,5 +285,5 @@ fn restyles_after_a_change() {
     new.document.nodes[node].attributes = old.document.nodes[node].attributes.clone();
     new.styles = Default::default();
     new.arrange();
-    assert!(looks(&old) == looks(&new));
+    assert_eq!(looks(&old), looks(&new));
 }
