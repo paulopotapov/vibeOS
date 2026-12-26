@@ -612,6 +612,11 @@
   };
   d.enter = (node) => moveFocus(node);
   d.scrolled = () => void send(document, trusted(Event, "scroll", { cancelable: false }));
+  // Deslizou uma caixa: ao contrário do da página, este aviso não sobe.
+  d.scrolledBox = (node) => {
+    send(node, trusted(Event, "scroll", { bubbles: false, cancelable: false }));
+    send(node, trusted(Event, "scrollend", { bubbles: false, cancelable: false }));
+  };
   d.resized = () => void send(global, trusted(UIEvent, "resize", { bubbles: false, cancelable: false }));
 
   // ---- A vida da página.

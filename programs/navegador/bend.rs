@@ -33,6 +33,9 @@ pub struct Bend {
     pub area: Area,
     pub clip: Option<Area>,
     pub pin: u32,
+    /// A caixa que desliza onde está, e o que a corta lá dentro.
+    pub scroll: u32,
+    pub cut: Option<Area>,
     /// O que a corta pelos cantos, como em `Item`.
     pub round: u32,
     /// O que se faz à folha depois de pintada: quanto se vê dela, e o resto.

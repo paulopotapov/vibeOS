@@ -48,37 +48,6 @@
     takeRecords() { return this.#inside.records.splice(0); }
   }
 
-  // Estes dizem logo que tudo se vê: não há nada que só apareça quando se chega perto.
-  const watcher = (name, describe) => ({
-    [name]: class {
-      #work;
-      #seen = new Set();
-      constructor(work, options) {
-        this.#work = work;
-        this.root = options?.root ?? null;
-        this.rootMargin = options?.rootMargin ?? "0px";
-        this.thresholds = [options?.threshold ?? 0].flat();
-      }
-      observe(target) {
-        if (this.#seen.has(target)) return;
-        this.#seen.add(target);
-        later(() => { if (this.#seen.has(target)) this.#work.call(this, [describe(target)], this); });
-      }
-      unobserve(target) { this.#seen.delete(target); }
-      disconnect() { this.#seen.clear(); }
-      takeRecords() { return []; }
-    },
-  })[name];
-  const IntersectionObserver = watcher("IntersectionObserver", (target) => {
-    const place = target.getBoundingClientRect();
-    return { target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: place, intersectionRect: place, rootBounds: null, time: now() - started };
-  });
-  const ResizeObserver = watcher("ResizeObserver", (target) => {
-    const contentRect = target.getBoundingClientRect();
-    const size = [{ inlineSize: contentRect.width, blockSize: contentRect.height }];
-    return { target, contentRect, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
-  });
-
   // ---- Listas.
 
   class NodeList {

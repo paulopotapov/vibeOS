@@ -101,7 +101,9 @@ impl Painter<'_> {
                 continue;
             }
             let wanted = item.clip.map_or(view, |own| self.in_window(own).meet(view));
-            if wanted.w <= 0 || wanted.h <= 0 {
+            // Numa conversa comprida, quase tudo está fora da caixa que desliza.
+            let is_away = item.scroll > 0 && (y + item.h.max(4) < wanted.y - more || y > wanted.y + wanted.h + more);
+            if wanted.w <= 0 || wanted.h <= 0 || is_away {
                 continue;
             }
             if wanted != clip {
@@ -138,6 +140,13 @@ impl Painter<'_> {
                 Kind::Picture(node) => self.picture(item, *node, y, clip),
                 Kind::Dot(color) => window.circle(item.x, y, item.w, *color),
                 Kind::Field(dress) => self.field(item, dress, y, clip),
+                Kind::Scroll(number) => {
+                    let Some(one) = layout.scrollers.get((*number as usize).wrapping_sub(1)) else { continue };
+                    for thumb in [true, false].into_iter().filter_map(|down| one.thumb(down)) {
+                        let at = self.in_window(thumb);
+                        window.panel((at.x, at.y), (at.w, at.h), thumb.w.min(thumb.h) / 2, 0, 0xb080_8694);
+                    }
+                }
                 Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) => {}
             }
         }

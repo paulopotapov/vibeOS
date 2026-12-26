@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use super::super::faces::{Hand, Set};
 use super::super::folds::Fold;
+use super::super::scrolls;
 pub use super::super::shapes::{Cap, Join};
 use super::super::shapes::Nib;
 use super::gradient::Gradient;
@@ -792,6 +793,8 @@ pub struct Look {
     /// Por onde se pode partir numa folha de papel.
     pub fold: Fold,
     pub overflow: (Overflow, Overflow),
+    /// Como se desliza: ver `scrolls::NO_BAR` e os outros.
+    pub scrolling: u8,
     pub inset: [Length; 4],
     pub level: Option<i32>,
     pub opacity: f32,
@@ -949,6 +952,7 @@ impl Look {
             is_border_box: false,
             fold: Fold::default(),
             overflow: (Overflow::Visible, Overflow::Visible),
+            scrolling: 0,
             inset: [AUTO; 4],
             level: None,
             opacity: 1.0,
@@ -1203,6 +1207,12 @@ pub fn shadows(value: &str, units: &Units, current: Color, is_text: bool) -> Opt
         is_good.then(|| Shadow { is_inside, x: at(0), y: at(1), blur: at(2), spread: at(3), color: dye.unwrap_or(current) })
     };
     parts(value, b',').into_iter().map(one).collect::<Option<Vec<_>>>().map(Rc::from)
+}
+
+impl Look {
+    fn mark_scrolling(&mut self, what: u8, is_on: bool) {
+        self.scrolling = if is_on { self.scrolling | what } else { self.scrolling & !what };
+    }
 }
 
 fn overflow(text: &str) -> Option<Overflow> {
@@ -1585,6 +1595,14 @@ impl Look {
             }
             "overflow-x" => self.overflow.0 = overflow(value)?,
             "overflow-y" => self.overflow.1 = overflow(value)?,
+            "overscroll-behavior" => {
+                let words = words(value);
+                self.mark_scrolling(scrolls::CONTAIN_X, *words.first()? != "auto");
+                self.mark_scrolling(scrolls::CONTAIN_Y, *words.last()? != "auto");
+            }
+            "overscroll-behavior-x" => self.mark_scrolling(scrolls::CONTAIN_X, value != "auto"),
+            "overscroll-behavior-y" => self.mark_scrolling(scrolls::CONTAIN_Y, value != "auto"),
+            "scrollbar-width" => self.mark_scrolling(scrolls::NO_BAR, value == "none"),
             "z-index" => self.level = if value == "auto" { None } else { Some(plain(value)? as i32) },
             "opacity" => self.opacity = plain(value)?.clamp(0.0, 1.0),
             _ if is_pen(name) => {
@@ -1882,6 +1900,7 @@ impl Look {
             "max-height" => self.height[2] = other.height[2].clone(),
             "box-sizing" => self.is_border_box = other.is_border_box,
             "overflow" => self.overflow = other.overflow,
+            "overscroll-behavior" | "scrollbar-width" => self.scrolling = other.scrolling,
             "z-index" => self.level = other.level,
             "opacity" => self.opacity = other.opacity,
             "vertical-align" => self.vertical = other.vertical,
