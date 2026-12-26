@@ -18,6 +18,7 @@ erro DataCloneError
 janela true true true number true false string true number true
 medidas true false false true true true true
 estilos inline none \31 a\ b
+regras [["CSSLayerBlockRule",0,"base"],["CSSStyleRule",1,"b"]] true
 sortes 4
 cabeçalhos 1, 2 [["accept","b"],["x-a","1, 2"]] false
 monte 5 text/plain 1

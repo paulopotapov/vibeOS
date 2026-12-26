@@ -198,7 +198,8 @@
     EventTarget, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Element, NamedNodeMap, HTMLElement, HTMLMediaElement, SVGElement, Document, HTMLDocument, NodeList, HTMLCollection, HTMLFormControlsCollection, RadioNodeList, DOMTokenList,
     CSSStyleDeclaration, DOMRectReadOnly, DOMRect, Attr, Range, TreeWalker, DOMParser, XMLSerializer, XPathEvaluator, Selection, MutationObserver, MutationRecord, IntersectionObserver, ResizeObserver, CustomElementRegistry, StaticRange, DataTransfer,
     URL, URLSearchParams, Location, History, Storage, Headers, Request, Response, Blob, File, FormData, FileReader, XMLHttpRequest, XMLHttpRequestEventTarget, AbortSignal, AbortController, ReadableStream, ReadableStreamDefaultReader, WritableStream, WritableStreamDefaultWriter, TransformStream, TextDecoderStream, TextEncoderStream, EventSource, WebSocket, CloseEvent,
-    TextDecoder, TextEncoder, MessagePort, MessageChannel, BroadcastChannel, MediaQueryList, AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, Window, ...new Set(Object.values(CLASSES)),
+    TextDecoder, TextEncoder, MessagePort, MessageChannel, BroadcastChannel, MediaQueryList, AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, Window,
+    CSSRule, CSSStyleRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSFontFaceRule, ...new Set(Object.values(CLASSES)),
   ];
   for (const Class of shown) {
     hide(global, { [Class.name]: Class });

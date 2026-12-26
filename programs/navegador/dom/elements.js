@@ -818,18 +818,41 @@
   class HTMLTemplateElement extends HTMLElement {
     get content() { return d.content(this); }
   }
+  // As regras de uma folha: só as que o navegador sabe usar.
+  class CSSRule {
+    constructor(text) { this.cssText = text; }
+    get type() { return RULES.find(([, kind]) => this instanceof kind)?.[2] ?? 0; }
+  }
+  const prelude = (rule) => rule.cssText.split("{")[0].trim().replace(/^@[\w-]+\s*/, "");
+  class CSSStyleRule extends CSSRule { get selectorText() { return prelude(this); } }
+  class CSSGroupingRule extends CSSRule {}
+  class CSSConditionRule extends CSSGroupingRule { get conditionText() { return prelude(this); } }
+  class CSSMediaRule extends CSSConditionRule {}
+  class CSSSupportsRule extends CSSConditionRule {}
+  class CSSLayerBlockRule extends CSSGroupingRule { get name() { return prelude(this); } }
+  class CSSKeyframesRule extends CSSRule { get name() { return prelude(this); } }
+  class CSSFontFaceRule extends CSSRule {}
+  const RULES = [
+    ["media", CSSMediaRule, 4], ["supports", CSSSupportsRule, 12], ["layer", CSSLayerBlockRule, 0],
+    ["keyframes", CSSKeyframesRule, 7], ["font-face", CSSFontFaceRule, 5], ["", CSSStyleRule, 1],
+  ];
+  const ruleOf = (text) => {
+    const name = /^\s*@(?:-webkit-)?([\w-]+)/.exec(text)?.[1].toLowerCase() ?? "";
+    return new (RULES.find(([known]) => known === name)?.[1] ?? CSSRule)(text);
+  };
   class HTMLStyleElement extends HTMLElement {
     get sheet() {
       return once(this, "sheet", () => {
         // Cada regra nova é um bocado de texto dentro da etiqueta.
-        const cssRules = [];
+        const [cssRules, texts] = [[], []];
         const insertRule = (rule, at = 0) => {
           const text = d.create("", rule + "\n");
-          insert(this, text, cssRules[at]?.text ?? null);
-          cssRules.splice(at, 0, { cssText: rule, text });
+          insert(this, text, texts[at] ?? null);
+          texts.splice(at, 0, text);
+          cssRules.splice(at, 0, ruleOf(rule));
           return at;
         };
-        const deleteRule = (at) => { for (const { text } of cssRules.splice(at, 1)) remove(text); };
+        const deleteRule = (at) => { cssRules.splice(at, 1); texts.splice(at, 1).forEach(remove); };
         return { cssRules, rules: cssRules, insertRule, deleteRule, ownerNode: this, disabled: false };
       });
     }

@@ -45,6 +45,10 @@ try { structuredClone(() => 1) } catch (thrown) { diz("erro", thrown.name) }
 diz("janela", window === self, window === globalThis, window.document === document, typeof innerWidth, parent === window, "ontouchstart" in window, typeof navigator.userAgent, navigator.onLine, typeof screen.width, name === "");
 diz("medidas", matchMedia("(min-width: 1px)").matches, matchMedia("(max-width: 1px)").matches, matchMedia("print").matches, devicePixelRatio > 0, performance.now() >= 0, a.getBoundingClientRect().width > 0, a.offsetHeight > 0);
 diz("estilos", getComputedStyle(a).display, getComputedStyle(document.querySelector("script")).display, CSS.escape("1a b"));
+const folha = document.head.appendChild(document.createElement("style")).sheet;
+["@media (width > 1px) { i { color: red } }", "@layer base { a { top: 1px } }", "b { left: 0 }"].forEach((regra, onde) => folha.insertRule(regra, onde));
+folha.deleteRule(0);
+diz("regras", [...folha.cssRules].map((regra) => [regra.constructor.name, regra.type, regra.name ?? regra.selectorText]), folha.cssRules[0] instanceof CSSGroupingRule);
 diz("sortes", crypto.getRandomValues(new Uint8Array(4)).length);
 
 const headers = new Headers({ "X-A": "1", accept: "b" });
