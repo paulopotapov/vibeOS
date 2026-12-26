@@ -62,6 +62,7 @@ Cada botão, ligação e campo tem um número. É por ele que se diz em que se q
 | `enviar 1` | é como carregar em Enter nesse campo |
 | `voltar` e `avancar` | a página anterior e a seguinte |
 | `numeros` | mostra ou esconde os números |
+| `pdf` | guarda a página em PDF; `pdf receita` dá-lhe esse nome |
 
 A página anda sozinha até ao sítio certo, e aquilo em que se mexeu fica marcado a amarelo durante um instante. Podes misturar: carregas tu com o rato, escreves um comando, e continuas com o rato.
 
@@ -201,6 +202,20 @@ Toca com o rato ou com as teclas que estão escritas em cada nota. Em baixo há 
 
 - Abre músicas em MP3 e WAV. Outros tipos, como OGG e AAC, ainda não.
 
+## Guardar uma página em PDF
+
+`Ctrl+P` passa a página que estás a ver a folhas A4 e abre-a logo no Leitor. Também dá no botão direito, com `pdf` no terminal, e nos botões "Imprimir" que os sites têm. O ficheiro fica em `/transferencias`, com o nome da página, e abre em qualquer computador ou telemóvel.
+
+![Uma página no Navegador e a mesma página em PDF, no Leitor](imagens/navegador-pdf.png)
+
+- As letras são letras a sério, e não uma fotografia: dá para as escolher, copiar e procurar.
+- Nenhuma linha fica cortada ao meio entre duas folhas. O cabeçalho de uma tabela comprida aparece outra vez em cada folha.
+- As ligações continuam a funcionar, e os títulos da página são os capítulos do PDF.
+- Se o site preparou uma versão para o papel, é essa que vai: normalmente sem menus nem botões.
+- Um site não consegue guardar nada sozinho. Só se tu carregares num botão dele.
+
+Experimenta com `/exemplos/jornal.html`.
+
 ## O que os sites guardam
 
 Muitos sites lembram-se de coisas: o tema escuro, o que puseste no carrinho, onde ias num jogo. No vibeOS isso fica na pasta `/sites`, num ficheiro de texto para cada site, que podes abrir e ler.
@@ -216,6 +231,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 - **Páginas com programas.** Muitos sites são feitos com programas que correm dentro da página (JavaScript). O vibeOS corre-os com um motor próprio, e páginas feitas com React, Vue ou jQuery funcionam.
 - **Imagens**, ligações, tabelas e formulários.
 - **Procurar na página**: `Ctrl+F`.
+- **Guardar em PDF**: `Ctrl+P`.
 - **Copiar**: escolhe o texto com o rato e `Ctrl+C`.
 - **Ficheiros**: um PDF abre no Leitor, e o que não é uma página fica guardado em `/transferencias`.
 - **Uma página que nunca mais acaba**: `Escape` para-a.

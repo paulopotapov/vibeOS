@@ -52,6 +52,7 @@ Navegador
   enviar <numero>        como carregar em Enter nesse campo
   voltar, avancar        a pagina anterior, a seguinte
   numeros                mostra ou esconde os numeros por cima da pagina
+  pdf [nome]             guarda a pagina que la esta em PDF, nas transferencias
 Som
   play <ficheiro ou notas>   toca um .wav, uma .musica, ou: play do re mi:2
   volume [0 a 100]       mostra ou muda o volume
@@ -336,7 +337,7 @@ impl Shell {
                 self.directory = String::from("/");
                 show!("O disco voltou a versao {number}. O que havia antes tambem ficou guardado.\n");
             }
-            "abrir" | "ler" | "clicar" | "escrever" | "enviar" | "voltar" | "avancar" | "avançar" | "numeros" | "números" => browse(name, argument)?,
+            "abrir" | "ler" | "clicar" | "escrever" | "enviar" | "voltar" | "avancar" | "avançar" | "numeros" | "números" | "pdf" => browse(name, argument)?,
             "open" => self.open_window(argument)?,
             "keyboard" => {
                 let layout = Layout::from_name(argument).ok_or_else(|| invalid("usa keyboard pt ou keyboard us"))?;

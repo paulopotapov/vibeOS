@@ -10,7 +10,7 @@ use crate::page::{self, Dip, Kind, Layout, Sizes};
 use crate::picture;
 use crate::selector::Now;
 
-const VIEW: View = View { width: 948, height: 574, size: 16 };
+const VIEW: View = View { width: 948, height: 574, size: 16, is_paper: false };
 
 pub fn dressed(source: &str, view: View) -> Layout {
     page::arrange(&Document::parse(source), &Sizes::new(), &mut Styles::default(), Now::default(), view)

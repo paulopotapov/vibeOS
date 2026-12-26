@@ -6,7 +6,7 @@ use crate::page::{Area, Kind};
 use crate::rounds::{Corners, Round};
 use crate::shades::{blurred, round_off, Curve, Shades};
 
-const VIEW: View = View { width: 800, height: 600, size: 16 };
+const VIEW: View = View { width: 800, height: 600, size: 16, is_paper: false };
 
 fn next(seed: &mut u32, most: u32) -> u32 {
     *seed ^= *seed << 13;

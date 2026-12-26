@@ -401,7 +401,7 @@ impl Drawing {
         }
         let document = Document::parse(&text[start..].replace("<![CDATA[", "").replace("]]>", ""));
         let root = document.find("svg")?;
-        let looks = Styles::default().looks(&document, Now::default(), View { width: 800, height: 600, size: 16 }).own;
+        let looks = Styles::default().looks(&document, Now::default(), View { width: 800, height: 600, size: 16, ..View::default() }).own;
         Some(Drawing { document, root, looks })
     }
 

@@ -340,7 +340,10 @@ impl Shown {
 
 impl Browser {
     pub fn view(&self) -> View {
-        View { width: self.window.width - SCROLL, height: self.window.height - BAR, size: self.size }
+        if let Some(paper) = self.paper {
+            return paper;
+        }
+        View { width: self.window.width - SCROLL, height: self.window.height - BAR, size: self.size, is_paper: false }
     }
 
     /// Arruma a página que se vê.

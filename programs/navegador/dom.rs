@@ -65,6 +65,8 @@ pub enum Wish {
     /// Arranjar um módulo para um `import()` escrito em `from`, e cumprir a promessa.
     Import { name: String, from: String, promise: Ref },
     Say(String),
+    /// Passar a página ao papel.
+    Print,
 }
 
 /// A página, enquanto os programas mexem nela.
@@ -139,7 +141,7 @@ impl World {
     }
 
     pub fn view(&self) -> View {
-        View { width: self.width, height: self.height, size: self.size }
+        View { width: self.width, height: self.height, size: self.size, is_paper: false }
     }
 
     pub fn arrange(&mut self) {
@@ -667,6 +669,10 @@ const OUTSIDE: library::Methods<'static> = &[
     ("say", 1, |machine, call| {
         let text = text(machine, call, 0)?;
         world(machine).wishes.push(Wish::Say(text));
+        Ok(Value::Undefined)
+    }),
+    ("print", 0, |machine, _| {
+        world(machine).wishes.push(Wish::Print);
         Ok(Value::Undefined)
     }),
     ("log", 1, |machine, call| {

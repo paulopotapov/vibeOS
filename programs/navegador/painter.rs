@@ -1,5 +1,6 @@
 //! Desenha o que se vê de uma página, já com o que a pessoa escreveu nos campos.
 
+use super::board::Board;
 use super::css::dots;
 use super::css::look::{Stroke, TextAlign};
 use super::faces::Set;
@@ -11,7 +12,7 @@ use super::*;
 pub const WHITE: u32 = 0xffffff;
 
 pub struct Painter<'a> {
-    pub window: &'a Window,
+    pub window: Board<'a>,
     pub page: &'a Page,
     pub focus: Focus,
     pub line: &'a Line<'static>,
@@ -113,6 +114,7 @@ impl Painter<'_> {
                         continue;
                     }
                     if let Dip::From(panel, area) = dip {
+                        self.ghost(set, (item.x, y), *size, text);
                         let area = Area { x: item.x + area.x, y: y + area.y, ..*area };
                         self.dipped(panel, area, clip, (item.x, y, item.w, *size), |color| self.text(set, (item.x, y), *size, color, *bold, text));
                         continue;
@@ -138,8 +140,18 @@ impl Painter<'_> {
     }
 
     fn text(&self, set: &Set, (x, y): (i32, i32), size: i32, color: u32, bold: bool, text: &str) {
+        if let Some(mut press) = self.window.press() {
+            return press.text(set, (x as f32, (y + size * 3 / 4) as f32), color, bold, text, true);
+        }
         if let Some((x, y, width, pixels)) = set.paint(text, (x, y + size * 3 / 4), color, bold) {
             self.window.sprite(x, y, width as i32, &pixels);
+        }
+    }
+
+    /// Um texto que já se vê numa imagem: no papel ainda se escolhe e se procura.
+    pub fn ghost(&self, set: &Set, (x, y): (i32, i32), size: i32, text: &str) {
+        if let Some(mut press) = self.window.press() {
+            press.text(set, (x as f32, (y + size * 3 / 4) as f32), 0, false, text, false);
         }
     }
 
@@ -197,7 +209,7 @@ impl Painter<'_> {
         match color >> 24 {
             0 => {}
             255 => self.window.fill(x, y, w, h, plain(color)),
-            _ => self.window.panel((x, y), (w, h), (0, 0), 0, color, None),
+            _ => self.window.panel((x, y), (w, h), 0, 0, color),
         }
     }
 
@@ -225,7 +237,9 @@ impl Painter<'_> {
         // O mais comum são riscos a direito: um retângulo por lado. Os mais grossos encontram-se
         // na diagonal, e é assim que as páginas fazem triângulos.
         let is_alike = edge[1..] == [edge[0]; 3] && edge[0] >> 24 == 255;
-        if own.is_square() && is_solid && (is_alike || top.max(right).max(bottom).max(left) <= 2) {
+        // No papel, só vale a pena pintar a diagonal onde se encontram duas cores.
+        let is_apart = || (0..4).all(|side| [side, (side + 1) % 4].iter().any(|side| panel.border[*side] <= 0) || edge[side] == edge[(side + 1) % 4]);
+        if own.is_square() && is_solid && (is_alike || top.max(right).max(bottom).max(left) <= 2 || self.window.desk().is_some() && is_apart()) {
             let Area { x, y, w, h } = own.area();
             self.tint((x, y), (w, top), edge[0]);
             self.tint((x, y + h - bottom), (w, bottom), edge[2]);
@@ -254,6 +268,9 @@ impl Painter<'_> {
 
     fn picture(&self, item: &Item, node: usize, y: i32, clip: Area) {
         let window = self.window;
+        if let Some((desk, photo)) = window.desk().and_then(|desk| Some((desk, *desk.photos.get(&node)?))) {
+            return self.photo(&mut desk.press.borrow_mut(), photo, item, node, y);
+        }
         match self.page.pictures.get(&node) {
             Some(shown) if shown.width == item.w => self.rows(shown, (item.x, y), clip),
             // Ainda não chegou. Se já se sabe que não presta, também não se faz de conta.
@@ -314,8 +331,8 @@ impl Painter<'_> {
         if is_box {
             // Estes são sempre iguais, a não ser no tamanho.
             let round = if kind == Field::Radio { w.min(h) / 2 } else { (w / 5).min(3) };
-            window.panel((x, y), (w, h), (round, 0), 0, 0xff00_0000 | if value.on { ACCENT } else { WHITE }, None);
-            window.panel((x, y), (w, h), (round, 0), 1, 0xff00_0000 | if value.on || focused { ACCENT } else { 0x8b91a7 }, None);
+            window.panel((x, y), (w, h), round, 0, 0xff00_0000 | if value.on { ACCENT } else { WHITE });
+            window.panel((x, y), (w, h), round, 1, 0xff00_0000 | if value.on || focused { ACCENT } else { 0x8b91a7 });
             if value.on && kind == Field::Radio {
                 window.circle(x + w / 2, y + h / 2, (w / 5).max(1), WHITE);
             } else if value.on {
@@ -335,7 +352,7 @@ impl Painter<'_> {
             Field::Choice => {
                 let label = page::options(document, index).into_iter().find(|(_, other)| *other == value.text).map_or(value.text.clone(), |(label, _)| label);
                 self.written(dress, own, middle, dress.color, &label, None);
-                window.text(own.x + own.w - size / 2, middle, size, faint(dress.color), "▾");
+                window.styled(own.x + own.w - size / 2, middle, size, faint(dress.color), false, "▾");
             }
             Field::Area => {
                 let step = dots(dress.line).max(1);

@@ -452,7 +452,7 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
     program.can_paste |= matches!(happened, Some(Event::Key(Key::Ctrl('v'), _)));
     program.can_copy |= matches!(happened, Some(Event::Key(Key::Ctrl('c' | 'x'), _) | Event::Picked(_)));
     program.can_ask |= matches!(happened, Some(Event::Press(..) | Event::Menu(..)));
-    program.can_open |= matches!(happened, Some(Event::Press(..) | Event::Picked(_) | Event::Key(Key::Enter, _)));
+    program.can_open |= matches!(happened, Some(Event::Press(..) | Event::Picked(_) | Event::Key(Key::Enter | Key::Ctrl('p'), _)));
     if let Some(Event::Picked(index)) = happened {
         program.can_paste |= program.menu.get(index).is_some_and(|name| name == PASTE_LABEL);
     }

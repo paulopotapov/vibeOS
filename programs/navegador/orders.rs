@@ -30,6 +30,8 @@ pub struct Pending {
     /// Desde quando se está à espera, e de que página.
     since: u64,
     seen: u32,
+    /// Onde ficou o PDF, se a página pediu para se guardar.
+    pub saved: String,
 }
 
 type Outcome<T> = Result<T, String>;
@@ -94,6 +96,13 @@ impl Browser {
                 _ => system::answer(Err("usa numeros, numeros sim ou numeros nao")),
             };
         }
+        if name == "pdf" {
+            let name = Some(rest.trim()).filter(|name| !name.is_empty());
+            return match self.print(name) {
+                Ok((path, sheets)) => system::answer(Ok(&super::print::saved(&path, sheets))),
+                Err(reason) => system::answer(Err(&reason)),
+            };
+        }
         let mut pending = Pending {
             deed: String::new(),
             expected: String::new(),
@@ -103,6 +112,7 @@ impl Browser {
             visits: self.visits,
             since: 0,
             seen: 0,
+            saved: String::new(),
         };
         match self.carry_out(name, rest.trim(), &mut pending) {
             Ok(()) => {
@@ -275,7 +285,7 @@ impl Browser {
         }
         let Some(mut pending) = self.pending.take() else { return };
         let waited = system::time().saturating_sub(pending.since);
-        let is_done = self.trip.is_none()
+        let is_done = self.trip.is_none() && !self.wants_print
             && match self.pace() {
                 None => true,
                 Some(_) if waited >= MOST => true,
@@ -311,7 +321,7 @@ impl Browser {
             let title = if self.page.title.is_empty() { self.address() } else { &self.page.title };
             return Ok(format!("Abriu \"{title}\"\n{}{said}", self.address()).trim_end().to_string());
         }
-        if !self.status.is_empty() && self.said.is_empty() {
+        if !self.status.is_empty() && self.said.is_empty() && pending.saved.is_empty() {
             return Err(inline(&self.status));
         }
         let after = self.clean_text();
@@ -329,11 +339,14 @@ impl Browser {
             }
         } else if self.page.scroll != pending.scroll {
             text.push_str(" A página saltou para outro sítio.");
-        } else if pending.expected.is_empty() && said.is_empty() {
+        } else if pending.expected.is_empty() && said.is_empty() && pending.saved.is_empty() {
             text.push_str(match self.focus {
                 Focus::Field(_) => " O cursor ficou lá.",
                 _ => " Não mudou nada na página.",
             });
+        }
+        if !pending.saved.is_empty() {
+            text = format!("{text} {}", pending.saved);
         }
         Ok(text + &said)
     }

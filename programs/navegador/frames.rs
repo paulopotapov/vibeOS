@@ -239,6 +239,9 @@ impl Painter<'_> {
 
     /// Enche uma caixa, com os cantos que tiver.
     pub fn round(&self, round: &Round, color: u32, clip: Area) {
+        if let Some(mut press) = self.window.press() {
+            return press.fill(round, color);
+        }
         let (own, belt) = (round.area(), round.belt());
         if color >> 24 == 0 || own.w <= 0 || own.h <= 0 {
             return;
@@ -274,6 +277,9 @@ impl Painter<'_> {
     pub fn shadow(&self, own: &Round, shadow: &Shadow, clip: Area) {
         let round = own.grown(shadow.spread).moved(shadow.x, shadow.y);
         let cast = self.page.ready.2.cast(round, shadow.blur / 2.0);
+        if self.window.desk().is_some() {
+            return self.developed(cast.area, &|| self.shadow(own, shadow, cast.area));
+        }
         for area in around(cast.area.meet(clip), own.belt()) {
             let mut cover = vec![0u8; area.w.max(0) as usize];
             let mut other = cover.clone();
@@ -289,6 +295,9 @@ impl Painter<'_> {
     /// Uma sombra por dentro: a caixa é um buraco, e vê-se a sombra da beira dele. `own` já não
     /// tem as bordas.
     pub fn sunk(&self, own: &Round, shadow: &Shadow, clip: Area) {
+        if self.window.desk().is_some() {
+            return self.developed(own.area(), &|| self.sunk(own, shadow, own.area()));
+        }
         let hole = own.grown(-shadow.spread).moved(shadow.x, shadow.y);
         let cast = self.page.ready.2.cast(hole, shadow.blur / 2.0);
         let far = if shadow.blur < 0.2 { 0 } else { reach(shadow.blur / 2.0) };
@@ -311,7 +320,8 @@ impl Painter<'_> {
         for shadow in shadows.iter().rev().filter(|shadow| shadow.color >> 24 != 0) {
             let away = (floor32(shadow.x + 0.5) as i32, floor32(shadow.y + 0.5) as i32);
             let sigma = (shadow.blur / 2.0).min(40.0);
-            if sigma < 0.2 && shadow.color >> 24 == 255 {
+            // No papel vai sempre como imagem: escrito outra vez, copiava-se a dobrar.
+            if sigma < 0.2 && shadow.color >> 24 == 255 && self.window.desk().is_none() {
                 write(shadow.color & 0xff_ffff, away);
                 continue;
             }
@@ -349,6 +359,13 @@ impl Painter<'_> {
             return;
         }
         let own = frame.own.area();
+        if let Some(mut press) = self.window.press() {
+            if frame.is_even() && frame.lines[0] == Stroke::Solid {
+                return press.ring(&frame.own, &frame.own.inside(frame.sides.map(|side| side as f32)), frame.colors[0]);
+            }
+            drop(press);
+            return self.developed(own, &|| self.frame(frame, own));
+        }
         let path = (frame.is_even() && !frame.own.is_square() && matches!(frame.lines[0], Stroke::Dashed | Stroke::Dotted)).then(|| Path::new(frame.own.inside([frame.sides[0] as f32 / 2.0; 4])));
         let round_dash = path.as_ref().map(|path| Dash::new(frame.lines[0], frame.sides[0] as f32, path.length, true));
         let dashes = [own.w, own.h, own.w, own.h].map(|length| length as f32);

@@ -4,9 +4,9 @@
 //! vibeOS.
 
 pub mod brotli;
-mod cff;
-mod maps;
-mod outline;
+pub mod cff;
+pub mod maps;
+pub mod outline;
 pub mod own;
 mod pairs;
 pub mod woff;
@@ -208,7 +208,7 @@ impl Voice {
     }
 
     /// A largura de um desenho, em partes da altura da letra.
-    fn width(&self, glyph: u16) -> f32 {
+    pub fn width(&self, glyph: u16) -> f32 {
         *self.widths.borrow_mut().entry(glyph).or_insert_with(|| self.face.width(glyph, &self.coords) / self.face.units)
     }
 
@@ -219,6 +219,17 @@ impl Voice {
     fn matrix(&self, size: f32, x: f32) -> Matrix {
         let scale = size * self.face.scale();
         Matrix([scale, 0.0, if self.is_leaning { 0.25 * scale } else { 0.0 }, -scale, x, 0.0])
+    }
+
+    /// A conta que põe uma letra com `size` de altura e o cimo para cima.
+    pub fn upright(&self, size: f32) -> Matrix {
+        let Matrix([scale, _, lean, ..]) = self.matrix(size, 0.0);
+        Matrix([scale, 0.0, lean, scale, 0.0, 0.0])
+    }
+
+    /// Tem de se engrossar à mão.
+    pub fn is_fat(&self) -> bool {
+        self.is_fat
     }
 
     /// Desenha uma letra que começa neste sítio, com a linha no zero.
@@ -402,6 +413,14 @@ impl Set {
     /// Só a tinta, sem cor nenhuma e com a linha no zero: o canto, a largura e os pontos.
     pub fn ink(&self, text: &str, is_bold: bool) -> Option<(i32, i32, usize, Vec<u8>)> {
         self.hand.ink(&self.hand.line(text, self.size, self.track), self.size, is_bold)
+    }
+
+    /// Os desenhos de que é feito um texto, por ordem: de que letras são (nada se forem as de
+    /// riscos do vibeOS), qual, o que lá se lê, e onde começa.
+    pub fn spots(&self, text: &str) -> Vec<(Option<Rc<Voice>>, u16, String, f32)> {
+        let line = self.hand.line(text, self.size, self.track);
+        let mut letters = text.chars();
+        line.spots.iter().map(|spot| (spot.slot.and_then(|slot| self.hand.voice(slot).cloned()), spot.glyph, letters.by_ref().take(spot.count).collect(), spot.x)).collect()
     }
 
     /// Os contornos de um texto que começa no zero, postos no sítio e à maneira de `matrix`.

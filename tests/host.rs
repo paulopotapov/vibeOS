@@ -37,6 +37,14 @@ mod face_tests;
 mod css;
 #[path = "../programs/navegador/layout.rs"]
 mod layout;
+#[path = "../programs/navegador/folds.rs"]
+mod folds;
+#[path = "../programs/navegador/press.rs"]
+mod press;
+#[path = "../programs/pdf/mod.rs"]
+mod pdf;
+mod papers;
+use crypto::hash;
 #[path = "../programs/navegador/dom.rs"]
 mod dom;
 #[path = "../src/editor.rs"]

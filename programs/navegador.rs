@@ -12,6 +12,8 @@ mod system;
 mod audio;
 #[path = "navegador/bend.rs"]
 mod bend;
+#[path = "navegador/board.rs"]
+mod board;
 #[path = "navegador/boxes.rs"]
 mod boxes;
 #[path = "navegador/brush.rs"]
@@ -59,6 +61,8 @@ mod glass;
 mod shades;
 #[path = "navegador/faces/mod.rs"]
 mod faces;
+#[path = "navegador/folds.rs"]
+mod folds;
 #[path = "../src/font.rs"]
 #[allow(dead_code)]
 mod font;
@@ -71,6 +75,10 @@ mod orders;
 mod page;
 #[path = "navegador/painter.rs"]
 mod painter;
+#[path = "navegador/press.rs"]
+mod press;
+#[path = "navegador/print.rs"]
+mod print;
 #[path = "../src/picture/mod.rs"]
 mod picture;
 #[path = "../src/picture/write.rs"]
@@ -110,6 +118,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use board::Board;
 use css::look::Cursor;
 use css::{Sheet, Styles};
 use html::Document;
@@ -170,6 +179,7 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Ctrl+F</code><td>procurar na página; as setas ou Enter saltam para o seguinte
 <tr><td><code>Ctrl+C</code><td>copiar o que se escolheu com o rato; o botão direito mostra mais
 <tr><td><code>Ctrl+N</code><td>mostrar um número em cada coisa onde se pode carregar
+<tr><td><code>Ctrl+P</code><td>guardar a página em PDF
 <tr><td><code>Ctrl+M</code><td>calar as páginas, ou voltar a ouvi-las
 <tr><td><code>Backspace</code><td>voltar atrás
 <tr><td><code>Tab</code><td>saltar de campo em campo
@@ -364,6 +374,7 @@ mod choice {
     pub const FIND: &str = "Procurar na página";
     pub const COPY_CLEAN: &str = "Copiar em texto limpo, para uma IA";
     pub const NUMBERS: &str = "Mostrar ou esconder os números";
+    pub const PRINT: &str = "Guardar em PDF";
 }
 
 struct Browser {
@@ -424,6 +435,12 @@ struct Browser {
     trip: Option<Trip>,
     /// Os números das coisas veem-se por cima da página.
     shows_numbers: bool,
+    /// A folha para que se arruma a página, enquanto se guarda em PDF.
+    paper: Option<css::View>,
+    /// A última vez que se carregou na página ou numa tecla: só logo a seguir é que ela pode pedir
+    /// para se guardar em PDF, e só uma vez.
+    pressed_at: Option<u64>,
+    wants_print: bool,
     /// Aquilo em que uma ordem do terminal acabou de mexer, e até quando fica marcado.
     glow: Option<(usize, u64)>,
     pending: Option<Pending>,
@@ -582,7 +599,7 @@ fn understand(text: &str) -> Option<Place> {
 }
 
 /// Onde está o puxador da barra de deslizar, se a página não couber toda.
-fn thumb(window: &Window, page: &Page) -> Option<(i32, i32)> {
+fn thumb(window: Board, page: &Page) -> Option<(i32, i32)> {
     let view = window.height - BAR;
     if page.layout.height <= view || view < 40 {
         return None;
@@ -639,6 +656,9 @@ impl Browser {
             next_told: 0,
             trip: None,
             shows_numbers: false,
+            paper: None,
+            pressed_at: None,
+            wants_print: false,
             glow: None,
             pending: None,
             visits: 0,
@@ -946,7 +966,7 @@ impl Browser {
     }
 
     fn painter(&self) -> Painter<'_> {
-        Painter { window: &self.window, page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }
+        Painter { window: Board::screen(&self.window), page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }
     }
 
     /// Pinta só este bocado da folha. Falso se houver algo por cima dela, e tiver de ser tudo.
@@ -1041,6 +1061,8 @@ impl Browser {
     fn go(&mut self, trip: Trip) {
         let Some((page, picture)) = self.fetch(trip.place, trip.form) else { return };
         let old = core::mem::replace(&mut self.page, page);
+        // O que se carregou foi na outra.
+        self.pressed_at = None;
         self.lift_pointer();
         // Pedir a mesma página outra vez não conta como andar para a frente.
         if old.place == self.page.place {
@@ -1220,13 +1242,18 @@ impl Browser {
         Next::Go(self.page.place.clone(), None)
     }
 
-    /// Salta para o sítio da página com este nome.
-    fn jump(&mut self, name: &str) {
+    /// A que altura está o sítio da página com este nome.
+    fn mark(&self, name: &str) -> Option<i32> {
         let document = &self.page.document;
         let nodes = &document.nodes;
         let is_it = |node: &usize| nodes[*node].attribute("id") == Some(name) || nodes[*node].name == "a" && nodes[*node].attribute("name") == Some(name);
         let found = document.inside(0).into_iter().find(is_it).and_then(|node| page::place(document, &self.page.layout, node)).map(|area| area.y);
-        if let Some(y) = found.or((name == "top" || name.is_empty()).then_some(0)) {
+        found.or((name == "top" || name.is_empty()).then_some(0))
+    }
+
+    /// Salta para lá.
+    fn jump(&mut self, name: &str) {
+        if let Some(y) = self.mark(name) {
             self.page.scroll = y;
             self.scroll_by(0);
         }
@@ -1341,6 +1368,7 @@ impl Browser {
             self.feel();
         }
         self.status.clear();
+        self.pressed_at = Some(system::time());
         if y < BAR {
             match (0..BUTTONS.len()).find(|index| (button_x(*index)..button_x(*index) + 32).contains(&x)) {
                 Some(0) => self.travel(true),
@@ -1354,7 +1382,7 @@ impl Browser {
             return Next::Draw;
         }
         if x >= self.window.width - SCROLL {
-            if let Some((top, height)) = thumb(&self.window, &self.page) {
+            if let Some((top, height)) = thumb(Board::screen(&self.window), &self.page) {
                 self.dragging = Some(if (top..top + height).contains(&y) { y - top } else { height / 2 });
                 return self.drag(y);
             }
@@ -1478,7 +1506,7 @@ impl Browser {
             }
             names.extend((!self.back.is_empty()).then_some(BACK));
             names.extend((!self.forward.is_empty()).then_some(FORWARD));
-            names.extend([RELOAD, FIND, NUMBERS, "", COPY_PAGE, COPY_CLEAN, COPY_ADDRESS]);
+            names.extend([RELOAD, FIND, NUMBERS, "", COPY_PAGE, COPY_CLEAN, COPY_ADDRESS, "", PRINT]);
         }
         if !names.is_empty() {
             self.window.menu(x, y, &names);
@@ -1505,6 +1533,7 @@ impl Browser {
                 self.copy(Some(all));
             }
             NUMBERS => self.shows_numbers ^= true,
+            PRINT => self.print_and_show(),
             COPY_ADDRESS => self.copy(Some(self.page.place.show())),
             BACK => self.travel(true),
             FORWARD => self.travel(false),
@@ -1517,7 +1546,7 @@ impl Browser {
     }
 
     fn drag(&mut self, y: i32) -> Next {
-        let (Some(grip), Some((_, height))) = (self.dragging, thumb(&self.window, &self.page)) else { return Next::Nothing };
+        let (Some(grip), Some((_, height))) = (self.dragging, thumb(Board::screen(&self.window), &self.page)) else { return Next::Nothing };
         let view = self.window.height - BAR;
         let place = i64::from((y - grip - BAR).clamp(0, view - height));
         self.page.scroll = (place * i64::from(self.page.layout.height - view) / i64::from((view - height).max(1))) as i32;
@@ -1538,6 +1567,7 @@ impl Browser {
             Key::Ctrl('g') | Key::Down | Key::Enter if self.focus == Focus::Find => self.next_found(true),
             Key::Ctrl('g') => self.next_found(true),
             Key::Ctrl('n') => self.shows_numbers ^= true,
+            Key::Ctrl('p') => self.print_and_show(),
             Key::Ctrl('m') => self.mute(),
             Key::Up if self.focus == Focus::Find => self.next_found(false),
             Key::Tab => self.next_field(),
@@ -1636,6 +1666,9 @@ impl Browser {
                 draws = 0;
                 self.go(trip);
                 continue;
+            }
+            if core::mem::take(&mut self.wants_print) {
+                self.print_and_show();
             }
             self.tell();
             if core::mem::take(&mut self.page.wants_sheets) {

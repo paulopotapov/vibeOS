@@ -184,6 +184,12 @@ fn written_pictures_read_back() {
         let small = write::deflate(&data);
         assert!(inflate::inflate(&small, 1 << 20).unwrap() == data[..data.len().min(1 << 20)]);
         assert!(small.len() * 3 < data.len() * 2);
+        // Aos bocados dá o mesmo, com um cabeçalho e uma soma à volta.
+        let mut squeezer = write::Squeezer::new();
+        data.chunks(100_003).for_each(|part| squeezer.push(part));
+        let (small, whole) = (squeezer.end(), write::zlib(&data));
+        assert!(inflate::inflate(&small[2..], 1 << 20).unwrap() == data[..data.len().min(1 << 20)]);
+        assert!(small[small.len() - 4..] == whole[whole.len() - 4..] && small.len() < whole.len() * 11 / 10);
     }
 
     let pixels: Vec<u32> = (0..60 * 40).map(|at| if at % 60 < 30 { 0x14161f } else { random.next() as u32 & 0xff_ffff }).collect();

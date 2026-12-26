@@ -156,19 +156,39 @@ pub struct Tracer {
     /// Onde vai, e onde começou esta linha, nas medidas do desenho.
     pub at: Point,
     pub start: Point,
+    /// Para quem quer as curvas inteiras em vez das linhas: os passos vêm para aqui.
+    pub steps: Option<Vec<Step>>,
+}
+
+/// Um passo de um desenho, com os pontos já no sítio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Go(Point),
+    Line(Point),
+    Curve(Point, Point, Point),
+    Close,
 }
 
 impl Tracer {
     pub fn new(matrix: Matrix) -> Self {
-        Tracer { matrix, lines: Lines::default(), at: (0.0, 0.0), start: (0.0, 0.0) }
+        Tracer { matrix, lines: Lines::default(), at: (0.0, 0.0), start: (0.0, 0.0), steps: None }
     }
 
     pub fn go(&mut self, to: Point) {
-        self.lines.0.push((Vec::from([self.matrix.at(to)]), false));
         (self.at, self.start) = (to, to);
+        let to = self.matrix.at(to);
+        match &mut self.steps {
+            Some(steps) => steps.push(Step::Go(to)),
+            None => self.lines.0.push((Vec::from([to]), false)),
+        }
     }
 
     pub fn line(&mut self, to: Point) {
+        if let Some(steps) = &mut self.steps {
+            steps.push(Step::Line(self.matrix.at(to)));
+            self.at = to;
+            return;
+        }
         if self.lines.0.last().is_none_or(|(_, is_closed)| *is_closed) {
             self.go(self.at);
         }
@@ -179,6 +199,9 @@ impl Tracer {
     }
 
     pub fn close(&mut self) {
+        if let Some(steps) = &mut self.steps {
+            steps.push(Step::Close);
+        }
         if let Some((_, is_closed)) = self.lines.0.last_mut() {
             *is_closed = true;
         }
@@ -187,6 +210,12 @@ impl Tracer {
 
     /// Uma curva, em tantos bocados quantos forem precisos para não se notar.
     pub fn curve(&mut self, a: Point, b: Point, to: Point) {
+        if let Some(steps) = &mut self.steps {
+            let [a, b, end] = [a, b, to].map(|point| self.matrix.at(point));
+            steps.push(Step::Curve(a, b, end));
+            self.at = to;
+            return;
+        }
         let from = self.at;
         let far = |p: Point, q: Point| {
             let (p, q) = (self.matrix.at(p), self.matrix.at(q));

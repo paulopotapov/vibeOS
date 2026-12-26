@@ -79,6 +79,7 @@ fn boxes_are_where_chromium_puts_them() {
         ("grelhas", include_str!("paginas/estilos/grelhas.html"), include_str!("paginas/estilos/grelhas.txt")),
         ("icones", include_str!("paginas/estilos/icones.html"), include_str!("paginas/estilos/icones.txt")),
         ("letras", include_str!("paginas/estilos/letras.html"), include_str!("paginas/estilos/letras.txt")),
+        ("margens", include_str!("paginas/estilos/margens.html"), include_str!("paginas/estilos/margens.txt")),
         ("soltas", include_str!("paginas/estilos/soltas.html"), include_str!("paginas/estilos/soltas.txt")),
         ("tabelas", include_str!("paginas/estilos/tabelas.html"), include_str!("paginas/estilos/tabelas.txt")),
         ("tortas", include_str!("paginas/estilos/tortas.html"), include_str!("paginas/estilos/tortas.txt")),

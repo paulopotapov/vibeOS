@@ -289,7 +289,8 @@
     // Não há a quem perguntar a meio de um programa: quem pergunta ouve que não.
     confirm(text = "") { d.say(String(text)); return false; },
     prompt(text = "") { d.say(String(text)); return null; },
-    print: nothing, stop: nothing, focus: nothing, blur: nothing, close: nothing,
+    print() { d.print(); },
+    stop: nothing, focus: nothing, blur: nothing, close: nothing,
     open(link) {
       if (link) go(link, true);
       return null;

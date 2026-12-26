@@ -8,7 +8,7 @@ use crate::selector::Now;
 /// Arruma uma página com os estilos que ela traz escritos.
 pub fn arrange(document: &Document, sizes: &Sizes, width: i32, size: i32) -> Layout {
     thread_local!(static STYLES: std::cell::RefCell<Styles> = std::cell::RefCell::default());
-    STYLES.with_borrow_mut(|styles| page::arrange(document, sizes, styles, Now::default(), View { width, height: 600, size }))
+    STYLES.with_borrow_mut(|styles| page::arrange(document, sizes, styles, Now::default(), View { width, height: 600, size, is_paper: false }))
 }
 
 fn items(source: &str, width: i32) -> Vec<Item> {

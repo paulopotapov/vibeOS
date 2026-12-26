@@ -383,6 +383,7 @@ impl Browser {
                 self.is_old = true;
             }
             Wish::Travel(steps) => (0..steps.unsigned_abs().min(50)).for_each(|_| self.travel(steps < 0)),
+            Wish::Print => self.wants_print |= self.pressed_at.take().is_some_and(|time| system::time() < time + 5000),
             Wish::Say(text) => {
                 self.said.clone_from(&text);
                 (self.status, self.is_old) = (text, true);
@@ -789,6 +790,7 @@ impl Browser {
     /// Largou-se o botão que se tinha carregado na página.
     pub fn release_page(&mut self, x: i32, y: i32) -> Next {
         let Some(target) = self.pressed.take() else { return Next::Nothing };
+        self.pressed_at = Some(system::time());
         let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll).filter(|_| y >= BAR);
         let choice = Some(target).filter(|node| hit == Some(*node) && page::field(&self.page.document, *node) == Some(Field::Choice));
         let is_allowed = self.script(|machine, bridge| {
@@ -832,6 +834,7 @@ impl Browser {
             return true;
         }
         let Some((name, is_ctrl)) = name_of(key) else { return true };
+        self.pressed_at = Some(system::time());
         let has_shift = self.has_shift;
         self.script(|machine, bridge| Ok(dom::ask(machine, bridge, "key", &[name[..].into(), is_ctrl.into(), has_shift.into()])?.is_true())).unwrap_or(true)
     }

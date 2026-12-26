@@ -8,6 +8,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::super::faces::{Hand, Set};
+use super::super::folds::Fold;
 pub use super::super::shapes::{Cap, Join};
 use super::super::shapes::Nib;
 use super::gradient::Gradient;
@@ -782,6 +783,8 @@ pub struct Look {
     pub width: [Length; 3],
     pub height: [Length; 3],
     pub is_border_box: bool,
+    /// Por onde se pode partir numa folha de papel.
+    pub fold: Fold,
     pub overflow: (Overflow, Overflow),
     pub inset: [Length; 4],
     pub level: Option<i32>,
@@ -932,6 +935,7 @@ impl Look {
             width: [AUTO; 3],
             height: [AUTO; 3],
             is_border_box: false,
+            fold: Fold::default(),
             overflow: (Overflow::Visible, Overflow::Visible),
             inset: [AUTO; 4],
             level: None,
@@ -1552,6 +1556,11 @@ impl Look {
             "height" | "block-size" => self.height[0] = measure(value)?,
             "min-height" | "min-block-size" => self.height[1] = measure(value)?,
             "max-height" | "max-block-size" => self.height[2] = measure(value)?,
+            "break-before" | "page-break-before" | "break-after" | "page-break-after" => {
+                let is_forced = matches!(value, "always" | "page" | "left" | "right" | "recto" | "verso" | "all");
+                *(if name.ends_with("before") { &mut self.fold.before } else { &mut self.fold.after }) = is_forced;
+            }
+            "break-inside" | "page-break-inside" => self.fold.is_whole = matches!(value, "avoid" | "avoid-page"),
             "box-sizing" | "-webkit-box-sizing" | "-moz-box-sizing" => self.is_border_box = value == "border-box",
             "overflow" => {
                 let words = words(value);

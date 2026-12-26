@@ -23,6 +23,10 @@ PAGES = {
     '<script>let vezes = 0; a.addEventListener("click", () => { b.textContent = ++vezes; });'
     'c.onclick = () => setTimeout(async () => { d.textContent = await (await fetch("/dados")).text(); }, 300)</script>',
     "/dados": "já cá está",
+    # No papel é de outra cor, e a página tenta guardar-se sozinha.
+    "/fatura": '<title>Fatura nº 7</title><style>body { margin: 0 } h1 { background: #123456; color: white }</style><link rel="stylesheet" href="/papel.css" media="print">'
+    '<h1>Fatura</h1><button onclick="print()">Imprimir</button><table><thead><tr><th>Coisa</thead>' + "".join(f"<tr><td>coisa {row}" for row in range(80)) + "</table><script>print()</script>",
+    "/papel.css": "h1 { background: #12a4b6 } button { display: none }",
 }
 
 
@@ -35,9 +39,10 @@ class Site(http.server.BaseHTTPRequestHandler):
         if self.path == "/lenta":
             time.sleep(30)
         page = PAGES.get(self.path)
+        kind = "text/css" if self.path.endswith(".css") else "text/html"
         body = (page or "<title>Nada</title>Não há nada aqui.").encode()
         self.send_response(200 if page else 404)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -119,6 +124,22 @@ def main(qemu: str, image: str) -> None:
         vm.keys("esc")
         time.sleep(0.5)
         exactly("Ctrl+C larga-a, e Escape desiste dela", "clicar 1", 'Carreguei no botão 1 "Conta". Mudou na página:\n+ 2\n- 1')
+
+        exactly("uma fatura", f"abrir {home}/fatura", f'Abriu "Fatura nº 7"\n{home}/fatura')
+        check("não se guarda sozinha, nem pede o que é só do papel", "atura" not in vm.run("ls /transferencias") and "/papel.css" not in asked, str(asked))
+        exactly("passa a PDF", "pdf", "Guardado em /transferencias/Fatura-nº-7.pdf, com 2 folhas.")
+        check("com o estilo do papel", "/papel.css" in asked, str(asked))
+        exactly("com o nome que se quiser", "pdf contas.pdf", "Guardado em /transferencias/contas.pdf, com 2 folhas.")
+        exactly("e sempre na mesma pasta", "pdf ../fora", "Guardado em /transferencias/fora.pdf, com 2 folhas.")
+        says("o botão da página também serve", "clicar 1", "Guardado em /transferencias/Fatura-nº-7-2.pdf, com 2 folhas.")
+        colored = lambda color: vm.picture().count(color, (0, 60, Desktop.WIDTH, 600))
+        eventually("a página fica como estava", lambda: colored(0x123456) > 5000 and not colored(0x12A4B6))
+        vm.click(*vm.window())
+        vm.keys("ctrl-p")
+        eventually("com Ctrl+P abre-se logo no Leitor", lambda: colored(0x12A4B6) > 5000)
+        x, y = vm.window()
+        vm.click(x + 18, y - 16)
+        eventually("que se fecha", lambda: "eitor" not in vm.run("tasks"))
 
         x, y = vm.window()
         vm.click(x + 18, y - 16)

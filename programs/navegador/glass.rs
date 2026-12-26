@@ -4,6 +4,8 @@
 use super::bend::{Bend, Sheet, Turn};
 use super::css::veil::{Blend, Filter, Veil};
 use super::page::Area;
+use super::press::Cut;
+use super::shapes::Matrix;
 use super::painter::{Painter, WHITE};
 use super::rounds::Round;
 use super::shades::mask_row;
@@ -30,6 +32,12 @@ impl Painter<'_> {
         }
         if whole.w <= 0 || whole.h <= 0 {
             return;
+        }
+        if let Some(desk) = self.window.desk() {
+            let cuts: Vec<Cut> = rounds.iter().map(|round| Cut::Round(*round)).collect();
+            desk.press.borrow_mut().open(&cuts, Matrix::SAME, 1.0, Blend::Normal);
+            paint(whole);
+            return desk.press.borrow_mut().close();
         }
         // Até onde chegam os cantos, de cada lado.
         let (right, bottom) = (whole.x + whole.w, whole.y + whole.h);
@@ -82,6 +90,9 @@ impl Painter<'_> {
         let glass = veil.glass.as_deref().filter(|_| place.w > 0 && place.h > 0);
         let filters = veil.filters.as_deref().unwrap_or(&[]);
         let has_blends = own.order.iter().any(|index| self.blended(number, *index).is_some());
+        if self.window.desk().is_some() {
+            return self.bent_on_paper(number, veil, &turn, place, inside, clip);
+        }
         let is_plain = turn.is_straight() && filters.is_empty() && veil.blend == Blend::Normal && !has_blends;
         let Some(whole) = (if glass.is_some() && is_plain { Some(inside.map_or(place, |area| area.join(place))) } else { inside }) else {
             return self.glass(own, glass, place, &turn, clip);
@@ -115,6 +126,74 @@ impl Painter<'_> {
             blend_row(&pixels, &mut under, veil.blend);
             self.window.pixels(to.x, to.y, to.w, &under);
         }
+    }
+
+    /// O mesmo numa folha de papel, que sabe rodar, recortar e misturar. Só o que se desfoca, muda
+    /// de cor ou tem uma máscara é que vai como uma imagem.
+    fn bent_on_paper(&self, number: u32, veil: &Veil, turn: &Turn, place: Area, inside: Option<Area>, clip: Area) {
+        let (layout, Some(desk)) = (&self.page.layout, self.window.desk()) else { return };
+        let own = &layout.bends[number as usize - 1];
+        let filters = veil.filters.as_deref().unwrap_or(&[]);
+        let whole = |area: Area| Cut::Round(Round::new(area, [[0.0; 2]; 4]));
+        let open = |cuts: &[Cut], matrix: Matrix, alpha: f32, blend: Blend| desk.press.borrow_mut().open(cuts, matrix, alpha, blend);
+        let close = || desk.press.borrow_mut().close();
+        let paper_clip = |area: Area| self.window.clip(area.x, area.y, area.w, area.h);
+        if let Some(glass) = veil.glass.as_deref().filter(|_| place.w > 0 && place.h > 0) {
+            // O que está por trás, já fosco: pinta-se a página toda até aqui.
+            let to = turn.around(place).meet(clip);
+            let before = layout.order.iter().position(|index| layout.is_inside(layout.items[*index as usize].bend, number)).unwrap_or(0);
+            paper_clip(to);
+            self.developed_beyond(to, spill(glass), &|room| {
+                self.window.fill(room.x, room.y, room.w, room.h, layout.paper & 0xff_ffff);
+                self.run(&layout.order[..before], 0, room, false);
+                self.glass(own, Some(glass), place, turn, room);
+            });
+        }
+        let Some(inside) = inside else { return };
+        let ghosts = |matrix: Matrix| {
+            open(&[whole(clip)], matrix, 1.0, Blend::Normal);
+            for index in &own.order {
+                let item = &layout.items[*index as usize];
+                if let Kind::Text { text, size, set, .. } = &item.kind {
+                    paper_clip(inside);
+                    self.ghost(set, (item.x, item.y - self.page.scroll + BAR), *size, text);
+                }
+            }
+            close();
+        };
+        if !filters.is_empty() || veil.mask.is_some() {
+            let to = turn.around(grown(inside, spill(filters))).meet(clip);
+            if to.w <= 0 || to.h <= 0 {
+                return;
+            }
+            // O vidro já lá está.
+            open(&[], Matrix::SAME, 1.0, veil.blend);
+            paper_clip(to);
+            self.developed_beyond(to, spill(filters), &|room| {
+                if let Some((area, pixels)) = self.leaf(number, inside, room) {
+                    self.window.sprite(area.x, area.y, area.w, &Sheet { area, pixels }.into_pixels());
+                }
+            });
+            close();
+            return ghosts(turn.matrix());
+        }
+        let outline = veil.cut.as_ref().zip(own.panel.as_deref()).map(|((cut, edge), panel)| Outline::new(cut, &panel.inside(&Round::new(place, panel.corners), *edge)));
+        let needed = turn.needed(clip).map_or(inside, |needed| needed.meet(inside));
+        if needed.w <= 0 || needed.h <= 0 {
+            return;
+        }
+        open(&[whole(clip)], turn.matrix(), own.opacity * own.outer, veil.blend);
+        if let Some(outline) = &outline {
+            open(&[match outline {
+                Outline::Round(round) => Cut::Round(*round),
+                Outline::Lines(lines, is_even_odd) => Cut::Lines(lines, *is_even_odd),
+            }], Matrix::SAME, 1.0, Blend::Normal);
+        }
+        self.run(&own.order, number, needed, false);
+        if outline.is_some() {
+            close();
+        }
+        close();
     }
 
     /// Se esta coisa for de uma caixa que se mistura com o que está nesta, qual é ela.

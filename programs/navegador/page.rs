@@ -331,6 +331,15 @@ impl Layout {
         }
     }
 
+    /// Uma caixa torta é esta, ou está lá dentro?
+    pub fn is_inside(&self, mut inner: u32, outer: u32) -> bool {
+        while inner != outer {
+            let Some(bend) = self.bend(inner) else { return false };
+            inner = bend.parent;
+        }
+        true
+    }
+
     /// Onde se vê um ponto que está numa caixa torta, a contar de dentro da `outer`.
     fn out(&self, mut point: (f32, f32), mut inner: u32, outer: u32) -> (f32, f32) {
         while inner != outer {

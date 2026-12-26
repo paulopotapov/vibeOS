@@ -87,7 +87,7 @@ fn shape(node: usize, link: Option<usize>, look: Rc<Look>, parts: Vec<Part>) -> 
     Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }
 }
 
-fn is_blank(bit: &Bit) -> bool {
+pub fn is_blank(bit: &Bit) -> bool {
     match bit {
         Bit::Text { text, look, .. } => !look.letters.keeps_spaces && text.trim_matches(page::is_space).is_empty(),
         Bit::Open { look, .. } | Bit::Close { look } => !is_drawn(look),
@@ -212,12 +212,12 @@ impl Builder<'_> {
         }
         if element.name == "canvas" {
             let (w, h) = super::brush::natural(element.attribute("width"), element.attribute("height"));
-            let content = Content::Picture(Some((w as i32, h as i32)));
+            let content = Content::Picture(Some(self.grown((w as i32, h as i32))));
             return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
         }
         // O leitor desenha-o o `audio.js`, como um programa da página faria.
         if element.name == "audio" {
-            let content = Content::Picture(Some((300, 54)));
+            let content = Content::Picture(Some(self.grown((300, 54))));
             return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
         }
         let mut inside = self.children(node, &look, link);
@@ -254,6 +254,12 @@ impl Builder<'_> {
         inside.iter().any(is_drawing) || look.is_dressed && (has_extra || inside.iter().skip(1).any(is_seen))
     }
 
+    /// O tamanho de uma imagem, com a página aumentada ou diminuída.
+    fn grown(&self, (w, h): (i32, i32)) -> (i32, i32) {
+        let grow = |side: i32| (side as f32 * self.looks.zoom + 0.5) as i32;
+        (grow(w), grow(h))
+    }
+
     fn drawing(&mut self, node: usize, look: Rc<Look>, link: Option<usize>, parts: &mut Vec<Part>) {
         use super::css::values::Length;
         let (w, h, shape) = super::svg::natural(self.document, node);
@@ -267,14 +273,14 @@ impl Builder<'_> {
                 let tall = 1000.0 / shape.max(1.0);
                 ((tall * shape + 0.5) as i32, (tall + 0.5) as i32)
             }
-            None => (w.map_or(300, |w| (w + 0.5) as i32), h.map_or(150, |h| (h + 0.5) as i32)),
+            None => self.grown((w.map_or(300, |w| (w + 0.5) as i32), h.map_or(150, |h| (h + 0.5) as i32))),
         };
         parts.push(place(Shape { node, link, look, content: Content::Picture(Some(real)), is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
     }
 
     fn picture(&mut self, node: usize, look: Rc<Look>, link: Option<usize>, parts: &mut Vec<Part>) {
         let element = &self.document.nodes[node];
-        let real = self.sizes.get(&node).copied();
+        let real = self.sizes.get(&node).map(|size| self.grown(*size));
         let has_side = |lengths: &[super::css::values::Length; 3]| lengths[0].of(Some(100.0)).is_some();
         let known = [has_side(&look.width), has_side(&look.height), look.ratio.is_some()].iter().filter(|side| **side).count();
         // Sem imagem, fica o que dizem que ela é.
@@ -289,7 +295,7 @@ impl Builder<'_> {
         }
         // Os atributos dizem a forma dela antes de ela chegar.
         let asked = |name: &str| element.attribute(name).and_then(|size| size.trim().trim_end_matches("px").parse::<i32>().ok()).filter(|size| (1..10_000).contains(size));
-        let shown = real.or_else(|| Some((asked("width")?, asked("height")?)));
+        let shown = real.or_else(|| Some(self.grown((asked("width")?, asked("height")?))));
         parts.push(place(Shape { node, link, look, content: Content::Picture(shown), is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
     }
 }

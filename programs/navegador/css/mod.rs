@@ -38,6 +38,8 @@ pub struct View {
     pub width: i32,
     pub height: i32,
     pub size: i32,
+    /// É uma folha de papel, e não uma janela.
+    pub is_paper: bool,
 }
 
 impl View {
@@ -499,7 +501,7 @@ pub fn supports(text: &str) -> bool {
     let Some((name, value)) = text.split_once(':') else { return false };
     let (name, value) = (name.trim(), value.trim());
     let mut look = Look::new(&Letters::new(16.0, 0));
-    name.starts_with("--") || name == "font-size" || look.set(name, value, &View { width: 1000, height: 1000, size: 16 }.units(16.0, 16.0), &"".into()).is_some()
+    name.starts_with("--") || name == "font-size" || look.set(name, value, &View { width: 1000, height: 1000, size: 16, ..View::default() }.units(16.0, 16.0), &"".into()).is_some()
 }
 
 /// O que `CSS.supports` responde, com um texto só.
@@ -557,7 +559,10 @@ fn feature(text: &str, view: &View) -> bool {
         });
     }
     let Some((name, value)) = text.split_once(':') else {
-        return matches!(text, "all" | "screen" | "hover" | "any-hover" | "pointer" | "any-pointer" | "color" | "width" | "height" | "grid-template" | "prefers-reduced-motion");
+        if matches!(text, "screen" | "print") {
+            return view.is_paper == (text == "print");
+        }
+        return matches!(text, "all" | "hover" | "any-hover" | "pointer" | "any-pointer" | "color" | "width" | "height" | "grid-template" | "prefers-reduced-motion");
     };
     let (name, value) = (name.trim(), value.trim());
     let ratio = || value.split_once('/').and_then(|(a, b)| Some(measure(a)? / measure(b)?)).or_else(|| measure(value));
@@ -613,6 +618,8 @@ pub struct Looks {
     pub after: BTreeMap<usize, Rc<Look>>,
     /// O tamanho das letras da página, para quem o usa como medida.
     pub root: f32,
+    /// Quantos pontos do ecrã vale um da página.
+    pub zoom: f32,
 }
 
 /// Se o que se está a percorrer se vê, está escondido, ou é um desenho que está escondido.
@@ -857,7 +864,7 @@ impl Styles {
     /// Decide o aspeto da página toda.
     pub fn looks(&mut self, document: &Document, now: Now<'_>, view: View) -> Looks {
         self.gather(document, view);
-        let mut looks = Looks { own: (0..document.nodes.len()).map(|_| None).collect(), root: view.size as f32, ..Looks::default() };
+        let mut looks = Looks { own: (0..document.nodes.len()).map(|_| None).collect(), root: view.size as f32, zoom: view.size as f32 / 16.0, ..Looks::default() };
         let mut first = Look::new(&Letters::new(view.size as f32, 0xff00_0000));
         first.display = Display::Block;
         if !self.is_dressed {
@@ -871,10 +878,13 @@ impl Styles {
         let first = Rc::new(first);
         looks.own[0] = Some(first.clone());
         let mut moves = core::mem::take(&mut self.moves);
+        // No papel está tudo parado, e a janela depois continua onde ia.
+        let before = view.is_paper.then(|| moves.clone());
+        moves.is_still = view.is_paper;
         moves.begin(now.time);
         self.walk(document, 0, &mut looks, &mut moves, now, &view);
         moves.end();
-        self.moves = moves;
+        self.moves = before.unwrap_or(moves);
         looks
     }
 

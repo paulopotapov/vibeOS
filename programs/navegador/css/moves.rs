@@ -471,12 +471,14 @@ impl Look {
 }
 
 /// O que uma animação faz a uma coisa: como ela está em cada altura, de 0 a 1.
+#[derive(Clone)]
 pub struct Track {
     pub group: &'static str,
     pub stops: Vec<(f32, Rc<Look>, Option<Ease>)>,
 }
 
 /// Uma mudança a meio.
+#[derive(Clone)]
 struct Run {
     group: &'static str,
     from: Rc<Look>,
@@ -493,6 +495,7 @@ impl Run {
     }
 }
 
+#[derive(Clone)]
 struct Play {
     name: Rc<str>,
     since: f32,
@@ -504,6 +507,7 @@ struct Play {
 }
 
 /// Uma coisa que se mexe ou se pode mexer.
+#[derive(Clone)]
 struct Moving {
     /// Como a página quer que ela esteja, e como está.
     aim: Rc<Look>,
@@ -526,7 +530,7 @@ pub struct Told {
 }
 
 /// Tudo o que se mexe numa página.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Moves {
     all: BTreeMap<(usize, u8), Moving>,
     turn: u32,
@@ -534,6 +538,8 @@ pub struct Moves {
     start: Option<u64>,
     now: f32,
     pub told: Vec<Told>,
+    /// É para o papel: as mudanças e as animações que têm fim já acabaram.
+    pub is_still: bool,
 }
 
 impl Moves {
@@ -563,19 +569,19 @@ impl Moves {
 
     /// A página quer que isto esteja assim. Devolve como está agora, a caminho disso.
     pub fn aim(&mut self, key: (usize, u8), aim: &Rc<Look>, tracks: &dyn Fn(&str, &Look) -> Vec<Track>) -> Rc<Look> {
-        let (now, turn) = (self.now, self.turn);
+        let (now, turn, is_still) = (self.now, self.turn, self.is_still);
         let motion = aim.motion.as_deref();
         let Some(one) = self.all.get_mut(&key) else {
             let Some(motion) = motion else { return aim.clone() };
             let mut one = Moving { aim: aim.clone(), shown: aim.clone(), runs: Vec::new(), plays: Vec::new(), turn };
             one.start_plays(motion, now, tracks);
-            one.shown = one.look(now);
+            one.shown = one.look(now, is_still);
             let shown = one.shown.clone();
             self.all.insert(key, one);
             return shown;
         };
         one.turn = turn;
-        let changes = motion.map_or_else(Vec::new, Motion::changes);
+        let changes = motion.filter(|_| !is_still).map_or_else(Vec::new, Motion::changes);
         if !Rc::ptr_eq(&one.aim, aim) && one.aim != *aim {
             let mut before = None;
             let was = one.runs.len();
@@ -612,7 +618,7 @@ impl Moves {
             Some(motion) => one.start_plays(motion, now, tracks),
             None => one.plays.clear(),
         }
-        one.shown = one.look(now);
+        one.shown = one.look(now, is_still);
         let shown = one.shown.clone();
         if motion.is_none() {
             self.all.remove(&key);
@@ -630,7 +636,7 @@ impl Moves {
                 continue;
             }
             let tell = |event: &'static str, name: &str, time: f32| Told { node: key.0, part: key.1, event, name: name.into(), time: time / 1000.0 };
-            let shown = one.look(now);
+            let shown = one.look(now, false);
             for run in one.runs.iter().filter(|run| run.part(now) >= 1.0) {
                 self.told.push(tell("transitionend", run.group, run.time));
             }
@@ -704,12 +710,14 @@ impl Moving {
         Rc::new(look)
     }
 
-    fn look(&self, now: f32) -> Rc<Look> {
+    /// `is_still` é no papel: o que ia acabar já acabou, e o resto fica como está.
+    fn look(&self, now: f32, is_still: bool) -> Rc<Look> {
         let mut look = self.changed(now);
         let Some(motion) = self.aim.motion.as_deref() else { return look };
         for (at, play) in self.plays.iter().enumerate() {
             let ease = round(&motion.eases[1], at);
-            let Some(part) = motion.place(at, play.held.unwrap_or(now) - play.since) else { continue };
+            let is_done = is_still && play.held.is_none() && round(&motion.counts, at).is_finite();
+            let Some(part) = motion.place(at, if is_done { f32::MAX } else { play.held.unwrap_or(now) - play.since }) else { continue };
             for track in &play.tracks {
                 let after = track.stops.iter().position(|(stop, ..)| *stop > part || part >= 1.0 && *stop >= 1.0).unwrap_or(track.stops.len() - 1).max(1);
                 let (Some((from_at, from, own)), Some((to_at, to, _))) = (track.stops.get(after - 1), track.stops.get(after)) else { continue };

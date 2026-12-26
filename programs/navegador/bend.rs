@@ -8,6 +8,7 @@ use super::css::values::Length;
 use super::css::veil::Veil;
 use super::page::{Area, Panel};
 use super::rounds::Round;
+use super::shapes::Matrix;
 use super::veils::Outline;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -84,6 +85,12 @@ impl Bend {
 impl Turn {
     /// Fica tudo como está.
     pub const NONE: Turn = Turn { matrix: super::css::turn::STRAIGHT, center: (0.0, 0.0) };
+
+    /// A conta toda, como a querem as formas.
+    pub fn matrix(&self) -> Matrix {
+        let ([a, b, c, d], (x, y)) = (self.matrix, self.center);
+        Matrix([a, b, c, d, x - a * x - c * y, y - b * x - d * y])
+    }
 
     /// Só está direita: basta copiar.
     pub fn is_straight(&self) -> bool {

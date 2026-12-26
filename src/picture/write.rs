@@ -204,6 +204,12 @@ impl Finder<'_> {
 /// Comprime sem mais nada à volta, como nos .zip.
 pub fn deflate(data: &[u8]) -> Vec<u8> {
     let mut bits = Bits { out: Vec::new(), waiting: 0, count: 0 };
+    pack(&mut bits, data, true);
+    bits.put(0, 7);
+    bits.out
+}
+
+fn pack(bits: &mut Bits, data: &[u8], is_last: bool) {
     let mut finder = Finder { data, last: alloc::vec![0; 1 << HASH_BITS], before: alloc::vec![0; WINDOW] };
     let mut tokens = Vec::new();
     let mut at = 0;
@@ -230,13 +236,11 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
             at += len;
         }
         if tokens.len() >= BLOCK && at < data.len() {
-            write_block(&mut bits, &tokens, false);
+            write_block(bits, &tokens, false);
             tokens.clear();
         }
     }
-    write_block(&mut bits, &tokens, true);
-    bits.put(0, 7);
-    bits.out
+    write_block(bits, &tokens, is_last);
 }
 
 fn write_block(bits: &mut Bits, tokens: &[Token], is_last: bool) {
@@ -352,16 +356,58 @@ impl Table {
 pub fn zlib(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::from([0x78, 0x01]);
     out.extend(deflate(data));
-    let (mut a, mut b) = (1u32, 0u32);
-    for part in data.chunks(5000) {
+    out.extend(joined(control((1, 0), data)).to_be_bytes());
+    out
+}
+
+/// A soma de controlo, a continuar da que se dá.
+fn control(sum: (u32, u32), data: &[u8]) -> (u32, u32) {
+    data.chunks(5000).fold(sum, |(mut a, mut b), part| {
         for byte in part {
             a += u32::from(*byte);
             b += a;
         }
-        (a, b) = (a % 65_521, b % 65_521);
+        (a % 65_521, b % 65_521)
+    })
+}
+
+/// O mesmo que `zlib`, para o que chega aos bocados e não cabia todo na memória.
+#[allow(dead_code)] // Nem todos os que escrevem imagens precisam disto.
+pub struct Squeezer {
+    bits: Bits,
+    waiting: Vec<u8>,
+    sum: (u32, u32),
+}
+
+#[allow(dead_code)]
+impl Squeezer {
+    /// Quanto se junta antes de comprimir: com menos, não se acham tantas repetições.
+    const PART: usize = 256 << 10;
+
+    pub fn new() -> Self {
+        Squeezer { bits: Bits { out: Vec::from([0x78, 0x01]), waiting: 0, count: 0 }, waiting: Vec::new(), sum: (1, 0) }
     }
-    out.extend((b << 16 | a).to_be_bytes());
-    out
+
+    pub fn push(&mut self, data: &[u8]) {
+        self.waiting.extend_from_slice(data);
+        if self.waiting.len() >= Self::PART {
+            self.sum = control(self.sum, &self.waiting);
+            pack(&mut self.bits, &self.waiting, false);
+            self.waiting.clear();
+        }
+    }
+
+    pub fn end(mut self) -> Vec<u8> {
+        self.sum = control(self.sum, &self.waiting);
+        pack(&mut self.bits, &self.waiting, true);
+        self.bits.put(0, 7);
+        self.bits.out.extend(joined(self.sum).to_be_bytes());
+        self.bits.out
+    }
+}
+
+fn joined((a, b): (u32, u32)) -> u32 {
+    b << 16 | a
 }
 
 /// Uma parte do ficheiro: tamanho, nome, conteúdo e uma soma de controlo.

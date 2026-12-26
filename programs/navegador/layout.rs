@@ -42,8 +42,9 @@ struct Room {
     border: Option<[Border; 4]>,
 }
 
-/// Quanto mede uma borda, e de que cor é.
-type Border = (i32, u32);
+/// Quanto mede uma borda, de que cor é, e o traço dela.
+type Border = (i32, u32, Stroke);
+const NOTHING: Border = (0, 0, Stroke::None);
 
 /// Margens que se juntam: a maior das positivas e a menor das negativas.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -153,6 +154,7 @@ struct Stream<'f> {
 struct Edges {
     border: [i32; 4],
     color: [u32; 4],
+    lines: [Stroke; 4],
     padding: [i32; 4],
 }
 
@@ -167,6 +169,7 @@ impl Edges {
                 if edge > 0.0 && !is_joined { dots(edge).clamp(1, 1000) } else { 0 }
             }),
             color: [0, 1, 2, 3].map(|side| look.edge_color(side)),
+            lines: look.lines,
             padding: [0, 1, 2, 3].map(|side| if is_joined { 0 } else { dots(look.padding[side].or_zero(whole)).max(0) }),
         }
     }
@@ -457,7 +460,7 @@ impl<'a> Layouter<'a> {
         }
         let mut edges = Edges::new(look, room.width);
         if let Some(border) = room.border {
-            (edges.border, edges.color) = (border.map(|one| one.0), border.map(|one| one.1));
+            (edges.border, edges.color, edges.lines) = (border.map(|one| one.0), border.map(|one| one.1), border.map(|one| one.2));
         }
         let margin = margins(look, room.width);
         let (across, down) = (edges.across(), edges.down());
@@ -787,7 +790,7 @@ impl<'a> Layouter<'a> {
         }
         let edge = edges.color.map(fade);
         let corners = look.corners(size);
-        let (mut border, mut padding, mut lines) = (edges.border, edges.padding, look.lines);
+        let (mut border, mut padding, mut lines) = (edges.border, edges.padding, edges.lines);
         if edges.is_usual(look) {
             // A borda de um campo em que ninguém mexeu mede dois pontos, mas só um se pinta.
             (border, padding, lines) = ([1; 4], padding.map(|side| side + 1), [Stroke::Solid; 4]);
@@ -1027,7 +1030,7 @@ impl<'a> Layouter<'a> {
     fn stack<'b>(&self, kids: &'b [Shape], width: i32, height: Option<i32>, stream: &mut Stream<'_>, joins_top: bool, joins_bottom: bool) -> Fragment<'b> {
         let mut out = Fragment { is_empty: true, ..Fragment::default() };
         let (mut y, mut pending) = (0, Margin::default());
-        let mut is_first = joins_top;
+        let (mut is_first, mut early) = (joins_top, Margin::default());
         for kid in kids {
             let look = &kid.look;
             if look.is_away() {
@@ -1085,7 +1088,9 @@ impl<'a> Layouter<'a> {
             let is_centered = kid.look.letters.align == TextAlign::AllCenter && own_width.is_none_or(|own| own < room.width) && !kid.is_loose;
             let x = if is_centered && (is_table || is_replaced || own_width.is_some()) && margin[1] + margin[3] == 0 && x == left { left + ((room.width - one.w) / 2).max(0) } else { x };
             if one.is_empty && one.h == 0 {
-                pending = pending.join(one.after);
+                // Antes da primeira que se vê, as margens já saíram por cima (`top_margin`).
+                let margin = if is_first { &mut early } else { &mut pending };
+                *margin = margin.join(one.after);
                 out.take(one, x, at);
                 continue;
             }
@@ -1095,6 +1100,9 @@ impl<'a> Layouter<'a> {
             out.first = out.first.or(one.first.map(|line| line + at));
             out.last = one.last.map(|line| line + at).or(out.last);
             out.take(one, x, at);
+        }
+        if is_first {
+            pending = pending.join(early);
         }
         if joins_bottom {
             out.after = pending;
@@ -1112,11 +1120,41 @@ impl<'a> Layouter<'a> {
         while !is_apart(&at.look) {
             let edges = Edges::new(&at.look, width);
             let Content::Blocks(kids) = &at.content else { break };
-            let Some(first) = kids.iter().find(|kid| !kid.look.is_away()).filter(|_| edges.side(0) == 0) else { break };
+            if edges.side(0) > 0 {
+                break;
+            }
+            // O que não ocupa lugar não separa a margem de quem vem a seguir.
+            let count = kids.iter().take_while(|kid| self.is_nothing(kid, width)).count();
+            for empty in kids[..count].iter().filter(|kid| !kid.look.is_away()) {
+                let margin = margins(&empty.look, width);
+                all = all.join(Margin::of(margin[0])).join(Margin::of(margin[2]));
+            }
+            let Some(first) = kids.get(count) else { break };
             all = all.join(Margin::of(margins(&first.look, width)[0]));
             at = first;
         }
         all
+    }
+
+    /// Uma caixa que não ocupa lugar nenhum entre as outras.
+    fn is_nothing(&self, shape: &Shape, width: i32) -> bool {
+        let look = &shape.look;
+        if look.is_away() {
+            return true;
+        }
+        let is_flat = |length: &Length| is_auto(length) || length.of(Some(0.0)) == Some(0.0);
+        let is_low = is_flat(&look.height[0]) && is_flat(&look.height[1]) && Edges::new(look, width).down() == 0;
+        if !is_low || shape.mark.is_some() || is_apart(look) || look.clear != Side::None {
+            return false;
+        }
+        match &shape.content {
+            Content::Line(bits) => bits.iter().all(|bit| match bit {
+                Bit::Box(shape) => shape.look.is_away() || shape.look.float != Side::None,
+                bit => boxes::is_blank(bit),
+            }),
+            Content::Blocks(kids) => kids.iter().all(|kid| self.is_nothing(kid, width)),
+            _ => false,
+        }
     }
 
     /// O mínimo e o máximo que uma caixa precisa de largura, com as bordas mas sem as margens.
@@ -2143,13 +2181,13 @@ impl<'b> Table<'b> {
                 map[row * columns + cell.column..][..cell.across].fill(at);
             }
         }
-        let border = |look: &Look, side: usize| (dots(look.edge(side)), look.edge_color(side));
+        let border = |look: &Look, side: usize| (dots(look.edge(side)), look.edge_color(side), look.lines[side]);
         let thicker = |a: Border, b: Border| if b.0 > a.0 { b } else { a };
         // As bordas deitadas de uma linha, com as do `<tbody>` onde ela está.
         let of_row = |row: usize, side: usize| {
-            let own = self.rows[row].map_or((0, 0), |row| border(&row.look, side));
+            let own = self.rows[row].map_or(NOTHING, |row| border(&row.look, side));
             let group = self.groups.iter().find(|(_, from, to)| if side == 0 { *from == row } else { *to == row + 1 });
-            thicker(own, group.map_or((0, 0), |(group, _, _)| border(&group.look, side)))
+            thicker(own, group.map_or(NOTHING, |(group, _, _)| border(&group.look, side)))
         };
         let all: Vec<[Border; 4]> = self
             .cells
@@ -2157,12 +2195,12 @@ impl<'b> Table<'b> {
             .map(|cell| {
                 let own = &cell.shape.look;
                 let (below, after) = (cell.row + cell.down, cell.column + cell.across);
-                let near = |row: usize, column: usize, side: usize| map.get(row * columns + column).and_then(|at| self.cells.get(*at)).map_or((0, 0), |cell| border(&cell.shape.look, side));
-                let top = if cell.row > 0 { (0, 0) } else { thicker(thicker(border(own, 0), of_row(0, 0)), border(look, 0)) };
-                let left = if cell.column > 0 { (0, 0) } else { thicker(thicker(border(own, 3), self.rows[cell.row].map_or((0, 0), |row| border(&row.look, 3))), border(look, 3)) };
+                let near = |row: usize, column: usize, side: usize| map.get(row * columns + column).and_then(|at| self.cells.get(*at)).map_or(NOTHING, |cell| border(&cell.shape.look, side));
+                let top = if cell.row > 0 { NOTHING } else { thicker(thicker(border(own, 0), of_row(0, 0)), border(look, 0)) };
+                let left = if cell.column > 0 { NOTHING } else { thicker(thicker(border(own, 3), self.rows[cell.row].map_or(NOTHING, |row| border(&row.look, 3))), border(look, 3)) };
                 let bottom = thicker(border(own, 2), of_row(below.min(rows) - 1, 2));
                 let bottom = if below < rows { thicker(bottom, thicker(near(below, cell.column, 0), of_row(below, 0))) } else { thicker(bottom, border(look, 2)) };
-                let right = if after < columns { thicker(border(own, 1), near(cell.row, after, 3)) } else { thicker(thicker(border(own, 1), self.rows[cell.row].map_or((0, 0), |row| border(&row.look, 1))), border(look, 1)) };
+                let right = if after < columns { thicker(border(own, 1), near(cell.row, after, 3)) } else { thicker(thicker(border(own, 1), self.rows[cell.row].map_or(NOTHING, |row| border(&row.look, 1))), border(look, 1)) };
                 [top, right, bottom, left]
             })
             .collect();

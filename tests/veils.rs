@@ -9,7 +9,7 @@ use crate::page::{Area, Kind, Sizes};
 use crate::rounds::Round;
 use crate::veils::{blend_row, filter, fog, spill, Beyond, Outline};
 
-const VIEW: View = View { width: 800, height: 600, size: 16 };
+const VIEW: View = View { width: 800, height: 600, size: 16, is_paper: false };
 
 fn next(seed: &mut u32, most: u32) -> u32 {
     *seed ^= *seed << 13;
