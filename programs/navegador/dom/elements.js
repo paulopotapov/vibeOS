@@ -463,6 +463,11 @@
     get outerText() { return this.innerText; }
     get tabIndex() { return Number(d.get(this, "tabindex") ?? (d.is(this, "a[href], button, input, select, textarea, summary") ? 0 : -1)); }
     set tabIndex(at) { change(this, "tabindex", at); }
+    get popover() {
+      const kind = d.get(this, "popover");
+      return kind === null ? null : lower(kind) === "" ? "auto" : ["auto", "hint"].includes(lower(kind)) ? lower(kind) : "manual";
+    }
+    set popover(kind) { change(this, "popover", kind); }
     get contentEditable() { return d.get(this, "contenteditable") ?? "inherit"; }
     set contentEditable(value) { change(this, "contenteditable", value); }
     get isContentEditable() { return d.closest(this, "[contenteditable='true'], [contenteditable='']") !== null; }
@@ -478,7 +483,7 @@
     hidePopover() { this.hidden = true; }
     togglePopover() { this.hidden = !this.hidden; }
   }
-  reflect(HTMLElement, { texts: "title lang dir accessKey popover enterKeyHint inputMode nonce", flags: "hidden autofocus inert draggable" });
+  reflect(HTMLElement, { texts: "title lang dir accessKey enterKeyHint inputMode nonce", flags: "hidden autofocus inert draggable" });
 
   // ---- Os campos.
 
@@ -487,28 +492,54 @@
   const PRESSED = new Set(["button", "submit", "reset", "image", "file", "hidden", ...BOXES]);
   const typeOf = (node) => lower(d.get(node, "type") ?? "text");
   const isTyped = (node) => d.name(node) === "textarea" || (d.name(node) === "input" && !PRESSED.has(typeOf(node)));
+  // Os campos onde se escreve à vontade, os que valem números e os que valem datas.
+  const WRITTEN = new Set(["text", "search", "email", "url", "tel", "password", "number", "textarea"]);
+  const DATES = new Set(["date", "month", "week", "time", "datetime-local"]);
+  const COUNTED = new Set(["number", "range", ...DATES]);
   const setValue = (node, text) => {
-    if (typeOf(node) === "number" && isNaN(text)) text = "";
     d.setValue(node, String(text ?? "").replace(d.name(node) === "textarea" ? /\r\n?/g : /[\r\n]/g, d.name(node) === "textarea" ? "\n" : ""));
     // O que um programa escreve não conta para o `change` de quando se sai do campo.
     if (own(node).before !== undefined) own(node).before = d.value(node);
+    if (node === d.focused()) d.steer(node, d.value(node).length);
   };
+  const KINDS = new Set([...WRITTEN, ...COUNTED, ...PRESSED, "color"]);
+  KINDS.delete("textarea");
   class HTMLInputElement extends HTMLElement {
-    get type() { return typeOf(this); }
+    get type() { return KINDS.has(typeOf(this)) ? typeOf(this) : "text"; }
     set type(value) { change(this, "type", value); }
     get value() { return d.value(this); }
     set value(text) { setValue(this, text); }
+    get defaultValue() { return d.get(this, "value") ?? ""; }
+    set defaultValue(text) { change(this, "value", text); }
+    get defaultChecked() { return d.get(this, "checked") !== null; }
+    set defaultChecked(isOn) { change(this, "checked", isOn ? "" : null); }
     get checked() { return d.on(this); }
     set checked(on) { d.setOn(this, !!on); }
-    get valueAsNumber() { return this.value.trim() === "" ? NaN : Number(this.value); }
-    set valueAsNumber(number) { this.value = number; }
-    get valueAsDate() { return this.value ? new Date(this.value) : null; }
+    get valueAsNumber() { return COUNTED.has(this.type) ? d.count(this, this.value) : NaN; }
+    set valueAsNumber(number) {
+      if (!COUNTED.has(this.type)) throw failure("InvalidStateError", "This input element does not support Number values.");
+      this.value = d.express(this, number);
+    }
+    get valueAsDate() {
+      if (!DATES.has(this.type) || this.type === "datetime-local" || !this.value) return null;
+      const count = d.count(this, this.value);
+      return new Date(this.type === "month" ? Date.UTC(1970, count) : count);
+    }
+    set valueAsDate(date) {
+      if (!DATES.has(this.type) || this.type === "datetime-local") throw failure("InvalidStateError", "This input element does not support Date values.");
+      this.value = date === null ? "" : d.express(this, this.type === "month" ? (date.getUTCFullYear() - 1970) * 12 + date.getUTCMonth() : date.getTime());
+    }
     get files() { return this.type === "file" ? listed([]) : null; }
     get indeterminate() { return !!own(this).isUnsure; }
     set indeterminate(value) { own(this).isUnsure = !!value; }
     get list() { return byId(document, d.get(this, "list") ?? ""); }
-    stepUp(count = 1) { this.value = (Number(this.value) || 0) + count * (Number(this.step) || 1); }
+    stepUp(count = 1) {
+      if (!COUNTED.has(this.type)) throw failure("InvalidStateError", "This form element is not allowed to step.");
+      const text = d.stepped(this, count);
+      if (text !== null) this.value = text;
+    }
     stepDown(count = 1) { this.stepUp(-count); }
+    showPicker() { d.pick(this); }
   }
   class HTMLTextAreaElement extends HTMLElement {
     get type() { return "textarea"; }
@@ -542,6 +573,7 @@
     }
     get selectedOptions() { return listed(optionsOf(this).filter((option) => option.selected), HTMLCollection); }
     item(at) { return this.options[at] ?? null; }
+    showPicker() { d.pick(this); }
     namedItem(name) { return this.options.namedItem(name); }
     add(option, before = null) { insert(this, option, typeof before === "number" ? this.options[before] ?? null : before); }
     remove(at) {
@@ -626,7 +658,12 @@
     const isBlank = type === "checkbox" ? !field.checked
       : type === "radio" ? !d.select(document, "input[type=radio]", false).some((one) => one.checked && one.name === field.name && d.form(one) === d.form(field))
       : value === "";
-    const isNumber = type === "number" || type === "range";
+    const isNumber = COUNTED.has(type);
+    const [least, most, step, base] = isNumber ? d.limits(field) : [NaN, NaN, NaN, 0];
+    const count = isNumber ? d.count(field, value) : NaN;
+    const steps = (count - base) / step;
+    // Uma data diz-se como a página a escreveu.
+    const said = (name, number) => (DATES.has(type) ? d.get(field, name) : number);
     const pattern = d.get(field, "pattern");
     let fits = true;
     if (pattern !== null) try { fits = new RegExp(`^(?:${pattern})$`, "u").test(value); } catch {}
@@ -639,15 +676,16 @@
       wrong.push(
         ["typeMismatch", type === "email" && !/^[^\s@]+@[^\s@]+$/.test(value), "Isto não é um endereço de email."],
         ["typeMismatch", type === "url" && !/^[a-z][a-z0-9+.-]*:./i.test(value), "Isto não é um endereço."],
-        ["badInput", isNumber && isNaN(value), "Isto não é um número."],
+        ["badInput", isNumber && isNaN(count), "Isto não é um número."],
         ["tooShort", value.length < limit("minlength"), `Tem de ter pelo menos ${limit("minlength")} letras.`],
-        ["rangeUnderflow", isNumber && Number(value) < limit("min"), `Tem de ser ${limit("min")} ou mais.`],
-        ["rangeOverflow", isNumber && Number(value) > limit("max"), `Tem de ser ${limit("max")} ou menos.`],
+        ["rangeUnderflow", count < least, `Tem de ser ${said("min", least)} ou mais.`],
+        ["rangeOverflow", count > most, `Tem de ser ${said("max", most)} ou menos.`],
+        ["stepMismatch", Math.abs(steps - Math.round(steps)) > 1e-7, "Este valor não é um dos que a página aceita."],
         ["patternMismatch", !fits, d.get(field, "title") || "Isto não está como a página pede."],
       );
     }
-    const state = { tooLong: false, stepMismatch: false };
-    for (const name of ["customError", "valueMissing", "typeMismatch", "badInput", "tooShort", "rangeUnderflow", "rangeOverflow", "patternMismatch"]) state[name] = wrong.some(([other, isWrong]) => other === name && isWrong);
+    const state = { tooLong: false };
+    for (const name of ["stepMismatch", "customError", "valueMissing", "typeMismatch", "badInput", "tooShort", "rangeUnderflow", "rangeOverflow", "patternMismatch"]) state[name] = wrong.some(([other, isWrong]) => other === name && isWrong);
     const [, , message = ""] = wrong.find(([, isWrong]) => isWrong) ?? [];
     return { state: { ...state, valid: !Object.values(state).includes(true) }, message };
   };
@@ -684,19 +722,29 @@
     // O cursor fica onde os programas o puserem, até se escrever mais alguma coisa: aí
     // passa para o fim.
     const cursor = (field) => (own(field).cursor?.text === field.value ? own(field).cursor : { from: field.value.length, to: field.value.length });
+    // Nos números, nas datas e companhia não há letras para escolher.
+    const hasLetters = (field) => ["text", "search", "url", "tel", "password", "textarea"].includes(field.type);
     hide(Class.prototype, {
-      get selectionStart() { return cursor(this).from; },
+      get selectionStart() { return hasLetters(this) ? cursor(this).from : null; },
       set selectionStart(at) { this.setSelectionRange(at, Math.max(at, cursor(this).to)); },
-      get selectionEnd() { return cursor(this).to; },
+      get selectionEnd() { return hasLetters(this) ? cursor(this).to : null; },
       set selectionEnd(at) { this.setSelectionRange(Math.min(at, cursor(this).from), at); },
       get selectionDirection() { return "none"; },
-      select() { this.setSelectionRange(0, this.value.length); },
+      select() { if (hasLetters(this)) this.setSelectionRange(0, this.value.length); },
       setSelectionRange(from, to) {
+        if (!hasLetters(this)) throw failure("InvalidStateError", `The input element's type ('${this.type}') does not support selection.`);
         const text = this.value;
         to = Math.min(to ?? 0, text.length);
         own(this).cursor = { text, from: Math.min(from ?? 0, to), to };
+        if (this === d.focused()) d.steer(this, to);
       },
-      setRangeText(text) { this.value += text; },
+      setRangeText(text, from = this.selectionStart, to = this.selectionEnd, mode = "preserve") {
+        const old = this.value;
+        const end = from + String(text).length;
+        this.value = old.slice(0, from) + text + old.slice(to);
+        if (mode === "select") this.setSelectionRange(from, end);
+        else this.setSelectionRange(mode === "start" ? from : end, mode === "start" ? from : end);
+      },
     });
   }
   reflect(HTMLButtonElement, { texts: "value", links: "formAction" });
@@ -824,15 +872,9 @@
   class HTMLDialogElement extends HTMLElement {
     get returnValue() { return own(this).answer ?? ""; }
     set returnValue(value) { own(this).answer = String(value); }
-    show() { this.open = true; }
-    showModal() { this.open = true; }
-    close(value) {
-      if (value !== undefined) this.returnValue = value;
-      if (!this.open) return;
-      this.open = false;
-      later(() => send(this, new Event("close")));
-    }
   }
+  // As marcas do que está por cima da página toda, iguais às de `selector.rs`.
+  const [MODAL, POPPED] = [" modal", " popped"];
   reflect(HTMLDialogElement, { flags: "open" });
   // O que estas sabem fazer está em `audio.js`.
   class HTMLMediaElement extends HTMLElement {}
@@ -875,6 +917,37 @@
     assignedElements() { return d.children(this, true); }
   }
   reflect(HTMLSlotElement, { texts: "name" });
+  // Um número escrito num atributo, ou outro se lá não estiver nenhum.
+  const measure = (node, name, other) => {
+    const number = parseFloat(d.get(node, name) ?? "");
+    return isFinite(number) ? number : other;
+  };
+  const between = (number, least, most) => Math.max(least, Math.min(most, number));
+  const setMeasure = (node, name, number) => {
+    if (!isFinite(number)) throw new TypeError(`The provided double value is non-finite.`);
+    change(node, name, Number(number));
+  };
+  class HTMLProgressElement extends HTMLElement {
+    get max() { const max = measure(this, "max", 1); return max > 0 ? max : 1; }
+    set max(number) { if (number > 0) setMeasure(this, "max", number); }
+    get value() { return between(measure(this, "value", 0), 0, this.max); }
+    set value(number) { setMeasure(this, "value", number); }
+    get position() { return d.get(this, "value") === null ? -1 : this.value / this.max; }
+  }
+  class HTMLMeterElement extends HTMLElement {
+    get min() { return measure(this, "min", 0); }
+    get max() { return Math.max(this.min, measure(this, "max", 1)); }
+    get value() { return between(measure(this, "value", 0), this.min, this.max); }
+    get low() { return between(measure(this, "low", this.min), this.min, this.max); }
+    get high() { return between(measure(this, "high", this.max), this.low, this.max); }
+    get optimum() { return between(measure(this, "optimum", (this.min + this.max) / 2), this.min, this.max); }
+    set min(number) { setMeasure(this, "min", number); }
+    set max(number) { setMeasure(this, "max", number); }
+    set value(number) { setMeasure(this, "value", number); }
+    set low(number) { setMeasure(this, "low", number); }
+    set high(number) { setMeasure(this, "high", number); }
+    set optimum(number) { setMeasure(this, "optimum", number); }
+  }
   class HTMLTitleElement extends HTMLElement {
     get text() { return d.inner(this); }
     set text(text) { this.textContent = text; }
@@ -894,14 +967,14 @@
     label: HTMLLabelElement, a: HTMLAnchorElement, area: HTMLAnchorElement, img: HTMLImageElement, script: HTMLScriptElement, template: HTMLTemplateElement,
     style: HTMLStyleElement, link: HTMLLinkElement, table: HTMLTableElement, tbody: HTMLTableSectionElement, thead: HTMLTableSectionElement, tfoot: HTMLTableSectionElement,
     tr: HTMLTableRowElement, td: HTMLTableCellElement, th: HTMLTableCellElement, details: HTMLDetailsElement, dialog: HTMLDialogElement, video: HTMLVideoElement,
-    audio: HTMLAudioElement, canvas: HTMLCanvasElement, iframe: HTMLIFrameElement, slot: HTMLSlotElement, title: HTMLTitleElement,
+    audio: HTMLAudioElement, canvas: HTMLCanvasElement, iframe: HTMLIFrameElement, slot: HTMLSlotElement, title: HTMLTitleElement, progress: HTMLProgressElement, meter: HTMLMeterElement,
   };
   // As que não têm nada de seu, mas que as páginas procuram pelo nome.
   const PLAIN = {
     HTMLDivElement: "div", HTMLSpanElement: "span", HTMLParagraphElement: "p", HTMLHeadingElement: "h1 h2 h3 h4 h5 h6", HTMLUListElement: "ul", HTMLOListElement: "ol",
     HTMLLIElement: "li", HTMLBodyElement: "body", HTMLHeadElement: "head", HTMLHtmlElement: "html", HTMLBRElement: "br", HTMLHRElement: "hr", HTMLPreElement: "pre",
     HTMLQuoteElement: "blockquote q", HTMLFieldSetElement: "fieldset", HTMLLegendElement: "legend", HTMLDataListElement: "datalist", HTMLOptGroupElement: "optgroup",
-    HTMLOutputElement: "output", HTMLProgressElement: "progress", HTMLMeterElement: "meter", HTMLMetaElement: "meta", HTMLBaseElement: "base", HTMLSourceElement: "source",
+    HTMLOutputElement: "output", HTMLMetaElement: "meta", HTMLBaseElement: "base", HTMLSourceElement: "source",
     HTMLTimeElement: "time", HTMLUnknownElement: "blink",
   };
   for (const [name, tags] of Object.entries(PLAIN)) {
@@ -910,8 +983,6 @@
   }
   reflect(CLASSES.ol, { numbers: "start", flags: "reversed" });
   reflect(CLASSES.li, { numbers: "value" });
-  reflect(CLASSES.progress, { numbers: "value max" });
-  reflect(CLASSES.meter, { numbers: "value min max" });
   reflect(CLASSES.meta, { texts: "name content httpEquiv:http-equiv" });
   reflect(CLASSES.base, { texts: "target", links: "href" });
   reflect(CLASSES.optgroup, { texts: "label", flags: "disabled" });

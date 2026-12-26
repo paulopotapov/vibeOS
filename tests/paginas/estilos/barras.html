@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>input[type=range]{color:#000;background:transparent}body{font:16px sans-serif;margin:10px}div{margin:6px 0;height:34px}
+.a{accent-color:#e11d48}
+input.r1{-webkit-appearance:none;width:200px;height:8px;border-radius:5px;background:#d3d3d3!important;outline:none}
+.r1::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;background:#04AA6D}
+.r2{-webkit-appearance:none;width:200px;background:transparent}
+.r2::-webkit-slider-runnable-track{height:8px;background:#444;border-radius:4px;border:1px solid red}
+.r2::-webkit-slider-thumb{-webkit-appearance:none;margin-top:-5px;width:16px;height:16px;border-radius:4px;background:orange;box-shadow:0 0 0 3px #0003}
+.p1{background:#fcc;border-radius:8px;height:12px}
+.p2{-webkit-appearance:none;height:10px;width:200px}
+.p2::-webkit-progress-bar{background:#eee;border-radius:5px;overflow:hidden}.p2::-webkit-progress-value{background:linear-gradient(90deg,red,blue);border-radius:5px}
+.p3::-webkit-progress-value{background:purple}.p4{appearance:none}
+.c{appearance:none;width:20px;height:20px;border:2px solid #333;border-radius:4px;margin:0;display:inline-grid;place-content:center}.c::before{content:"";width:10px;height:10px;background:red;transform:scale(0)}.c:checked::before{transform:scale(1)}
+.s{appearance:none;padding:6px 30px 6px 10px;border:1px solid #999;border-radius:8px;background:#fff}
+.big{width:300px;height:30px}
+</style>
+<div><input type=range id=a1 value=0> <input type=range id=a2 value=100 class=a> <input type=range id=a3 class=r1 value=30> <input type=range id=a4 class=r2 value=30> <input type=range disabled id=a5></div>
+<div><progress id=p1 class=p1 value=.4></progress> <progress id=p2 class=p2 value=.5></progress> <progress id=p3 class=p3 value=.5></progress> <progress id=p4 class=p4 value=.5></progress></div>
+<div><progress id=p5 class=big value=.4></progress> <progress id=p6 class="a" value=.4></progress> <meter id=m1 class=big value=.6></meter> <meter id=m4 value=5 max=10 low=4 high=8 optimum=9></meter></div>
+<div><input type=checkbox class=c id=c1><input type=checkbox class=c id=c2 checked> <select class=s id=s1><option>Um<option>Dois mais comprido</select> <input type=checkbox checked class=a id=c3 style="width:20px;height:20px"><input type=radio checked class=a id=c4> <input type=checkbox style="appearance:none" checked id=c5> <input type=checkbox id=c6><input type=radio id=c7><input type=checkbox disabled checked></div>
+<div><input type=number class=big value=5 id=n1> <input type=color style="width:60px;height:60px;border:none;padding:0" id=co1> <input type=color style="appearance:none;width:40px;height:40px;border:0;padding:0;background:none" id=co2 value=#ff0000></div>

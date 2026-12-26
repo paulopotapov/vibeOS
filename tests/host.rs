@@ -8,6 +8,8 @@ mod dtb;
 mod bitmap;
 mod browser;
 mod drawings;
+#[path = "fields.rs"]
+mod field_tests;
 mod easels;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
@@ -53,6 +55,8 @@ mod editor;
 mod elf;
 #[path = "../src/heap.rs"]
 mod heap;
+#[path = "../programs/navegador/fields.rs"]
+mod fields;
 #[path = "../programs/navegador/html.rs"]
 mod html;
 #[path = "../src/http.rs"]

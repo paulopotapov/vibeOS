@@ -3,6 +3,7 @@ servidor e o que aparece no ecrã."""
 
 import http.server
 import pathlib
+import re
 import ssl
 import sys
 import tempfile
@@ -56,6 +57,11 @@ PAGES = {
     "/ameixa.png": ("image/png", png(100, 60, PLUM)),
 }
 # Uma página que conta ao servidor tudo o que lhe acontece.
+# Uma linha de cada vez, sempre no mesmo sítio, para o rato as encontrar.
+FIELDS = """<!DOCTYPE html><style>body, form { margin: 0 } form > * { position: absolute; left: 0; margin: 0; width: 200px }</style><form action=/procura>
+<input type=range name=b max=10 value=2 style="top: 5px; height: 16px"><input type=date name=d style="top: 50px; height: 22px">
+<select multiple name=l size=4 style="top: 100px"><option>um<option>dois<option>tres<option>quatro</select>
+<input type=number name=n value=5 style="top: 210px; height: 22px"></form>"""
 PROGRAM = """<!doctype html><title>Programa</title><a href=/nunca id=a>carrega</a> <form id=f><input id=i></form><p id=p>
 <script src=/codigo.js></script>
 <script type=module>import { dois } from "/modulo.js"; diz("modulo", dois);</script>
@@ -215,6 +221,48 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.type("1234")
         went("outro, por POST e com o cookie", "/entrar nome=rui&chave=1234&b=1 visto=sim", lambda: vm.keys("ret"))
         check("e segue para onde o mandam", "/tres" in asked)
+
+        # Barras, datas, listas e cores, sem programa nenhum.
+        PAGES["/campos"] = ("text/html", FIELDS)
+        went("uma página com campos de todos os tipos", "/campos", lambda: address(f"{home}/campos"))
+        time.sleep(0.5)
+        vm.drag((x + 10, y + 46 + 13), (x + 210, y + 46 + 60))
+        # A data escreve-se com os números do teclado, ou escolhe-se no calendário.
+        vm.click(x + 14, y + 46 + 60)
+        vm.keys("esc")
+        vm.type("24122026")
+        vm.click(x + 180, y + 46 + 60)
+        vm.keys("right", "ret")
+        vm.click(x + 30, y + 46 + 110)
+        vm.hold("ctrl", True)
+        vm.click(x + 30, y + 46 + 150)
+        vm.hold("ctrl", False)
+        vm.click(x + 30, y + 46 + 220)
+        vm.keys("up", "up", "down")
+        went("mexem-se com o rato e com o teclado", "/procura?b=10&d=2026-12-25&l=um&l=tres&n=6", lambda: vm.keys("ret"))
+        vm.keys("backspace")
+        time.sleep(0.5)
+
+        # Uma página com programas, pelo terminal, com uma janela a tapar o resto.
+        vm.run("abrir /exemplos/festa.html")
+        page = vm.run("ler")
+        # O número de um botão vem antes do nome, e o de um campo depois.
+        pick = lambda name: (re.search(rf"\w+ (\d+)\] {name}", page) or re.search(rf"{name}[^\[]*\[\w+ (\d+)", page))[1]
+        for name, text in (("De quem", "Ana"), ("Dia", "2027-01-02"), ("Hora", "21:30"), ("Pessoas", "20"), ("O que levar", "Bolo, Gelo"), ("Cor do", "#336699")):
+            vm.run(f"escrever {pick(name)} {text}")
+        told = vm.run("ler")
+        check("os programas ouvem cada campo", "Sábado, 2 de janeiro, às 21:30" in told and "Somos 20" in told and "*Bolo*, Sumos, Balões, Música, *Gelo*" in told, told)
+        check("a cor chega à página", vm.picture().count(0x336699, (x + 600, y + 46, 340, 340)) > 40_000)
+        check("e uma data que não há não serve", "não serve" in vm.run(f"escrever {pick('Dia')} 2027-02-30"))
+        vm.run(f"clicar {pick('Marcar')}")
+        told = vm.run("ler")
+        check("a janela tapa o resto da página", "Está marcada!" in told and "De quem" not in told, told)
+        check("que deixa de responder", "por trás da janela" in vm.run(f"clicar {pick('Limpar')}"))
+        vm.keys("ret")
+        time.sleep(0.5)
+        told = vm.run("ler")
+        check("e Enter fecha-a", "21:30 ✓" in told and "Está marcada!" not in told, told)
+        went("volta-se à internet", "/tres", lambda: address(f"{home}/tres"))
 
         went("um ficheiro que não é página", "/ficheiro.bin", link)
         check("fica guardado", "ficheiro.bin" in vm.run("ls /transferencias"), vm.run("ls /"))

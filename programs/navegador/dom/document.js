@@ -284,10 +284,146 @@
     own(node).before = d.value(node);
     send(node, trusted(Event, "change", { cancelable: false }));
   };
+  // As janelas da página que estão por cima do resto, pela ordem em que se abriram.
+  const tops = [];
+  let turn = 0;
+  const raise = (node, mark, close) => {
+    d.put(node, mark, String(++turn));
+    own(node).back = d.focused();
+    tops.push({ node, mark, close });
+    const all = d.select(node, "[autofocus]", false).concat(d.select(node, "a[href], button, input, select, textarea, [tabindex]", false));
+    const first = all.find((one) => canFocus(one) && d.box(one));
+    if (first && (mark === MODAL || d.get(first, "autofocus") !== null)) moveFocus(first);
+    else if (mark === MODAL) moveFocus(null);
+  };
+  const lower_ = (node) => {
+    const at = tops.findIndex((top) => top.node === node);
+    if (at < 0) return;
+    const [{ mark }] = tops.splice(at, 1);
+    d.drop(node, mark);
+    const { back } = own(node);
+    if (back && isConnected(back) && (!d.focused() || d.inside(d.focused(), node))) moveFocus(back);
+  };
+  const isTop = (node, mark) => tops.some((top) => top.node === node && top.mark === mark);
+  const switched = (node, kind, isOpen, isBefore, was = !isOpen) => {
+    const event = trusted(Event, kind, { bubbles: false, cancelable: isBefore && isOpen });
+    assign(event, { oldState: was ? "open" : "closed", newState: isOpen ? "open" : "closed" });
+    return send(node, event);
+  };
+  // Se abrir e fechar logo a seguir, a página só ouve uma vez.
+  const toggled = (node, isOpen) => {
+    const known = own(node);
+    if (!known.toggle) {
+      const change = (known.toggle = { was: !isOpen });
+      later(() => {
+        known.toggle = null;
+        switched(node, "toggle", change.isOpen, false, change.was);
+      });
+    }
+    known.toggle.isOpen = isOpen;
+  };
+  hide(HTMLDialogElement.prototype, {
+    show() {
+      if (this.open || !switched(this, "beforetoggle", true, true)) return;
+      this.open = true;
+      toggled(this, true);
+    },
+    showModal() {
+      if (isTop(this, MODAL)) return;
+      if (this.open) throw failure("InvalidStateError", "The dialog is already open as non-modal.");
+      if (!isConnected(this)) throw failure("InvalidStateError", "The element is not in a Document.");
+      if (!switched(this, "beforetoggle", true, true)) return;
+      this.open = true;
+      raise(this, MODAL, () => {
+        if (send(this, trusted(Event, "cancel", { bubbles: false }))) this.close();
+      });
+      toggled(this, true);
+    },
+    close(value) {
+      if (value !== undefined) this.returnValue = value;
+      if (!this.open) return;
+      switched(this, "beforetoggle", false, true);
+      this.open = false;
+      lower_(this);
+      toggled(this, false);
+      later(() => send(this, trusted(Event, "close", { bubbles: false, cancelable: false })));
+    },
+    requestClose(value) {
+      if (this.open && send(this, trusted(Event, "cancel", { bubbles: false }))) this.close(value);
+    },
+  });
+  const popoverOf = (node) => {
+    const kind = d.get(node, "popover");
+    return kind === null ? null : lower(kind) === "manual" ? "manual" : "auto";
+  };
+  hide(HTMLElement.prototype, {
+    showPopover() {
+      const kind = popoverOf(this);
+      if (kind === null) throw failure("NotSupportedError", "Not supported on elements that do not have a valid value for the 'popover' attribute.");
+      if (isTop(this, POPPED) || !isConnected(this) || !switched(this, "beforetoggle", true, true)) return;
+      // Um balão fecha os outros, menos aquele onde está.
+      if (kind === "auto") closePopovers(this);
+      raise(this, POPPED, () => this.hidePopover());
+      toggled(this, true);
+    },
+    hidePopover() {
+      if (popoverOf(this) === null && !isTop(this, POPPED)) throw failure("NotSupportedError", "Not supported on elements that do not have a valid value for the 'popover' attribute.");
+      if (!isTop(this, POPPED)) return;
+      switched(this, "beforetoggle", false, true);
+      lower_(this);
+      toggled(this, false);
+    },
+    togglePopover(force) {
+      const wanted = typeof force === "object" ? force?.force : force;
+      if (isTop(this, POPPED) ? wanted !== true : wanted !== false) isTop(this, POPPED) ? this.hidePopover() : this.showPopover();
+      return isTop(this, POPPED);
+    },
+  });
+  // Os balões que se fecham sozinhos quando se carrega noutro sítio. Fica o que tem isto lá dentro.
+  const closePopovers = (inner) => {
+    for (const { node, mark } of [...tops].reverse()) {
+      if (mark !== POPPED || popoverOf(node) !== "auto") continue;
+      if (inner && d.inside(inner, node)) return;
+      node.hidePopover();
+    }
+  };
+  const targetOf = (button, name) => {
+    const id = d.get(button, name);
+    return id === null ? null : byId(document, id);
+  };
+  // Os botões que abrem e fecham coisas sem programa nenhum.
+  const command = (button) => {
+    const popover = targetOf(button, "popovertarget");
+    if (popover && popoverOf(popover) !== null) {
+      const wanted = lower(d.get(button, "popovertargetaction") ?? "toggle");
+      popover.togglePopover(wanted === "show" ? true : wanted === "hide" ? false : undefined);
+      return true;
+    }
+    const target = targetOf(button, "commandfor");
+    const wanted = lower(d.get(button, "command") ?? "");
+    if (!target || !wanted) return false;
+    const event = trusted(Event, "command", { bubbles: false });
+    assign(event, { command: wanted, source: button });
+    if (!send(target, event)) return true;
+    const does = { "show-modal": () => target.open || target.showModal?.(), close: () => target.close?.(d.get(button, "value") ?? undefined), "request-close": () => target.requestClose?.(d.get(button, "value") ?? undefined), "toggle-popover": () => target.togglePopover(), "show-popover": () => target.togglePopover(true), "hide-popover": () => target.togglePopover(false) };
+    does[wanted]?.();
+    return true;
+  };
+  // Escape fecha o que está por cima de tudo. Diz se havia alguma coisa.
+  d.escape = () => {
+    for (let at = tops.length - 1; at >= 0; at--) if (!isConnected(tops[at].node)) tops.splice(at, 1);
+    const top = tops.filter(({ node, mark }) => mark === MODAL || popoverOf(node) === "auto").pop();
+    top?.close();
+    return !!top;
+  };
   const submitForm = (form, button) => {
     const isFree = d.get(form, "novalidate") !== null || (button && d.get(button, "formnovalidate") !== null);
     if (!isFree && !form.reportValidity()) return;
-    if (send(form, trusted(SubmitEvent, "submit", { submitter: button }))) d.submit(form, button);
+    if (!send(form, trusted(SubmitEvent, "submit", { submitter: button }))) return;
+    const method = lower((button && d.get(button, "formmethod")) ?? d.get(form, "method") ?? "");
+    const window_ = method === "dialog" ? d.closest(form, "dialog") : null;
+    if (window_) window_.close(button ? d.get(button, "value") ?? undefined : undefined);
+    else if (method !== "dialog") d.submit(form, button);
   };
   // O que um clique faz, se ninguém disse que não.
   const act = (target) => {
@@ -311,6 +447,7 @@
     }
     const { type } = node;
     const form = d.form(node);
+    if (d.name(node) === "button" && command(node)) return;
     if (type === "submit" || type === "image") { if (form) submitForm(form, node); }
     else if (type === "reset") form?.reset();
     else if (BOXES.has(type)) {
@@ -380,6 +517,9 @@
     pressed = null;
     if (!target || isOff(target)) return false;
     pressed = target;
+    // O botão que abre um balão também o fecha: não se fecha antes por ele.
+    const opener = d.closest(target, "[popovertarget], [commandfor]");
+    closePopovers((opener && (targetOf(opener, "popovertarget") ?? targetOf(opener, "commandfor"))) ?? target);
     const at = { clientX, clientY, screenX: clientX, screenY: clientY, detail: 1 };
     hover(target, clientX, clientY);
     buttons = 1;
@@ -441,14 +581,25 @@
     if (down.delete(key)) send(here(), trusted(KeyboardEvent, "keyup", options));
   };
   // A pessoa escreveu num campo ou escolheu uma opção: `data` é a letra, se foi uma.
-  d.typed = (node, text, data) => {
-    const isWriting = isTyped(node);
+  // `at` é quantas letras ficam antes do cursor.
+  d.caret = (node, at) => { own(node).cursor = { text: d.value(node), from: at, to: at }; };
+  d.typed = (node, text, data, at) => {
+    const isWriting = WRITTEN.has(node.type);
     const more = { data, inputType: !isWriting ? "" : data === null ? "deleteContentBackward" : "insertText" };
     if (isWriting && !send(node, trusted(InputEvent, "beforeinput", more))) return;
     d.setValue(node, text);
     own(node).isEmpty = false;
+    if (at !== null) d.caret(node, at);
     send(node, trusted(InputEvent, "input", { ...more, cancelable: false }));
-    if (!isWriting) send(node, trusted(Event, "change", { cancelable: false }));
+    if (d.name(node) === "select") send(node, trusted(Event, "change", { cancelable: false }));
+  };
+  // Acabou de se mexer num campo sem sair dele, como numa barra que se largou.
+  d.concluded = settle;
+  // Numa lista onde se podem escolher várias, uma delas mudou.
+  d.marked = (list, option, isOn) => {
+    d.setOn(option, isOn);
+    send(list, trusted(Event, "input", { cancelable: false }));
+    send(list, trusted(Event, "change", { cancelable: false }));
   };
   // Enter num campo: conta como carregar no primeiro botão do formulário.
   d.confirm = (node) => {

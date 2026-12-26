@@ -75,6 +75,13 @@ impl<'a> Line<'a> {
         self.text[self.cursor..].chars().count()
     }
 
+    /// Põe o cursor antes das últimas `after` letras.
+    #[allow(dead_code)] // Só o navegador deixa pôr o cursor com o rato.
+    pub fn place(&mut self, after: usize) {
+        let count = self.text.chars().count().saturating_sub(after);
+        self.cursor = self.text.char_indices().nth(count).map_or(self.text.len(), |(at, _)| at);
+    }
+
     fn before(&self) -> Option<char> {
         self.text[..self.cursor].chars().next_back()
     }

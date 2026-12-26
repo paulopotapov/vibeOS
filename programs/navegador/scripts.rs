@@ -180,9 +180,10 @@ fn origin(place: &Place) -> String {
     }
 }
 
-/// Há aqui alguma coisa para correr? Os leitores de som também são um programa, nosso.
+/// Há aqui alguma coisa para correr? Os leitores de som também são um programa, nosso, e quem
+/// abre as janelas da página também.
 fn has_programs(document: &Document) -> bool {
-    document.nodes.iter().any(|node| matches!(&node.name[..], "script" | "audio") || node.attributes.iter().any(|(name, value)| name.starts_with("on") || value.starts_with("javascript:")))
+    document.nodes.iter().any(|node| matches!(&node.name[..], "script" | "audio") || node.attributes.iter().any(|(name, value)| name.starts_with("on") || matches!(&name[..], "popovertarget" | "commandfor") || name.ends_with("method") && value == "dialog" || value.starts_with("javascript:")))
 }
 
 impl Browser {
@@ -251,7 +252,7 @@ impl Browser {
         let (is_old, is_changed) = (core::mem::take(&mut world.is_old), core::mem::take(&mut world.is_changed));
         let is_unsaved = core::mem::take(&mut world.is_unsaved);
         let is_wet = core::mem::take(&mut world.is_wet);
-        let (wishes, focus) = (core::mem::take(&mut world.wishes), world.focus);
+        let (wishes, focus, caret) = (core::mem::take(&mut world.wishes), world.focus, world.caret.take());
         for text in machine.complaints.drain(..) {
             println!("{text}");
         }
@@ -276,6 +277,9 @@ impl Browser {
             self.refresh();
         }
         self.follow_focus(focus);
+        if let Some((node, at)) = caret {
+            self.move_caret(node, at);
+        }
         wishes.into_iter().for_each(|wish| self.grant(wish));
         answer
     }
@@ -313,13 +317,14 @@ impl Browser {
 
     /// O cursor vai para onde os programas o puseram.
     fn follow_focus(&mut self, wanted: Option<usize>) {
-        let writable = wanted.filter(|node| page::is_writable(&self.page.document, *node));
-        match (self.focus, writable) {
+        let wanted = wanted.filter(|node| page::takes_keys(&self.page.document, *node));
+        match (self.focus, wanted) {
             // Quem está a escrever um endereço não o perde.
             (Focus::Address | Focus::Find, _) => {}
             (Focus::Field(old), Some(new)) if old == new => {
                 let text = page::value(&self.page.document, &self.page.values, new).text;
-                if text != self.line.text() && !self.is_area() {
+                // Um número a meio, como `-`, ainda não conta para a página.
+                if text != fields::tidy(&self.page.document, new, self.line.text()) && !self.is_area() {
                     self.focus_on(Focus::Field(new));
                 }
             }
@@ -336,7 +341,7 @@ impl Browser {
         let wanted = match self.focus {
             Focus::Field(node) => Some(node),
             // Um botão também pode estar escolhido sem se escrever nele.
-            Focus::Page => known.filter(|node| !page::is_writable(&self.page.document, *node)),
+            Focus::Page => known.filter(|node| !page::takes_keys(&self.page.document, *node)),
             _ => None,
         };
         let now = (self.window.width, self.window.height, self.page.scroll);
@@ -384,6 +389,12 @@ impl Browser {
             }
             Wish::Travel(steps) => (0..steps.unsigned_abs().min(50)).for_each(|_| self.travel(steps < 0)),
             Wish::Print => self.wants_print |= self.pressed_at.take().is_some_and(|time| system::time() < time + 5000),
+            // Também só logo a seguir a um clique, que isto tapa a página.
+            Wish::Pick(node) => {
+                if self.pressed_at.is_some_and(|time| system::time() < time + 5000) {
+                    self.show_choices(node);
+                }
+            }
             Wish::Say(text) => {
                 self.said.clone_from(&text);
                 (self.status, self.is_old) = (text, true);
@@ -781,25 +792,27 @@ impl Browser {
             let node = dom::wrap(machine, target);
             Ok(dom::ask(machine, bridge, "down", &[node, x.into(), (y - BAR).into()])?.is_true())
         });
-        if is_text && is_allowed == Some(true) {
-            self.press_text(x, y);
+        if is_allowed == Some(true) {
+            match self.pointed_at(x, y).filter(|(node, is_field)| *is_field && hit.is_some_and(|hit| self.page.document.is_inside(hit, *node))) {
+                Some((node, _)) => _ = self.grab(node, x, y),
+                None if is_text => self.press_text(x, y),
+                None => {}
+            }
         }
         Next::Draw
     }
 
     /// Largou-se o botão que se tinha carregado na página.
     pub fn release_page(&mut self, x: i32, y: i32) -> Next {
-        let Some(target) = self.pressed.take() else { return Next::Nothing };
+        if self.pressed.take().is_none() {
+            return Next::Nothing;
+        }
         self.pressed_at = Some(system::time());
         let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll).filter(|_| y >= BAR);
-        let choice = Some(target).filter(|node| hit == Some(*node) && page::field(&self.page.document, *node) == Some(Field::Choice));
-        let is_allowed = self.script(|machine, bridge| {
+        self.script(|machine, bridge| {
             let node = hit.map_or(Thing::Null, |node| dom::wrap(machine, node));
             Ok(dom::ask(machine, bridge, "up", &[node, x.into(), (y - BAR).into()])?.is_true())
         });
-        if let Some(node) = choice.filter(|_| is_allowed == Some(true)) {
-            self.choose_next(node);
-        }
         Next::Draw
     }
 
@@ -836,7 +849,14 @@ impl Browser {
         let Some((name, is_ctrl)) = name_of(key) else { return true };
         self.pressed_at = Some(system::time());
         let has_shift = self.has_shift;
-        self.script(|machine, bridge| Ok(dom::ask(machine, bridge, "key", &[name[..].into(), is_ctrl.into(), has_shift.into()])?.is_true())).unwrap_or(true)
+        let caret = self.caret_units();
+        self.script(|machine, bridge| {
+            if let Some((node, at)) = caret {
+                let node = dom::wrap(machine, node);
+                dom::ask(machine, bridge, "caret", &[node, (at as f64).into()])?;
+            }
+            Ok(dom::ask(machine, bridge, "key", &[name[..].into(), is_ctrl.into(), has_shift.into()])?.is_true())
+        }).unwrap_or(true)
     }
 
     /// Largou-se uma tecla.
@@ -858,15 +878,47 @@ impl Browser {
     /// O que fica escrito num campo, ou escolhido. `data` é a letra nova, se foi uma.
     pub fn put(&mut self, node: usize, text: String, data: Option<char>) {
         if self.page.script.is_none() {
+            let text = fields::tidy(&self.page.document, node, &text);
             let on = page::value(&self.page.document, &self.page.values, node).on;
             self.page.values.insert(node, Value { text, on });
+            if self.page.styles.minds_values() {
+                self.arrange_around(self.page.scroll);
+            }
             return;
         }
+        let caret = self.caret_units().filter(|(own, _)| *own == node);
         self.script(|machine, bridge| {
             let data = data.map_or(Thing::Null, |letter| letter.to_string()[..].into());
             let node = dom::wrap(machine, node);
-            dom::ask(machine, bridge, "typed", &[node, text[..].into(), data])
+            let caret = caret.map_or(Thing::Null, |(_, at)| (at as f64).into());
+            dom::ask(machine, bridge, "typed", &[node, text[..].into(), data, caret])
         });
+    }
+
+    /// Marca ou desmarca uma opção de uma lista onde se podem escolher várias.
+    pub fn tick_option(&mut self, list: usize, option: usize, on: bool) {
+        if self.page.script.is_none() {
+            let text = page::value(&self.page.document, &self.page.values, option).text;
+            self.page.values.insert(option, Value { text, on });
+            return;
+        }
+        self.script(|machine, bridge| {
+            let (list, option) = (dom::wrap(machine, list), dom::wrap(machine, option));
+            dom::ask(machine, bridge, "marked", &[list, option, on.into()])
+        });
+    }
+
+    /// A pessoa acabou de mexer num campo: é agora que a página ouve o `change`.
+    pub fn conclude(&mut self, node: usize) {
+        self.script(|machine, bridge| {
+            let node = dom::wrap(machine, node);
+            dom::ask(machine, bridge, "concluded", &[node])
+        });
+    }
+
+    /// Escape fecha a janela da página que estiver por cima. Falso se não havia nenhuma.
+    pub fn escape(&mut self) -> bool {
+        self.script(|machine, bridge| Ok(dom::ask(machine, bridge, "escape", &[])?.is_true())) == Some(true)
     }
 
     /// A pessoa andou para trás ou para a frente sem sair da página. Falso se tiver de sair.

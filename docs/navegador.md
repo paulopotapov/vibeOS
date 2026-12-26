@@ -139,6 +139,32 @@ abrir /exemplos/jornal.html
 
 O botão Engrossar mostra que o mesmo ficheiro sabe desenhar letras finas, grossas e tudo o que há no meio. As duas letras do jornal estão ao lado dele, em `/exemplos/fraunces.woff2` e `/exemplos/caveat.woff2`: podes usá-las nas tuas páginas. Foram feitas por outras pessoas, que as deixam usar a toda a gente (`/exemplos/letras-licenca.txt`).
 
+## Formulários
+
+Os campos dos sites funcionam todos com o rato e com o teclado: texto, números, datas, horas, barras de arrastar, cores e listas.
+
+![Uma página para marcar uma festa, com o calendário aberto](imagens/navegador-campos.png)
+
+Para experimentar sem internet:
+
+```
+abrir /exemplos/festa.html
+```
+
+O convite ao lado muda enquanto escolhes. O ficheiro é teu: abre-o no Editor e faz dele o que quiseres.
+
+- **Datas e horas**: escreve os números de seguida, `31122026`, ou escolhe no calendário. As setas andam pelos dias, e `PageUp` e `PageDown` pelos meses. Os dias que o site não aceita aparecem mais claros.
+- **Barras**: arrasta, ou usa as setas.
+- **Números**: as setas para cima e para baixo somam e tiram.
+- **Cores**: escolhe no quadrado, ou escreve o código da cor.
+- **Listas onde podes escolher várias coisas**: cada clique junta uma ou tira-a.
+- **Texto comprido**: o cursor põe-se com o rato onde quiseres, e anda com as setas.
+- Alguns campos dão ideias enquanto escreves. Com as setas e `Enter` aceitas uma.
+- Se faltar alguma coisa ou um valor não servir, o navegador leva-te ao campo e diz porquê.
+- Há sites que abrem uma janela por cima da página. Enquanto ela lá está, o resto não responde. `Escape` fecha-a.
+
+Pelo terminal é igual: `escrever 3 2026-12-31` põe a data, `escrever 5 24` põe a barra em 24, e `escrever 6 Bolo, Gelo` escolhe as duas coisas na lista.
+
 ## Fotografias e imagens que se mexem
 
 Quase todos os sites guardam as fotografias num formato chamado WebP, que ocupa menos. O navegador abre-o, e as imagens animadas mexem-se.
@@ -229,7 +255,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 ## O resto do navegador
 
 - **Páginas com programas.** Muitos sites são feitos com programas que correm dentro da página (JavaScript). O vibeOS corre-os com um motor próprio, e páginas feitas com React, Vue ou jQuery funcionam.
-- **Imagens**, ligações, tabelas e formulários.
+- **Imagens**, ligações e tabelas.
 - **Procurar na página**: `Ctrl+F`.
 - **Guardar em PDF**: `Ctrl+P`.
 - **Copiar**: escolhe o texto com o rato e `Ctrl+C`.
@@ -238,6 +264,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 
 ## O que ainda falta
 
+- Enviar ficheiros teus por um formulário.
 - As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
 - As letras de línguas que se escrevem da direita para a esquerda, ou em que cada letra muda com a do lado, como o árabe.
 - Vídeo, músicas em OGG e AAC, e jogos em três dimensões.

@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>input[type=range]{color:#000;background:transparent}#time,#dtl,#month,#week{width:150px;height:20px}select[size],select[multiple]{width:60px;height:60px}body{font:16px sans-serif}div{margin:6px 0}</style>
+<div><input type=range id=range> <input type=number id=number value=5> <input type=number id=number2 min=0 max=10> <input type=color id=color value=#7c6cff></div>
+<div><input type=date id=date value=2026-12-26> <input type=time id=time value=10:30> <input type=datetime-local id=dtl value=2026-12-26T10:30></div>
+<div><input type=month id=month value=2026-12> <input type=week id=week value=2026-W52> <input type=search id=search></div>
+<div><progress id=p1 value=.4></progress> <progress id=p2></progress> <meter id=m1 value=.6></meter> <meter id=m2 value=3 max=10 low=4 high=8 optimum=9></meter></div>
+<div><select id=s1><option>Um<option>Dois mais comprido</select> <select id=s2 multiple></select> <select id=s3 size=3></select></div>
+<div><textarea id=ta>ola</textarea> <input type=range id=r2 style="width:300px"> <output id=o>x</output></div>
+<dialog id=d open>Olá</dialog>
+<div>a <span style="display:inline-block;width:20px;height:50px;vertical-align:text-top;background:red"></span> <span style="display:inline-block;width:20px;height:40px;vertical-align:text-bottom;background:red"></span></div>
+<div>a <span id=if style="display:inline-flex;background:#eee"><span style="width:20px;height:9px;background:red"></span>b</span> <span style="display:inline-flex;flex-direction:column;background:#eee"><b>um</b><b>dois</b></span> <span style="display:inline-block;background:#eee"><b style="display:block">um</b><b style="display:block">dois</b></span></div>
+<p><a href=#>menu</a><span style="display:block;position:absolute;background:red">por baixo</span> <i style="position:absolute;background:red">ao lado</i> mais texto<br><b style="display:block;position:absolute;background:red">outra</b>fim</p>
+<ul style="position:relative"><li style="display:inline-block">um<ul style="position:absolute;margin:0;background:#eee"><li>dois</ul></li> <li style="display:inline-block">três</li></ul>

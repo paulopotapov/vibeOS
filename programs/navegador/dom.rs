@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use super::audio::hall::Hall;
 use super::brush::{self, Canvas};
+use super::fields;
 use super::html::{Document, COMMENT, FRAGMENT};
 use super::http::{Cookies, Url};
 use super::js::library;
@@ -67,6 +68,8 @@ pub enum Wish {
     Say(String),
     /// Passar a página ao papel.
     Print,
+    /// Abrir o que um campo tem para se escolher.
+    Pick(usize),
 }
 
 /// A página, enquanto os programas mexem nela.
@@ -85,6 +88,8 @@ pub struct World {
     turn: u32,
     pub focus: Option<usize>,
     pub hover: Option<usize>,
+    /// Onde um programa pôs o cursor: em que campo, e quantas letras ficam para trás.
+    pub caret: Option<(usize, usize)>,
     /// Que horas eram quando os programas começaram a correr, em milésimos.
     pub time: u64,
     /// O tamanho da folha e das letras, e o que se vê dela.
@@ -154,6 +159,18 @@ impl World {
     fn touch(&mut self) {
         (self.is_old, self.is_changed) = (true, true);
         self.turn = self.turn.wrapping_add(1);
+    }
+
+    /// Um campo que passa a ter outros limites pode ter de mudar o que tem escrito.
+    fn retidy(&mut self, node: usize, name: &str) {
+        if !matches!(name, "type" | "min" | "max" | "step") || self.document.nodes[node].name != "input" {
+            return;
+        }
+        if let Some(old) = self.values.get(&node) {
+            let text = fields::tidy(&self.document, node, &old.text);
+            let on = old.on;
+            self.values.insert(node, page::Value { text, on });
+        }
     }
 
     /// Onde está um nó na folha: o retângulo que tem lá dentro tudo o que é dele.
@@ -411,8 +428,9 @@ const ATTRIBUTES: library::Methods<'static> = &[
         match attributes.iter_mut().find(|(other, _)| *other == name) {
             Some((_, old)) if *old == value => return Ok(Value::Undefined),
             Some((_, old)) => *old = value,
-            None => attributes.push((name, value)),
+            None => attributes.push((name.clone(), value)),
         }
+        page.retidy(node, &name);
         page.touch();
         Ok(Value::Undefined)
     }),
@@ -420,12 +438,13 @@ const ATTRIBUTES: library::Methods<'static> = &[
         let (node, name) = (node(machine, call, 0)?, text(machine, call, 1)?);
         let page = world(machine);
         page.document.nodes[node].attributes.retain(|(other, _)| *other != name);
+        page.retidy(node, &name);
         page.touch();
         Ok(Value::Undefined)
     }),
     ("names", 1, |machine, call| {
         let node = node(machine, call, 0)?;
-        let names = world(machine).document.nodes[node].attributes.iter().map(|(name, _)| show(name)).collect();
+        let names = world(machine).document.nodes[node].attributes.iter().map(|(name, _)| name).filter(|name| !name.starts_with(' ')).map(|name| show(name)).collect();
         Ok(machine.list(names).into())
     }),
     ("select", 3, |machine, call| {
@@ -483,12 +502,59 @@ const FIELDS: library::Methods<'static> = &[
     ("setValue", 2, |machine, call| {
         let (node, text) = (node(machine, call, 0)?, text(machine, call, 1)?);
         let page = world(machine);
+        let text = fields::tidy(&page.document, node, &text);
         let mut value = page::value(&page.document, &page.values, node);
         if value.text != text {
             value.text = text;
             page.values.insert(node, value);
             page.is_changed = true;
+            // Há folhas de estilo que olham para o que está escrito.
+            if page.styles.minds_values() {
+                page.touch();
+            }
         }
+        Ok(Value::Undefined)
+    }),
+    ("count", 2, |machine, call| {
+        // O número que um texto vale neste campo, também quando é uma data.
+        let (node, text) = (node(machine, call, 0)?, text(machine, call, 1)?);
+        let count = page::field(&world(machine).document, node).and_then(|kind| fields::count(kind, &text));
+        Ok(count.unwrap_or(f64::NAN).into())
+    }),
+    ("express", 2, |machine, call| {
+        // O contrário.
+        let node = node(machine, call, 0)?;
+        let number = machine.argument(call, 1);
+        let number = machine.to_number(&number)?;
+        let kind = page::field(&world(machine).document, node);
+        Ok(show(&kind.filter(|_| number.is_finite()).map_or(String::new(), |kind| if let Field::Moment(_) = kind { fields::text_of(kind, number, &[]) } else { number.to_string() })))
+    }),
+    ("stepped", 2, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let by = machine.argument(call, 1);
+        let by = machine.to_number(&by)?;
+        let page = world(machine);
+        let text = fields::stepped(&page.document, &page.values, node, by);
+        Ok(text.map_or(Value::Null, |text| show(&text)))
+    }),
+    ("limits", 1, |machine, call| {
+        // O menor, o maior, o passo e de onde se contam os passos.
+        let node = node(machine, call, 0)?;
+        let limits = fields::limits(&world(machine).document, node);
+        let one = |limit: Option<f64>| limit.unwrap_or(f64::NAN).into();
+        Ok(machine.list(Vec::from([one(limits.least), one(limits.most), one(limits.step), limits.base.into()])).into())
+    }),
+    ("steer", 2, |machine, call| {
+        // Um programa pôs o cursor antes desta letra.
+        let node = node(machine, call, 0)?;
+        let at = machine.argument(call, 1);
+        let at = machine.to_number(&at)?;
+        world(machine).caret = Some((node, at as usize));
+        Ok(Value::Undefined)
+    }),
+    ("pick", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        world(machine).wishes.push(Wish::Pick(node));
         Ok(Value::Undefined)
     }),
     ("on", 1, |machine, call| {

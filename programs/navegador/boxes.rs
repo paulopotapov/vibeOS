@@ -12,6 +12,7 @@ use super::css::look::{Case, Display, Look, Mark, Position, Side};
 use super::css::{dots, Looks};
 use super::html::Document;
 use super::page::{self, Field, Sizes};
+use super::selector::{Pseudo, MODAL, POPPED};
 
 /// Mais fundo do que isto não se mostra: a pilha não é infinita.
 const MAX_DEPTH: usize = 220;
@@ -72,13 +73,25 @@ struct Builder<'a> {
     looks: &'a Looks,
     sizes: &'a Sizes,
     depth: usize,
+    /// As que estão por cima da página toda, e a que se está agora a pôr lá.
+    tops: Vec<usize>,
+    top: Option<usize>,
+    /// O aspeto dela, que não é bem o que a página lhe deu.
+    shown: Option<Rc<Look>>,
 }
 
 /// As caixas da página toda.
 pub fn build(document: &Document, looks: &Looks, sizes: &Sizes) -> Option<Shape> {
     let look = looks.own.first()?.clone()?;
-    let mut builder = Builder { document, looks, sizes, depth: 0 };
-    let parts = builder.children(0, &look, None);
+    let mut builder = Builder { document, looks, sizes, depth: 0, tops: Vec::new(), top: None, shown: None };
+    let mut parts = builder.children(0, &look, None);
+    // As que se abriram por último ficam por cima, e uma pode estar dentro de outra.
+    let turn = |node: &usize| document.nodes[*node].attribute(MODAL).or(document.nodes[*node].attribute(POPPED)).and_then(|turn| turn.parse::<u32>().ok());
+    while let Some((at, node)) = builder.tops.iter().copied().enumerate().min_by_key(|(_, node)| turn(node)) {
+        builder.tops.remove(at);
+        builder.top = Some(node);
+        builder.over(node, &mut parts);
+    }
     Some(shape(0, None, look, parts))
 }
 
@@ -137,6 +150,27 @@ fn gather(node: usize, link: Option<usize>, look: &Rc<Look>, parts: Vec<Part>) -
 }
 
 impl Builder<'_> {
+    /// Uma janela da página, por cima de tudo o resto, e o que tapa o que está por trás dela.
+    fn over(&mut self, node: usize, parts: &mut Vec<Part>) {
+        let raised = |look: &Rc<Look>| {
+            let mut look = (**look).clone();
+            look.level = Some(i32::MAX);
+            Rc::new(look)
+        };
+        let Some(Some(look)) = self.looks.own.get(node) else { return };
+        let trims = self.looks.trims.get(&node).into_iter().flatten();
+        if let Some((_, back)) = trims.into_iter().find(|(pseudo, look)| *pseudo == Pseudo::Backdrop && look.display != Display::None) {
+            let mut own = shape(node, None, raised(back), Vec::new());
+            own.is_loose = true;
+            parts.push(place(own));
+        }
+        let mut inside = Vec::new();
+        let inner = raised(look);
+        self.shown = Some(inner.clone());
+        self.part(node, &inner, None, &mut 1, &mut inside);
+        parts.append(&mut inside);
+    }
+
     fn children(&mut self, node: usize, look: &Rc<Look>, link: Option<usize>) -> Vec<Part> {
         let mut parts = Vec::new();
         self.extra(node, link, true, &mut parts);
@@ -181,7 +215,7 @@ impl Builder<'_> {
             words(&element.text, &look, node, link, parts);
             return;
         }
-        let Some(look) = self.looks.own[node].clone() else { return };
+        let Some(look) = self.shown.take().or_else(|| self.looks.own[node].clone()) else { return };
         if look.display == Display::None {
             return;
         }
@@ -191,7 +225,13 @@ impl Builder<'_> {
             "wbr" => return parts.push(Part::Bit(Bit::Chance)),
             _ => {}
         }
-        if element.name == "button" && self.is_rich(node, &look) {
+        if element.attribute(MODAL).or(element.attribute(POPPED)).is_some() && self.top != Some(node) {
+            self.tops.push(node);
+            return;
+        }
+        // Uma caixa de marcar sem o aspeto do costume é uma caixa como as outras.
+        let is_bare = look.is_bare && matches!(page::field(document, node), Some(Field::Check | Field::Radio));
+        if is_bare || element.name == "button" && self.is_rich(node, &look) {
             let inside = self.children(node, &look, Some(node));
             let mut own = shape(node, Some(node), look, inside);
             own.is_button = true;

@@ -6,6 +6,12 @@ use alloc::vec::Vec;
 
 use super::html::Document;
 use super::page::{self, Field, Values};
+use super::fields;
+
+/// As marcas de uma etiqueta que está por cima da página toda: uma janela que não deixa mexer
+/// no resto, e um balão. Com um espaço no nome, nenhuma página os pode escrever.
+pub const MODAL: &str = " modal";
+pub const POPPED: &str = " popped";
 
 /// O que não está no texto da página: onde está o cursor, por cima de quê está o rato e o que
 /// os campos têm.
@@ -32,7 +38,18 @@ pub enum Pseudo {
     None,
     Before,
     After,
+    /// O que um campo vazio diz que se escreva nele.
+    Hint,
+    /// O caminho de uma barra, o que já está cheio dele, e o que se agarra.
+    Track,
+    Fill,
+    Thumb,
+    /// O que tapa a página por trás de uma janela dela.
+    Backdrop,
 }
+
+/// Quantos há.
+pub const PSEUDOS: usize = Pseudo::Backdrop as usize + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Link {
@@ -68,6 +85,17 @@ enum Part {
     Focus,
     FocusWithin,
     Hover,
+    /// Um campo que tem, ou não, o que a página pede.
+    Right(bool),
+    /// Entre o menor e o maior que se aceita, ou fora disso.
+    Within(bool),
+    /// Está vazio, a mostrar o que se deve escrever nele.
+    Blank,
+    /// Uma barra que não diz até onde vai.
+    Unsure,
+    /// Uma janela da página que está por cima do resto.
+    Modal,
+    Popped,
     Pseudo(Pseudo),
     /// Os que nunca acontecem aqui, como `:visited`.
     Never,
@@ -117,6 +145,11 @@ impl Path {
     /// Pode deixar de servir quando o rato ou o cursor mudam de sítio.
     pub fn is_fickle(&self) -> bool {
         self.0.iter().flat_map(|(_, parts)| parts).any(Part::is_fickle)
+    }
+
+    /// Pode deixar de servir quando se escreve num campo.
+    pub fn minds_values(&self) -> bool {
+        self.0.iter().flat_map(|(_, parts)| parts).any(Part::minds_values)
     }
 
     /// Se o rato ou o cursor chegarem a este nó, ou saírem dele, pode mudar alguma coisa.
@@ -258,7 +291,29 @@ impl Part {
             Part::Focus => now.focus == Some(index),
             Part::FocusWithin => now.focus.is_some_and(|focus| document.is_inside(focus, index)),
             Part::Hover => now.hover.is_some_and(|hover| document.is_inside(hover, index)),
+            Part::Right(wanted) => match now.values {
+                Some(values) if page::field(document, index).is_some() => fields::is_right(document, values, index) == *wanted,
+                Some(values) if matches!(&node.name[..], "form" | "fieldset") => document.inside(index).into_iter().all(|inner| fields::is_right(document, values, inner)) == *wanted,
+                _ => false,
+            },
+            Part::Within(wanted) => now.values.is_some_and(|values| fields::is_in_range(document, values, index) == Some(*wanted)),
+            Part::Blank => {
+                let has_hint = page::field(document, index).is_some_and(Field::is_text) && node.attribute("placeholder").is_some();
+                has_hint && now.values.is_some_and(|values| page::value(document, values, index).text.is_empty())
+            }
+            Part::Unsure => node.name == "progress" && node.attribute("value").is_none(),
+            Part::Modal => node.attribute(MODAL).is_some(),
+            Part::Popped => node.attribute(POPPED).is_some(),
             Part::Never | Part::Pseudo(_) => false,
+        }
+    }
+
+    /// Depende do que os campos têm escrito.
+    fn minds_values(&self) -> bool {
+        match self {
+            Part::Right(_) | Part::Within(_) | Part::Blank => true,
+            Part::Is(inside) | Part::Where(inside) | Part::Not(inside) | Part::Has(inside) => inside.0.iter().any(Path::minds_values),
+            _ => false,
         }
     }
 }
@@ -427,6 +482,11 @@ impl Reader<'_> {
         match &name[..] {
             "before" => return Some(Part::Pseudo(Pseudo::Before)),
             "after" => return Some(Part::Pseudo(Pseudo::After)),
+            "placeholder" | "-webkit-input-placeholder" if is_element => return Some(Part::Pseudo(Pseudo::Hint)),
+            "-webkit-slider-runnable-track" | "-webkit-progress-bar" | "-webkit-meter-bar" => return Some(Part::Pseudo(Pseudo::Track)),
+            "-webkit-progress-value" | "-webkit-meter-optimum-value" => return Some(Part::Pseudo(Pseudo::Fill)),
+            "-webkit-slider-thumb" => return Some(Part::Pseudo(Pseudo::Thumb)),
+            "backdrop" => return Some(Part::Pseudo(Pseudo::Backdrop)),
             _ if is_element => {
                 if self.eat('(') {
                     let (_, rest) = self.rest.split_once(')')?;
@@ -454,8 +514,15 @@ impl Reader<'_> {
             "defined" => Part::Any,
             "hover" => Part::Hover,
             "focus-within" => Part::FocusWithin,
-            "active" | "visited" | "target" | "first-line" | "first-letter" | "invalid" | "valid"
-            | "placeholder-shown" | "indeterminate" | "autofill" | "fullscreen" | "modal" | "popover-open" | "host" => Part::Never,
+            "valid" => Part::Right(true),
+            "invalid" => Part::Right(false),
+            "in-range" => Part::Within(true),
+            "out-of-range" => Part::Within(false),
+            "placeholder-shown" => Part::Blank,
+            "indeterminate" => Part::Unsure,
+            "modal" => Part::Modal,
+            "popover-open" => Part::Popped,
+            "active" | "visited" | "target" | "first-line" | "first-letter" | "autofill" | "fullscreen" | "host" | "user-invalid" | "user-valid" => Part::Never,
             _ => Part::Empty,
         };
         if !self.eat('(') {

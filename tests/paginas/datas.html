@@ -1,0 +1,57 @@
+<!doctype html><title>Datas, barras, cores e janelas</title>
+<form id=f><input id=d type=date name=d value=2026-12-26 min=2026-01-01 max=2026-12-31><input id=h type=time name=h value=10:30><input id=j type=datetime-local name=j value="2026-12-26 10:30">
+<input id=m type=month name=m value=2026-12><input id=s type=week name=s value=2026-W52><input id=n type=number name=n value=3 min=1 max=10 step=2><input id=b type=range name=b min=0 max=10 step=3 value=7><input id=c type=color name=c value=#FF8800>
+<select id=l multiple name=l><option selected>a<option>b<option selected>c</select></form>
+<progress id=p value=3 max=4></progress><progress id=p2></progress><meter id=g min=0 max=10 low=3 high=7 value=12></meter>
+<dialog id=w><p>Olá</p><button id=ok autofocus>Ok</button></dialog><dialog id=w2><button id=ok2>Ok</button></dialog>
+<div id=pop popover>Balão <button id=dentro>x</button></div><div id=pop2 popover=manual>Outro</div><button id=abre popovertarget=pop>Abrir</button><button id=fecha popovertarget=pop popovertargetaction=hide>Fechar</button><button id=cmd commandfor=w command=show-modal>Janela</button>
+<dialog id=w3><form method=dialog><button id=sim value=sim>Sim</button></form></dialog>
+<script>
+const diz = (...all) => console.log(all.map(one => typeof one === "string" ? one : typeof one === "number" ? String(one) : JSON.stringify(one) ?? String(one)).join(" "));
+const $ = name => document.getElementById(name);
+const tenta = work => { try { return work(); } catch (error) { return error.name; } };
+const campos = ["d", "h", "j", "m", "s", "n", "b", "c"];
+diz("dados", [...new FormData($("f"))].map(pair => pair.join("=")).join("&"));
+for (const nome of campos) diz(nome, $(nome).type, $(nome).value, $(nome).valueAsNumber, tenta(() => $(nome).valueAsDate), $(nome).defaultValue);
+for (const nome of campos) diz("sobe", nome, tenta(() => { $(nome).stepUp(); return $(nome).value; }), tenta(() => { $(nome).stepDown(2); return $(nome).value; }));
+for (const [nome, texto] of [["d", "2026-02-30"], ["d", "2024-02-29"], ["d", "26/12/2026"], ["h", "25:00"], ["h", "23:59:59"], ["h", "07:05:00"], ["j", "2026-01-02T03:04:05.5"], ["j", "2026-01-02"], ["m", "2026-13"], ["m", "0999-01"], ["s", "2026-W54"], ["s", "2020-W53"], ["n", "abc"], ["n", "1e2"], ["n", " 4"], ["n", "-"], ["b", "100"], ["b", "x"], ["b", "4.4"], ["b", "-3"], ["c", "#ABCDEF"], ["c", "red"], ["c", "#fff"]]) {
+  $(nome).value = texto;
+  diz("escreve", nome, texto, "→", $(nome).value);
+}
+$("d").valueAsNumber = 0; diz("número", $("d").value);
+$("d").valueAsDate = new Date(Date.UTC(2000, 1, 29)); diz("data", $("d").value);
+$("m").valueAsDate = new Date(Date.UTC(2000, 1, 29)); diz("mês", $("m").value, $("m").valueAsNumber);
+$("s").valueAsNumber = 0; diz("semana", $("s").value);
+$("h").valueAsNumber = 3723000; diz("hora", $("h").value);
+diz("não dá", tenta(() => { $("c").valueAsNumber = 1; }), tenta(() => $("c").stepUp()));
+const mal = nome => { const estado = $(nome).validity; return ["badInput", "rangeOverflow", "rangeUnderflow", "stepMismatch", "valueMissing", "valid"].filter(kind => estado[kind]).join(","); };
+for (const [nome, texto] of [["d", "2025-12-31"], ["d", "2027-01-01"], ["d", "2026-06-01"], ["n", "4"], ["n", "11"], ["n", "0"], ["n", "5"], ["n", ""]]) { $(nome).value = texto; diz("vale", nome, texto, mal(nome), $(nome).matches(":invalid"), $(nome).matches(":out-of-range")); }
+$("d").required = true; $("d").value = ""; diz("vazia", mal("d"), $("d").matches(":placeholder-shown"));
+$("b").min = 5; diz("mudou o mínimo", $("b").value); $("b").max = 6; $("b").step = "any"; $("b").value = 5.25; diz("qualquer", $("b").value);
+$("c").type = "text"; diz("passou a texto", $("c").value); $("c").type = "date"; diz("passou a data", [$("c").value]);
+diz("barras", $("p").value, $("p").max, $("p").position, $("p2").position, $("p2").value, $("p2").matches(":indeterminate"), $("g").value, $("g").min, $("g").max, $("g").low, $("g").high, $("g").optimum);
+diz("lista", $("l").type, $("l").selectedOptions.length, $("l").selectedIndex, $("l").size);
+$("n").value = "123"; diz("cursor", tenta(() => $("n").setSelectionRange(0, 1)), $("n").selectionStart);
+
+const mais = [];
+const ouve = (nome, ...tipos) => tipos.forEach(tipo => $(nome).addEventListener(tipo, event => (event.cancelable || tipo.startsWith("before") ? diz : (...all) => mais.push(all.join(" ")))(tipo, nome, event.newState ?? "", event.oldState ?? "", event.cancelable, event.bubbles)));
+ouve("w", "beforetoggle", "toggle", "close", "cancel"); ouve("pop", "beforetoggle", "toggle"); ouve("w3", "close");
+const estado = () => diz("estado", $("w").open, $("w").matches(":modal"), $("w2").matches(":modal"), $("pop").matches(":popover-open"), $("pop2").matches(":popover-open"), document.activeElement.id || document.activeElement.tagName);
+$("n").focus(); estado();
+$("w").showModal(); estado();
+diz("outra vez", tenta(() => $("w").showModal()), $("w").getAttributeNames().join());
+$("w2").showModal(); estado();
+$("w2").close("dois"); diz("volta", $("w2").returnValue); estado();
+$("w").close(); estado();
+$("w").show(); diz("aberta sem tapar", tenta(() => $("w").showModal()), $("w").matches(":modal")); $("w").close();
+diz("fora", tenta(() => document.createElement("dialog").showModal()), tenta(() => $("n").showPopover()));
+setTimeout(() => {
+  diz("balões"); $("pop").showPopover(); $("pop2").showPopover(); estado();
+  diz("alterna", $("pop").togglePopover(), $("pop").togglePopover(), $("pop").togglePopover(true)); $("pop2").hidePopover(); estado();
+  $("fecha").click(); estado(); $("abre").click(); estado(); $("abre").click(); estado();
+  $("cmd").click(); estado(); $("w").close();
+  $("w3").showModal(); estado(); $("sim").click(); diz("resposta", $("w3").open, $("w3").returnValue);
+  diz("cópia", $("w").cloneNode().outerHTML, $("pop").popover, $("pop2").popover, $("n").popover);
+}, 50);
+setTimeout(() => { $("pop").remove(); diz("estilo", getComputedStyle($("w")).display, getComputedStyle($("pop2")).display); mais.sort().forEach(one => diz(one)); diz("fim"); }, 120);
+</script>

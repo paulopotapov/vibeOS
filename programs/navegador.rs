@@ -25,6 +25,12 @@ mod crc;
 mod css;
 #[path = "navegador/dom.rs"]
 mod dom;
+#[path = "navegador/entries.rs"]
+mod entries;
+#[path = "navegador/fields.rs"]
+mod fields;
+#[path = "navegador/forms.rs"]
+mod forms;
 #[path = "navegador/html.rs"]
 mod html;
 #[path = "../src/http.rs"]
@@ -75,6 +81,8 @@ mod orders;
 mod page;
 #[path = "navegador/painter.rs"]
 mod painter;
+#[path = "navegador/popup.rs"]
+mod popup;
 #[path = "navegador/press.rs"]
 mod press;
 #[path = "navegador/print.rs"]
@@ -121,6 +129,7 @@ use core::cell::RefCell;
 use board::Board;
 use css::look::Cursor;
 use css::{Sheet, Styles};
+use entries::Entry;
 use html::Document;
 use http::{Response, Session, Stream, Url};
 use keys::Key;
@@ -129,6 +138,7 @@ use orders::Pending;
 use page::{colors, Area, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
 use painter::Painter;
 use picture::Picture;
+use popup::Popup;
 use reader::Numbers;
 use scripts::{Script, Trip};
 use sheets::{Image, Ready};
@@ -235,6 +245,8 @@ struct Page {
     has_programs: bool,
     document: Document,
     values: Values,
+    /// Que linha está em cima nas caixas de texto e nas listas que têm mais do que se vê.
+    rolls: BTreeMap<usize, i32>,
     styles: Styles,
     /// Podem faltar folhas de estilo que se pediram depois de a página chegar.
     wants_sheets: bool,
@@ -280,6 +292,7 @@ impl Page {
             place,
             document,
             values: Values::new(),
+            rolls: BTreeMap::new(),
             styles: Styles::default(),
             wants_sheets: false,
             layout: Layout::default(),
@@ -444,6 +457,9 @@ struct Browser {
     /// Aquilo em que uma ordem do terminal acabou de mexer, e até quando fica marcado.
     glow: Option<(usize, u64)>,
     pending: Option<Pending>,
+    /// O que se está a fazer num campo, e o balão que ele abriu.
+    entry: Entry,
+    popup: Option<Popup>,
     /// Quantas páginas já se abriram.
     visits: u32,
     /// O último recado de uma página, dos que ela mostra numa janela.
@@ -661,6 +677,8 @@ impl Browser {
             wants_print: false,
             glow: None,
             pending: None,
+            entry: Entry::default(),
+            popup: None,
             visits: 0,
             said: String::new(),
             sheets: Vec::new(),
@@ -809,6 +827,7 @@ impl Browser {
     /// A página é outra: o que estava debaixo do rato já não existe.
     fn lift_pointer(&mut self) {
         (self.hover, self.felt, self.is_felt, self.pressed) = (None, (None, None), false, None);
+        (self.entry, self.popup) = (Entry::default(), None);
     }
 
     /// Vê por cima de que é que está o rato, e se isso ou o cursor mudam o aspeto da página.
@@ -816,7 +835,14 @@ impl Browser {
         let (width, bar) = (self.window.width, BAR);
         let spot = self.pointer.filter(|(x, y)| *y >= bar && *x < width - SCROLL).map(|(x, y)| (x, y - bar + self.page.scroll));
         let layout = &self.page.layout;
+        // O que está debaixo de um balão não dá por nada.
+        let is_covered = self.pointer.is_some_and(|(x, y)| self.popup.as_ref().is_some_and(|popup| popup.has(x, y)));
+        let spot = spot.filter(|_| !is_covered);
+        let old = self.hover;
         self.hover = spot.and_then(|(x, y)| page::at(&self.page.document, layout, x, y));
+        // As setas de um campo de números só se veem com o rato em cima.
+        let has_arrows = |node: Option<usize>| node.is_some_and(|node| page::field(&self.page.document, node) == Some(Field::Number));
+        self.is_old |= self.hover != old && (has_arrows(old) || has_arrows(self.hover));
         let is_text = || spot.and_then(|(x, y)| page::top(layout, x, y)).is_some_and(|item| matches!(item.kind, Kind::Text { .. }));
         let look = self.hover.and_then(|node| layout.looks.get(node)?.as_ref());
         let shape = match look.map_or(Cursor::Auto, |look| look.letters.cursor) {
@@ -904,7 +930,11 @@ impl Browser {
     fn scroll_by(&mut self, amount: i32) {
         self.is_felt = false;
         let last = (self.page.layout.height - (self.window.height - BAR)).max(0);
+        let old = self.page.scroll;
         self.page.scroll = self.page.scroll.saturating_add(amount).clamp(0, last);
+        if self.page.scroll != old {
+            self.close_popup();
+        }
         self.page.layout.hold(self.page.scroll);
     }
 
@@ -966,12 +996,12 @@ impl Browser {
     }
 
     fn painter(&self) -> Painter<'_> {
-        Painter { window: Board::screen(&self.window), page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }
+        Painter { window: Board::screen(&self.window), page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node), hover: self.hover, entry: &self.entry }
     }
 
     /// Pinta só este bocado da folha. Falso se houver algo por cima dela, e tiver de ser tudo.
     fn draw_part(&mut self, area: Area) -> bool {
-        if self.shows_numbers || self.glow.is_some() || self.focus == Focus::Find || !self.status.is_empty() || self.hint.is_some() || self.page.layout.is_misty() {
+        if self.shows_numbers || self.popup.is_some() || self.glow.is_some() || self.focus == Focus::Find || !self.status.is_empty() || self.hint.is_some() || self.page.layout.is_misty() {
             return false;
         }
         let view = Area { x: 0, y: BAR, w: self.window.width - SCROLL, h: self.window.height - BAR };
@@ -989,6 +1019,7 @@ impl Browser {
             self.number_things();
         }
         self.wet = None;
+        self.check_popup();
         self.painter().page();
         let window = &self.window;
         window.fill(0, 0, window.width, BAR, PANEL);
@@ -1032,6 +1063,7 @@ impl Browser {
         } else if let Some(hint) = &self.hint {
             draw_status(window, hint);
         }
+        self.draw_popup();
         window.show();
     }
 
@@ -1043,6 +1075,10 @@ impl Browser {
             Focus::Page => String::new(),
             Focus::Find => self.search.wanted.clone(),
         });
+        match focus {
+            Focus::Field(node) => self.begin_entry(node),
+            _ => self.close_popup(),
+        }
     }
 
     /// Vai buscar e mostra uma página nova, a partir do sítio com este nome.
@@ -1307,11 +1343,14 @@ impl Browser {
         }
     }
 
-    fn press_field(&mut self, node: usize) -> Next {
+    /// `spot` é o sítio do rato, se foi mesmo no campo que se carregou.
+    fn press_field(&mut self, node: usize, spot: Option<(i32, i32)>) -> Next {
         let document = &self.page.document;
         let Some(kind) = page::field(document, node) else { return Next::Nothing };
+        if document.is_disabled(node) {
+            return Next::Nothing;
+        }
         match kind {
-            Field::Text | Field::Secret | Field::Area => self.focus_on(Focus::Field(node)),
             Field::Check => {
                 let value = page::value(document, &self.page.values, node);
                 self.page.values.insert(node, Value { on: !value.on, ..value });
@@ -1322,28 +1361,24 @@ impl Browser {
                 page::choose(document, &mut self.page.values, node);
                 self.arrange_around(self.page.scroll);
             }
-            Field::Choice => self.choose_next(node),
             Field::Submit => return self.submit_from(node, Some(node)),
             Field::Button => self.status = String::from("Este botão não faz nada: a página não diz o quê."),
-            Field::Hidden => {}
+            _ => match spot {
+                Some((x, y)) => _ = self.grab(node, x, y),
+                None if page::takes_keys(document, node) => self.focus_on(Focus::Field(node)),
+                None => {}
+            },
         }
         Next::Draw
     }
 
-    /// Cada clique numa escolha passa à opção seguinte.
-    fn choose_next(&mut self, node: usize) {
-        let options = page::options(&self.page.document, node);
-        let now = page::value(&self.page.document, &self.page.values, node).text;
-        let place = options.iter().position(|(_, value)| *value == now).unwrap_or(0);
-        if let Some((_, next)) = options.get((place + 1) % options.len().max(1)) {
-            self.put(node, next.clone(), None);
-        }
-    }
-
     /// O próximo campo onde se pode escrever.
     fn next_field(&mut self) {
-        let writable = |node: &usize| page::is_writable(&self.page.document, *node);
-        let fields: Vec<(usize, i32)> = self.page.layout.items.iter().filter_map(|item| Some((item.node?, item.y))).filter(|(node, _)| writable(node)).collect();
+        let document = &self.page.document;
+        // Com uma janela da página aberta, só se anda pelos campos dela.
+        let modal = page::modal(document);
+        let is_free = |node: &usize| page::takes_keys(document, *node) && modal.is_none_or(|modal| document.is_inside(*node, modal));
+        let fields: Vec<(usize, i32)> = self.page.layout.items.iter().filter(|item| matches!(item.kind, Kind::Field(_))).filter_map(|item| Some((item.node?, item.y))).filter(|(node, _)| is_free(node)).collect();
         let now = match self.focus {
             Focus::Field(node) => fields.iter().position(|(other, _)| *other == node).map_or(0, |at| at + 1),
             _ => 0,
@@ -1369,6 +1404,23 @@ impl Browser {
         }
         self.status.clear();
         self.pressed_at = Some(system::time());
+        if let Some(popup) = &mut self.popup {
+            if popup.has(x, y) {
+                let outcome = popup.press(x, y);
+                self.take_outcome(outcome);
+                return Next::Draw;
+            }
+            let node = popup.node;
+            // Carregar outra vez no campo fecha o que ele abriu.
+            let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll).filter(|_| y >= BAR);
+            let is_own = hit.is_some_and(|hit| self.page.document.is_inside(hit, node));
+            if !is_own || !popup.is_hint() {
+                self.close_popup();
+            }
+            if is_own && !matches!(page::field(&self.page.document, node), Some(Field::Text | Field::Moment(_))) {
+                return Next::Draw;
+            }
+        }
         if y < BAR {
             match (0..BUTTONS.len()).find(|index| (button_x(*index)..button_x(*index) + 32).contains(&x)) {
                 Some(0) => self.travel(true),
@@ -1393,7 +1445,10 @@ impl Browser {
         }
         self.focus = Focus::Page;
         match self.pointed_at(x, y) {
-            Some((node, true)) => self.press_field(node),
+            Some((node, true)) => {
+                let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll);
+                self.press_field(node, hit.filter(|hit| self.page.document.is_inside(*hit, node)).map(|_| (x, y)))
+            }
             Some((node, false)) if self.page.document.nodes[node].name == "summary" => {
                 self.unfold(node);
                 Next::Draw
@@ -1412,13 +1467,13 @@ impl Browser {
         let mut at = page::at(document, &self.page.layout, x, y - BAR + self.page.scroll);
         while let Some(node) = at {
             let element = &document.nodes[node];
-            if page::field(document, node).is_some_and(|field| field != Field::Hidden) {
+            if page::field(document, node).is_some_and(Field::is_live) {
                 return Some((node, true));
             }
             // O texto ao lado de um campo também serve para lhe acertar.
             if element.name == "label" {
                 let wanted = element.attribute("for");
-                let is_it = |other: &usize| page::field(document, *other).is_some_and(|field| field != Field::Hidden) && (wanted.is_none() || document.nodes[*other].attribute("id") == wanted);
+                let is_it = |other: &usize| page::field(document, *other).is_some_and(Field::is_live) && (wanted.is_none() || document.nodes[*other].attribute("id") == wanted);
                 return document.inside(if wanted.is_some() { 0 } else { node }).into_iter().find(is_it).map(|field| (field, true));
             }
             if element.name == "a" && element.attribute("href").is_some() || element.name == "summary" {
@@ -1491,7 +1546,7 @@ impl Browser {
             }
         } else {
             match self.pointed_at(x, y) {
-                Some((node, true)) if matches!(page::field(&self.page.document, node), Some(Field::Text | Field::Secret | Field::Area)) => {
+                Some((node, true)) if matches!(page::field(&self.page.document, node), Some(Field::Text | Field::Secret | Field::Area | Field::Number)) => {
                     self.focus_on(Focus::Field(node));
                     names.extend([abi::PASTE_LABEL, ""]);
                 }
@@ -1556,6 +1611,10 @@ impl Browser {
 
     fn key(&mut self, key: Key) -> Next {
         let view = self.window.height - BAR;
+        if let Some(outcome) = self.popup.as_mut().and_then(|popup| popup.key(key)) {
+            self.take_outcome(outcome);
+            return Next::Draw;
+        }
         // Estas são do navegador, e as outras são primeiro dos programas da página.
         if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n')) && !self.offer(key) {
             return Next::Draw;
@@ -1571,6 +1630,7 @@ impl Browser {
             Key::Ctrl('m') => self.mute(),
             Key::Up if self.focus == Focus::Find => self.next_found(false),
             Key::Tab => self.next_field(),
+            Key::Escape if self.escape() => {}
             Key::Escape => {
                 self.search = Search::default();
                 self.focus = Focus::Page;
@@ -1595,6 +1655,10 @@ impl Browser {
             }
             Key::Enter if !self.is_area() => {
                 let Focus::Field(node) = self.focus else { return Next::Nothing };
+                // Nestes, abre o que há para escolher.
+                if matches!(page::field(&self.page.document, node), Some(Field::Choice | Field::Color)) && self.show_choices(node) {
+                    return Next::Draw;
+                }
                 return if self.confirm(node) { Next::Draw } else { self.submit_from(node, None) };
             }
             key if self.focus != Focus::Page => self.write(key),
@@ -1624,21 +1688,15 @@ impl Browser {
 
     /// Escreve na barra ou no campo onde se está.
     fn write(&mut self, key: Key) {
-        if self.is_area() {
-            // Numa caixa de texto só se escreve no fim.
-            let Focus::Field(node) = self.focus else { return };
-            let mut text = page::value(&self.page.document, &self.page.values, node).text;
-            let letter = match key {
-                Key::Char(letter) => Some(letter),
-                Key::Enter => Some('\n'),
-                Key::Backspace => None,
-                _ => return,
-            };
-            match letter {
-                Some(letter) => text.push(letter),
-                None => drop(text.pop()),
+        if let Focus::Field(node) = self.focus {
+            // As setas para cima e para baixo não têm aqui nada para fazer.
+            if self.write_entry(node, key) || matches!(key, Key::Up | Key::Down) {
+                return;
             }
-            return self.put(node, text, letter);
+            let most = self.page.document.nodes[node].attribute("maxlength").and_then(|most| most.trim().parse::<usize>().ok());
+            if matches!(key, Key::Char(_)) && most.is_some_and(|most| self.line.text().encode_utf16().count() >= most) {
+                return;
+            }
         }
         if matches!(key, Key::Ctrl('c')) {
             return;
@@ -1651,6 +1709,9 @@ impl Browser {
             let text = self.line.text().to_string();
             if text != page::value(&self.page.document, &self.page.values, node).text {
                 self.put(node, text, if let Key::Char(letter) = key { Some(letter) } else { None });
+                if page::field(&self.page.document, node) == Some(Field::Text) {
+                    self.offer_ideas(node, false);
+                }
             }
         }
     }
@@ -1685,7 +1746,8 @@ impl Browser {
             let next_face = self.page.styles.book.next();
             let is_loading = next_face.is_some() || !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()) })) else {
+            let repeat = self.repeat_entry();
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat) })) else {
                 if !self.is_felt {
                     self.feel();
                 }
@@ -1739,13 +1801,21 @@ impl Browser {
                 abi::EVENT_PRESS => self.click(a, b),
                 abi::EVENT_DRAG if self.pressed.is_some() => {
                     (self.pointer, self.is_felt) = (Some((a, b)), false);
+                    self.drag_entry(a, b);
                     if self.selecting { self.select_to(a, b) } else { Next::Nothing }
                 }
+                abi::EVENT_DRAG if self.drag_entry(a, b) => Next::Draw,
                 abi::EVENT_DRAG if self.selecting => self.select_to(a, b),
                 abi::EVENT_DRAG => self.drag(b),
                 abi::EVENT_POINT => {
                     (self.pointer, self.is_felt) = (Some((a, b)).filter(|(x, y)| (*x, *y) != (-1, -1)), false);
-                    Next::Nothing
+                    match self.popup.as_mut().filter(|popup| popup.has(a, b)) {
+                        Some(popup) => {
+                            popup.point(b);
+                            Next::Draw
+                        }
+                        None => Next::Nothing,
+                    }
                 }
                 abi::EVENT_MENU => {
                     self.status.clear();
@@ -1755,13 +1825,16 @@ impl Browser {
                 abi::EVENT_CHOSEN => self.chosen(a as usize),
                 abi::EVENT_RELEASE => {
                     (self.dragging, self.selecting) = (None, false);
+                    self.drop_entry();
                     self.release_page(a, b)
                 }
+                abi::EVENT_WHEEL if self.wheel_entry(a) => Next::Draw,
                 abi::EVENT_WHEEL => {
                     self.scroll_by(-a * STEP);
                     Next::Draw
                 }
                 abi::EVENT_RESIZED => {
+                    self.close_popup();
                     self.arrange();
                     Next::Draw
                 }

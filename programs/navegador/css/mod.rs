@@ -18,7 +18,7 @@ pub mod veil;
 use super::faces::{Book, Kit};
 use super::html::Document;
 use super::page::colors;
-use super::selector::{Now, Path, Pseudo, Selector};
+use super::selector::{Now, Path, Pseudo, Selector, PSEUDOS};
 use look::{Display, Letters, Look, Names};
 use moves::{Ease, Moves, Told, Track};
 use values::{function, length, parts, plain, words, Length, Units};
@@ -607,6 +607,8 @@ struct Index {
     others: Vec<u32>,
     /// As que dependem de onde está o rato ou o cursor.
     fickle: Vec<u32>,
+    /// Alguma depende do que os campos têm escrito.
+    minds_values: bool,
 }
 
 /// O aspeto de cada nó da página. Os que não se veem não têm nenhum.
@@ -616,6 +618,8 @@ pub struct Looks {
     pub own: Vec<Option<Rc<Look>>>,
     pub before: BTreeMap<usize, Rc<Look>>,
     pub after: BTreeMap<usize, Rc<Look>>,
+    /// O que a página diz dos bocados de um campo.
+    pub trims: BTreeMap<usize, Vec<(Pseudo, Rc<Look>)>>,
     /// O tamanho das letras da página, para quem o usa como medida.
     pub root: f32,
     /// Quantos pontos do ecrã vale um da página.
@@ -809,6 +813,7 @@ impl Styles {
                 };
                 let entry = index.entries.len() as u32;
                 index.entries.push(Entry { sheet: number as u32, rule: at as u32, rank: (layer, rule.weight, entry) });
+                index.minds_values |= rule.path.minds_values();
                 if rule.path.is_fickle() {
                     index.fickle.push(entry);
                 }
@@ -830,10 +835,15 @@ impl Styles {
         rules.map(|entry| &self.sheets[entry.sheet as usize].rules[entry.rule as usize]).any(|rule| nodes.iter().any(|node| rule.path.minds(document, *node)))
     }
 
+    /// Se o que se escreve num campo pode mudar o aspeto de alguma coisa.
+    pub fn minds_values(&self) -> bool {
+        self.index.minds_values
+    }
+
     /// As regras que servem a este nó, da menos para a mais importante.
-    fn matched(&self, document: &Document, node: usize, now: Now<'_>) -> [Vec<u32>; 3] {
+    fn matched(&self, document: &Document, node: usize, now: Now<'_>) -> [Vec<u32>; PSEUDOS] {
         let element = &document.nodes[node];
-        let mut found = [Vec::new(), Vec::new(), Vec::new()];
+        let mut found = [const { Vec::new() }; PSEUDOS];
         let mut look = |list: &[u32]| {
             for entry in list {
                 let Entry { sheet, rule, .. } = self.index.entries[*entry as usize];
@@ -945,15 +955,15 @@ impl Styles {
         let mut kept = Vec::new();
         let mut waiting: Vec<(usize, Rc<Look>, Sight)> = document.nodes[top].children.iter().rev().map(|child| (*child, first.clone(), Sight::Seen)).collect();
         if top != 0 {
-            let [_, before, after] = self.matched(document, top, now);
-            self.extras(top, [before, after], &first, looks, moves, view);
+            let [_, extras @ ..] = self.matched(document, top, now);
+            self.extras(top, extras, &first, looks, moves, view);
         }
         while let Some((node, parent, sight)) = waiting.pop() {
             let element = &document.nodes[node];
             if element.name.is_empty() || element.name.starts_with('#') {
                 continue;
             }
-            let [own, before, after] = self.matched(document, node, now);
+            let [own, extras @ ..] = self.matched(document, node, now);
             let inline = element.attribute("style").unwrap_or("");
             let hints = hints(document, node);
             let is_common = inline.is_empty() && hints.is_empty();
@@ -983,14 +993,14 @@ impl Styles {
             }
             let root = looks.root;
             let look = moves.aim((node, 0), &look, &|name, look| self.tracks(name, look, view, root));
-            self.extras(node, [before, after], &look, looks, moves, view);
+            self.extras(node, extras, &look, looks, moves, view);
             waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight)));
             looks.own[node] = Some(look);
         }
     }
 
-    /// O que se inventa antes e depois de uma etiqueta.
-    fn extras(&self, node: usize, [before, after]: [Vec<u32>; 2], look: &Rc<Look>, looks: &mut Looks, moves: &mut Moves, view: &View) {
+    /// O que se inventa antes e depois de uma etiqueta, e o que se diz dos bocados dela.
+    fn extras(&self, node: usize, [before, after, trims @ ..]: [Vec<u32>; PSEUDOS - 1], look: &Rc<Look>, looks: &mut Looks, moves: &mut Moves, view: &View) {
         let root = looks.root;
         for (part, list, all) in [(1, before, &mut looks.before), (2, after, &mut looks.after)] {
             if list.is_empty() {
@@ -1000,6 +1010,13 @@ impl Styles {
             if extra.content.is_some() && extra.display != Display::None {
                 all.insert(node, moves.aim((node, part), &Rc::new(extra), &|name, look| self.tracks(name, look, view, root)));
             }
+        }
+        let trims = [Pseudo::Hint, Pseudo::Track, Pseudo::Fill, Pseudo::Thumb, Pseudo::Backdrop].into_iter().zip(trims).filter(|(_, list)| !list.is_empty());
+        let trims: Vec<(Pseudo, Rc<Look>)> = trims.map(|(pseudo, list)| (pseudo, Rc::new(self.decide(look, &list, &[], "", view, root)))).collect();
+        if trims.is_empty() {
+            looks.trims.remove(&node);
+        } else {
+            looks.trims.insert(node, trims);
         }
     }
 
@@ -1149,7 +1166,7 @@ fn is_passed(name: &str) -> bool {
     matches!(
         name,
         "color" | "-webkit-text-fill-color" | "font" | "font-size" | "font-weight" | "font-style" | "font-family" | "letter-spacing" | "text-shadow" | "image-rendering" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
-            | "word-break" | "visibility" | "list-style" | "list-style-type" | "border-collapse" | "border-spacing"
+            | "word-break" | "visibility" | "list-style" | "list-style-type" | "border-collapse" | "border-spacing" | "accent-color"
     )
 }
 

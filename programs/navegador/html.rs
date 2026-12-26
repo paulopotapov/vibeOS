@@ -204,7 +204,8 @@ impl Document {
         let Node { name, text, .. } = &self.nodes[node];
         let (name, text) = (name.clone(), text.clone());
         let new = self.create(&name, &text);
-        self.nodes[new].attributes = self.nodes[node].attributes.clone();
+        // As marcas do navegador, que têm um espaço no nome, são só do original.
+        self.nodes[new].attributes = self.nodes[node].attributes.iter().filter(|(name, _)| !name.starts_with(' ')).cloned().collect();
         if let Some(content) = self.contents.get(&node).copied() {
             let content = if levels > 0 { self.copy_down(content, levels - 1) } else { self.create(FRAGMENT, "") };
             self.contents.insert(new, content);
@@ -272,7 +273,7 @@ impl Document {
         if has_tag {
             out.push('<');
             *out += &node.name;
-            for (name, value) in &node.attributes {
+            for (name, value) in node.attributes.iter().filter(|(name, _)| !name.starts_with(' ')) {
                 *out += &alloc::format!(" {name}=\"{}\"", value.replace('&', "&amp;").replace('\u{a0}', "&nbsp;").replace('"', "&quot;"));
             }
             out.push('>');

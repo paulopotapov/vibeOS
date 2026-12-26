@@ -183,13 +183,13 @@ impl Page {
 
     /// Os endereços das imagens que estão no fundo disto.
     pub fn backdrops_of<'a>(&'a self, item: &'a Item) -> impl Iterator<Item = String> + 'a {
-        let panel = match &item.kind {
-            Kind::Panel(panel) => Some(&**panel),
-            Kind::Field(dress) => dress.panel.as_ref(),
-            Kind::Text { dip: page::Dip::From(panel, _), .. } => Some(&**panel),
-            _ => None,
+        let panels: Vec<&page::Panel> = match &item.kind {
+            Kind::Panel(panel) => Vec::from([&**panel]),
+            Kind::Field(dress) => dress.panels().collect(),
+            Kind::Text { dip: page::Dip::From(panel, _), .. } => Vec::from([&**panel]),
+            _ => Vec::new(),
         };
-        panel.into_iter().flat_map(|panel| &panel.layers).filter_map(|layer| match &layer.art {
+        panels.into_iter().flat_map(|panel| &panel.layers).filter_map(|layer| match &layer.art {
             Art::Link { from, link } => self.backdrop_address(from, link),
             Art::Gradient(_) => None,
         })

@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<title>Marcar uma festa</title>
+<style>
+  :root { --cor: #e2583e; accent-color: var(--cor); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px; background: #f3ece1; color: #2b2420; font: 16px/1.45 sans-serif; }
+  main { display: grid; grid-template-columns: 1fr 320px; gap: 28px; max-width: 900px; margin: 0 auto; align-items: start; }
+  h1 { margin: 0 0 4px; font-size: 30px; line-height: 1.1; }
+  p { margin: 0; }
+  .leve { color: #7b6d62; font-size: 14px; }
+  form { background: white; border-radius: 18px; padding: 24px; box-shadow: 0 10px 30px #5b3a1a1f; }
+  .campo { display: block; margin-top: 16px; }
+  .campo > span { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 14px; font-weight: bold; }
+  .par { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  input:not([type=range]):not([type=color]), select { width: 100%; padding: 9px 11px; border: 1px solid #d8cbbb; border-radius: 9px; background: #fffdf9; font: 16px sans-serif; }
+  input:invalid { border-color: #d33; }
+  select { padding: 4px; }
+  /* A barra é toda desenhada pela página. */
+  input[type=range] { appearance: none; width: 100%; height: 26px; margin: 0; background: transparent; }
+  input[type=range]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--cor), #f2c14e); }
+  input[type=range]::-webkit-slider-thumb { appearance: none; width: 24px; height: 24px; margin-top: -8px; border-radius: 50%; background: white; border: 6px solid var(--cor); box-shadow: 0 2px 6px #0004; }
+  input[type=color] { width: 100%; height: 40px; padding: 3px; border: 1px solid #d8cbbb; border-radius: 9px; background: #fffdf9; }
+  button { padding: 11px 18px; border: 0; border-radius: 10px; background: var(--cor); color: white; font: bold 16px sans-serif; }
+  button.calmo { background: #eee3d4; color: #2b2420; }
+  .fim { display: flex; gap: 10px; align-items: center; margin-top: 22px; }
+  progress { width: 100%; height: 10px; margin-top: 14px; }
+  #convite { background: var(--cor); color: white; border-radius: 18px; padding: 26px; min-height: 330px; box-shadow: 0 14px 34px #5b3a1a40; }
+  #convite h2 { margin: 30px 0 6px; font-size: 34px; line-height: 1.05; }
+  #convite li { margin: 2px 0; }
+  #convite ul { padding-left: 18px; }
+  dialog { border: 0; border-radius: 18px; padding: 28px; width: 380px; box-shadow: 0 30px 80px #0006; }
+  dialog::backdrop { background: #2b2420aa; backdrop-filter: blur(3px); }
+  [popover] { border: 0; border-radius: 12px; padding: 14px 18px; background: #2b2420; color: white; max-width: 300px; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <form id="festa" onsubmit="event.preventDefault(); pronto()">
+    <h1>Marcar uma festa</h1>
+    <p class="leve">O convite ao lado muda enquanto escolhes. <a href="#" onclick="ajuda.showPopover(); return false">Que campos são estes?</a></p>
+    <progress id="falta" max="3" value="0"></progress>
+    <label class="campo"><span>De quem é a festa?</span><input id="nome" list="nomes" placeholder="Um nome" required></label>
+    <datalist id="nomes"><option value="Ana"><option value="Anselmo"><option value="Beatriz"><option value="Rui"></datalist>
+    <div class="par">
+      <label class="campo"><span>Dia</span><input id="dia" type="date" required></label>
+      <label class="campo"><span>Hora</span><input id="hora" type="time" step="900" required></label>
+    </div>
+    <label class="campo"><span>Pessoas <b id="quantas">8</b></span><input id="pessoas" type="range" min="2" max="40" value="8"></label>
+    <div class="par">
+      <label class="campo"><span>O que levar</span>
+        <select id="levar" multiple size="4"><option>Bolo<option>Sumos<option>Balões<option>Música<option>Gelo</select></label>
+      <label class="campo"><span>Cor do convite</span><input id="cor" type="color" value="#e2583e"></label>
+    </div>
+    <div class="fim"><button>Marcar</button><button type="reset" class="calmo">Limpar</button></div>
+  </form>
+  <section id="convite">
+    <p id="quando">Escolhe o dia e a hora</p>
+    <h2 id="titulo">A festa de alguém</h2>
+    <p id="mesa">Somos 8</p>
+    <ul id="lista"></ul>
+  </section>
+</main>
+<div id="ajuda" popover>Datas, horas, barras, cores e listas. Usa o rato, as setas ou os números do teclado. Fecha isto com um clique noutro sítio.</div>
+<dialog id="feito">
+  <h1>Está marcada!</h1>
+  <p id="resumo"></p>
+  <form method="dialog" style="padding: 0; box-shadow: none" class="fim"><button value="sim">Boa</button><button value="nao" class="calmo">Mudar</button></form>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const dias = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+const meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+$("dia").min = new Date().toISOString().slice(0, 10);
+const quando = () => {
+  const dia = $("dia").valueAsDate, hora = $("hora").value;
+  if (!dia) return hora ? `Às ${hora}` : "Escolhe o dia e a hora";
+  const texto = `${dias[dia.getUTCDay()]}, ${dia.getUTCDate()} de ${meses[dia.getUTCMonth()]}`;
+  return texto[0].toUpperCase() + texto.slice(1) + (hora ? `, às ${hora}` : "");
+};
+const mostra = () => {
+  $("quando").textContent = quando();
+  $("titulo").textContent = `A festa de ${$("nome").value || "alguém"}`;
+  $("quantas").textContent = $("pessoas").value;
+  $("mesa").textContent = `Somos ${$("pessoas").value}`;
+  $("lista").innerHTML = "";
+  for (const { value } of $("levar").selectedOptions) $("lista").append(Object.assign(document.createElement("li"), { textContent: value }));
+  $("falta").value = ["nome", "dia", "hora"].filter(id => $(id).value).length;
+  document.documentElement.style.setProperty("--cor", $("cor").value);
+};
+const pronto = () => {
+  $("resumo").textContent = `${quando()}. Contamos com ${$("pessoas").value} pessoas.`;
+  $("feito").showModal();
+};
+$("festa").addEventListener("input", mostra);
+$("festa").addEventListener("reset", () => setTimeout(mostra));
+$("feito").addEventListener("close", () => { if ($("feito").returnValue === "sim") $("quando").textContent += " ✓"; });
+</script>
+</body>
+</html>

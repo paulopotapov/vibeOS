@@ -38,4 +38,9 @@ tr > :last-child { padding-right: 0 }
 input, textarea, select, button { font-size: 1rem; color: #23262f; border: 1px solid #a9afc2; border-radius: 5px }
 input, textarea, select { padding: 5px 8px; background-color: white }
 button, input[type=submit], input[type=button], input[type=reset], input[type=image], input[type=file] { padding: 5px 14px; border: 0 }
-input[type=checkbox], input[type=radio] { width: 1rem; height: 1rem; margin: 0 }
+input[type=checkbox], input[type=radio] { width: 1rem; height: 1rem; margin: 0; padding: 0; border: 0 }
+input[type=range] { width: 12rem; height: 1.25rem; padding: 0; border: 0; background-color: transparent; vertical-align: middle }
+input[type=color] { width: 4rem; height: 2rem; padding: 2px; vertical-align: middle }
+input[type=date], input[type=month], input[type=week], input[type=time], input[type=datetime-local] { font-family: inherit; padding: 5px 8px }
+select[multiple], select[size]:not([size="1"]) { padding: 4px 0; border-radius: 5px }
+dialog, [popover] { border: 1px solid #a9afc2; border-radius: 10px; padding: 1rem 1.25rem }

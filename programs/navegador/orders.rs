@@ -1,6 +1,7 @@
 //! As ordens que chegam do terminal: `abrir`, `ler`, `clicar 3`, `escrever 5 ténis`. Fazem-se
 //! como se fosse a pessoa, à vista dela, e responde-se com o que aconteceu a seguir.
 
+use super::fields::When;
 use super::*;
 
 /// Quanto se espera, em milésimos, para ver o que uma ação faz: pelo menos isto...
@@ -44,7 +45,7 @@ fn inline(text: &str) -> String {
 
 /// `o botão 3`, `a caixa 9`. Com `lead`, junta-se: `no botão 3`.
 fn with_article(called: &str, lead: &str) -> String {
-    let is_she = ["caixa", "opção", "escolha"].iter().any(|kind| called.starts_with(kind));
+    let is_she = ["caixa", "opção", "escolha", "lista", "barra", "cor", "data", "hora"].iter().any(|kind| called.starts_with(kind));
     format!("{lead}{} {called}", if is_she { "a" } else { "o" })
 }
 
@@ -157,7 +158,8 @@ impl Browser {
                 }
                 pending.deed = match (name, field) {
                     ("clicar", _) => format!("carreguei {}{title}", with_article(&called, "n")),
-                    ("escrever", Some(Field::Choice)) => format!("escolhi \"{}\" {}{title}", text.trim(), with_article(&called, "n")),
+                    ("escrever", Some(Field::Choice | Field::List)) => format!("escolhi \"{}\" {}{title}", text.trim(), with_article(&called, "n")),
+                    ("escrever", Some(Field::Range | Field::Color | Field::Moment(_))) => format!("pus {} {}{title}", text.trim(), with_article(&called, "n")),
                     ("escrever", _) => format!("escrevi {}{title}", with_article(&called, "n")),
                     _ => format!("carreguei em Enter {}{title}", with_article(&called, "n")),
                 };
@@ -180,6 +182,9 @@ impl Browser {
         let called = with_article(&page.numbers.call(&page.document, node), "");
         if page.numbers.parts(&page.document, &page.layout, node).is_empty() {
             return Err(format!("{called} já não está à vista na página"));
+        }
+        if page::modal(&page.document).is_some_and(|modal| !page.document.is_inside(node, modal)) {
+            return Err(format!("{called} está por trás da janela que a página abriu"));
         }
         if page::field(&page.document, node).is_some() && page.document.is_disabled(node) {
             return Err(format!("{called} está {}", if called.starts_with('a') { "desligada" } else { "desligado" }));
@@ -231,7 +236,45 @@ impl Browser {
                     }
                 }
             }
-            Some(Field::Text | Field::Secret | Field::Area) if page::is_writable(document, node) => {
+            Some(Field::List) => {
+                // Aqui podem dizer-se várias, com vírgulas no meio.
+                let rows: Vec<_> = page::rows(document, node).into_iter().filter(|row| row.option.is_some()).collect();
+                let wanted: Vec<String> = text.split(',').map(|name| name.trim().to_lowercase()).filter(|name| !name.is_empty()).collect();
+                if let Some(name) = wanted.iter().find(|name| !rows.iter().any(|row| row.label.trim().to_lowercase() == **name)) {
+                    let all: Vec<&str> = rows.iter().map(|row| row.label.trim()).collect();
+                    return Err(format!("não há a opção \"{name}\"; há {}", all.join(", ")));
+                }
+                for row in &rows {
+                    let is_wanted = wanted.contains(&row.label.trim().to_lowercase());
+                    let Some(option) = row.option.filter(|_| !row.is_off) else { continue };
+                    if page::value(&self.page.document, &self.page.values, option).on != is_wanted {
+                        self.tick_option(node, option, is_wanted);
+                    }
+                }
+            }
+            Some(kind @ (Field::Range | Field::Color | Field::Moment(_))) => {
+                let tidy = fields::tidy(document, node, text);
+                // Uma barra tem sempre um valor, e por isso o que não presta não se nota.
+                let is_wrong = if kind == Field::Range { fields::number(text).is_none() } else if kind == Field::Color { fields::color(text).is_none() } else { tidy.is_empty() && !text.is_empty() };
+                if is_wrong {
+                    let like = match kind {
+                        Field::Range => "50",
+                        Field::Color => "#ff8800",
+                        Field::Moment(When::Date) => "2026-12-31",
+                        Field::Moment(When::Month) => "2026-12",
+                        Field::Moment(When::Week) => "2026-W52",
+                        Field::Moment(When::Time) => "18:30",
+                        _ => "2026-12-31T18:30",
+                    };
+                    return Err(format!("\"{text}\" não serve; escreve como {like}"));
+                }
+                self.focus_on(Focus::Field(node));
+                self.tell();
+                self.put(node, tidy, None);
+                self.conclude(node);
+                self.begin_entry(node);
+            }
+            Some(Field::Text | Field::Secret | Field::Area | Field::Number) if page::is_writable(document, node) => {
                 self.focus_on(Focus::Field(node));
                 self.tell();
                 if !page::value(&self.page.document, &self.page.values, node).text.is_empty() {
@@ -248,7 +291,7 @@ impl Browser {
                     self.lift(Key::Char(letter));
                 }
             }
-            Some(Field::Text | Field::Secret | Field::Area) => return Err(String::from("esse campo é só para ler")),
+            Some(Field::Text | Field::Secret | Field::Area | Field::Number) => return Err(String::from("esse campo é só para ler")),
             _ => return Err(String::from("aí não se escreve; usa clicar")),
         }
         Ok(())

@@ -8,6 +8,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::html::Document;
+use super::fields::{self, When};
 use super::page::{self, between, Field, Item, Kind, Layout, Values};
 
 /// Quantas opções de uma escolha se dizem.
@@ -66,7 +67,7 @@ impl Numbers {
                 || element.attribute("onclick").is_some()
                 || matches!(role, "button" | "link" | "tab" | "menuitem" | "checkbox" | "switch" | "option")
         };
-        let is_usual = |node: usize| is_link(document, node) || page::field(document, node).is_some_and(|field| field != Field::Hidden);
+        let is_usual = |node: usize| is_link(document, node) || page::field(document, node).is_some_and(Field::is_live);
         let mut found: BTreeSet<usize> = document.inside(0).into_iter().filter(by_itself).collect();
         found.extend(heard);
         found.retain(|node| !is_usual(*node) && !matches!(&document.nodes[*node].name[..], "" | "html" | "body" | "form" | "label"));
@@ -105,7 +106,8 @@ impl Numbers {
     fn target(&self, document: &Document, item: &Item) -> Option<usize> {
         match item.kind {
             Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
-            Kind::Field(_) => return item.node,
+            // As barras que se enchem sozinhas não se usam.
+            Kind::Field(_) => return item.node.filter(|node| page::field(document, *node).is_some_and(Field::is_live)),
             _ if item.node.is_some() => return item.node,
             _ => {}
         }
@@ -148,10 +150,15 @@ impl Numbers {
     /// O que uma coisa é, e o número dela: `botão 3`.
     pub fn call(&self, document: &Document, node: usize) -> String {
         let kind = match page::field(document, node) {
-            Some(Field::Text | Field::Secret | Field::Area) => "campo",
+            Some(Field::Text | Field::Secret | Field::Area | Field::Number) => "campo",
             Some(Field::Check) => "caixa",
             Some(Field::Radio) => "opção",
             Some(Field::Choice) => "escolha",
+            Some(Field::List) => "lista",
+            Some(Field::Range) => "barra",
+            Some(Field::Color) => "cor",
+            Some(Field::Moment(When::Time)) => "hora",
+            Some(Field::Moment(_)) => "data",
             None if is_link(document, node) => "link",
             None if document.nodes[node].name == "audio" => "leitor",
             _ => "botão",
@@ -215,7 +222,19 @@ fn content(document: &Document, values: &Values, node: usize) -> String {
     let now = page::value(document, values, node);
     match page::field(document, node) {
         Some(Field::Secret) if !now.text.is_empty() => String::from("(escondido)"),
-        Some(Field::Text | Field::Secret | Field::Area) if now.text.is_empty() => String::from("(vazio)"),
+        Some(Field::Range) => {
+            let limits = fields::limits(document, node);
+            format!("{} (de {} a {})", now.text, limits.least.unwrap_or(0.0), limits.most.unwrap_or(100.0))
+        }
+        Some(Field::List) => {
+            let rows = page::rows(document, node);
+            let options = rows.iter().filter_map(|row| Some((row.label.trim(), row.option?)));
+            let mark = |(label, option)| if page::value(document, values, option).on { format!("*{label}*") } else { String::from(label) };
+            let more = if rows.len() > MAX_OPTIONS { ", ..." } else { "" };
+            format!("{}{more}", options.take(MAX_OPTIONS).map(mark).collect::<Vec<_>>().join(", "))
+        }
+        Some(kind) if kind != Field::Choice && now.text.is_empty() => String::from("(vazio)"),
+        Some(Field::Color | Field::Number | Field::Moment(_)) => now.text,
         Some(Field::Text | Field::Area) => format!("\"{}\"", now.text.replace('\n', " / ")),
         Some(Field::Choice) => {
             let options = page::options(document, node);
@@ -230,13 +249,29 @@ fn content(document: &Document, values: &Values, node: usize) -> String {
     }
 }
 
+/// O que diz uma barra das que se enchem sozinhas.
+fn gauge(document: &Document, values: &Values, node: usize) -> String {
+    if !matches!(page::field(document, node), Some(Field::Bar | Field::Gauge)) {
+        return String::new();
+    }
+    match fields::part(document, values, node) {
+        Some(part) => format!("[{}%]", crate::maths::round(part * 100.0)),
+        None => String::from("[a andar]"),
+    }
+}
+
 /// A página toda em texto limpo.
 pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Numbers) -> String {
     let mut out = String::new();
     let mut last: Option<&Item> = None;
     // A coisa que se está a dizer, e onde começou o nome dela.
     let mut open: Option<(usize, usize)> = None;
-    for item in &layout.items {
+    // Com uma janela da página aberta, o resto não responde.
+    let modal = page::modal(document);
+    if modal.is_some() {
+        out.push_str("(a página abriu uma janela; o resto só responde depois de ela se fechar)\n\n");
+    }
+    for item in layout.items.iter().filter(|item| modal.is_none_or(|modal| document.is_inside(item.source, modal))) {
         let node = numbers.target(document, item);
         // O nome de um botão diz-se uma vez só, tenha ele dentro o que tiver.
         if last.is_some_and(|last| matches!(last.kind, Kind::Field(_)) && last.node == node) && node.is_some_and(|node| document.nodes[node].name == "button") {
@@ -283,10 +318,14 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
         }
         let Some(node) = node.filter(|_| !is_same) else {
             out.push_str(&text);
+            if matches!(item.kind, Kind::Field(_)) {
+                out.push_str(&gauge(document, values, item.source));
+            }
             continue;
         };
         out.push_str(&numbers.mark(document, values, node));
         match page::field(document, node) {
+            // A barra que enche não se usa: lê-se.
             Some(Field::Check | Field::Radio) => {}
             Some(Field::Submit | Field::Button) => out.push_str(&format!(" {}", page::button_label(document, node))),
             Some(_) => {

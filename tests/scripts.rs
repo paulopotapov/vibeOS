@@ -177,7 +177,7 @@ pub fn with_room(work: impl FnOnce() + Send + 'static) {
 #[test]
 fn pages_say_what_they_say_in_chromium() {
     // Com o lixo a passar a toda a hora, nada do que faz falta pode desaparecer.
-    let all = ["nos", "eventos", "formularios", "janela", "tela"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
+    let all = ["nos", "eventos", "formularios", "datas", "janela", "tela"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
     for (name, every) in all {
         with_room(move || {
             let read = |kind: &str| std::fs::read_to_string(format!("tests/paginas/{name}.{kind}")).unwrap();

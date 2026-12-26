@@ -15,9 +15,10 @@ use super::shades::cast_reach;
 use super::veils::spill;
 use super::css::{Change, Looks, Styles, View};
 use super::faces::Set;
-use super::html::Document;
+use super::fields::When;
+use super::html::{Document, Node};
 use super::layout;
-use super::selector::Now;
+use super::selector::{Now, MODAL};
 
 pub mod colors {
     pub const PAPER: u32 = 0xfbfbfd;
@@ -134,7 +135,40 @@ pub struct Dress {
     pub panel: Option<Panel>,
     /// O que tem lá dentro já está arrumado à parte: é só o fundo.
     pub is_full: bool,
+    /// Sem o aspeto que os campos têm: só o que a página lhe deu.
+    pub is_bare: bool,
+    /// A cor do que está marcado ou cheio, e a do que se diz que se escreva, se a página as disser.
+    pub accent: Option<u32>,
+    pub hint: Option<u32>,
+    /// Quanto está aumentada a página.
+    pub zoom: f32,
+    /// O que se escreve numa caixa grande dá a volta no fim da linha.
+    pub wraps: bool,
+    /// O caminho de uma barra, o que está cheio dele, e o que se agarra.
+    pub track: Option<Box<Piece>>,
+    pub fill: Option<Box<Piece>>,
+    pub thumb: Option<Box<Piece>>,
 }
+
+impl Dress {
+    pub fn panels(&self) -> impl Iterator<Item = &Panel> {
+        let pieces = [&self.track, &self.fill, &self.thumb].into_iter().flatten();
+        self.panel.iter().chain(pieces.map(|piece| &piece.panel))
+    }
+}
+
+/// Um bocado de um campo a que a página deu outro aspeto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub panel: Panel,
+    /// O tamanho, se ela o disser, e quanto se afasta do cimo.
+    pub w: Option<i32>,
+    pub h: Option<i32>,
+    pub shift: i32,
+}
+
+/// Quanto pode sair para fora da barra o que se agarra nela.
+const THUMB_REACH: i32 = 40;
 
 /// De onde vem a cor de um texto.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -220,7 +254,7 @@ impl Item {
     pub fn around(&self) -> i32 {
         match &self.kind {
             Kind::Panel(panel) => panel.around(),
-            Kind::Field(dress) => dress.panel.as_ref().map_or(0, Panel::around),
+            Kind::Field(dress) => dress.panels().map(Panel::around).max().unwrap_or(0) + if dress.thumb.is_some() { THUMB_REACH } else { 0 },
             Kind::Text { shadows, .. } => shadows.iter().map(cast_reach).max().unwrap_or(0),
             _ => 0,
         }
@@ -422,14 +456,38 @@ pub enum Field {
     Text,
     Secret,
     Area,
+    Number,
+    /// Uma barra que se arrasta.
+    Range,
+    Color,
+    /// Uma data ou uma hora.
+    Moment(When),
     Check,
     Radio,
+    /// Uma lista que se abre.
     Choice,
+    /// Uma lista que já está aberta na página.
+    List,
     /// Manda o formulário.
     Submit,
     /// Um botão que só faz algo se a página tiver programas.
     Button,
+    /// Mostram até onde se vai, ou quanto há de uma coisa. Não se lhes mexe.
+    Bar,
+    Gauge,
     Hidden,
+}
+
+impl Field {
+    /// Dos que são da pessoa: os outros só se veem, ou nem isso.
+    pub fn is_live(self) -> bool {
+        !matches!(self, Field::Hidden | Field::Bar | Field::Gauge)
+    }
+
+    /// Tem uma linha de texto onde se escreve à vontade.
+    pub fn is_text(self) -> bool {
+        matches!(self, Field::Text | Field::Secret | Field::Area | Field::Number)
+    }
 }
 
 /// Que campo é este nó, se for algum.
@@ -443,10 +501,16 @@ pub fn field(document: &Document, node: usize) -> Option<Field> {
             "radio" => Field::Radio,
             "submit" | "image" => Field::Submit,
             "button" | "reset" | "file" => Field::Button,
-            _ => Field::Text,
+            "number" => Field::Number,
+            "range" => Field::Range,
+            "color" => Field::Color,
+            kind => When::read(kind).map_or(Field::Text, Field::Moment),
         },
         "textarea" => Field::Area,
+        "select" if node.attribute("multiple").is_some() || rows_shown(node).is_some_and(|rows| rows > 1) => Field::List,
         "select" => Field::Choice,
+        "progress" => Field::Bar,
+        "meter" => Field::Gauge,
         "button" => match node.attribute("type") {
             Some(kind) if !kind.eq_ignore_ascii_case("submit") => Field::Button,
             _ => Field::Submit,
@@ -455,10 +519,68 @@ pub fn field(document: &Document, node: usize) -> Option<Field> {
     })
 }
 
+fn rows_shown(node: &Node) -> Option<i32> {
+    node.attribute("size").and_then(|size| size.trim().parse().ok()).filter(|size| (1..=200).contains(size))
+}
+
+/// Quantas linhas tem uma lista que está aberta na página.
+pub fn list_rows(document: &Document, node: usize) -> i32 {
+    rows_shown(&document.nodes[node]).unwrap_or(4)
+}
+
 /// Um campo onde se pode escrever.
 pub fn is_writable(document: &Document, node: usize) -> bool {
-    let is_free = ["readonly", "disabled"].iter().all(|name| document.nodes[node].attribute(name).is_none());
-    is_free && matches!(field(document, node), Some(Field::Text | Field::Secret | Field::Area))
+    takes_keys(document, node) && field(document, node).is_some_and(Field::is_text)
+}
+
+/// Um campo em que se pode mexer com o teclado, a escrever ou a escolher.
+pub fn takes_keys(document: &Document, node: usize) -> bool {
+    let is_kind = |kind: Field| match kind {
+        Field::Range | Field::Color | Field::Choice | Field::List => true,
+        Field::Moment(_) => document.nodes[node].attribute("readonly").is_none(),
+        kind => kind.is_text() && document.nodes[node].attribute("readonly").is_none(),
+    };
+    field(document, node).is_some_and(is_kind) && !document.is_disabled(node)
+}
+
+/// Uma linha de uma lista de opções.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub label: String,
+    /// A opção, ou nada se for o nome de um grupo.
+    pub option: Option<usize>,
+    pub is_off: bool,
+    /// Está dentro de um grupo.
+    pub is_inner: bool,
+}
+
+/// O que se vê numa lista de opções: os grupos e o que têm dentro.
+pub fn rows(document: &Document, list: usize) -> Vec<Row> {
+    let has = |node: usize, name: &str| document.nodes[node].attribute(name).is_some();
+    let all = document.inside(list).into_iter().filter(|node| !has(*node, "hidden"));
+    all.filter_map(|node| {
+        let element = &document.nodes[node];
+        let group = element.parent.filter(|parent| document.nodes[*parent].name == "optgroup");
+        let label = || element.attribute("label").filter(|label| !label.is_empty()).map(ToString::to_string);
+        match &element.name[..] {
+            "optgroup" => Some(Row { label: label()?, option: None, is_off: true, is_inner: false }),
+            "option" => Some(Row { label: label().unwrap_or_else(|| document.text(node)), option: Some(node), is_off: has(node, "disabled") || group.is_some_and(|group| has(group, "disabled")), is_inner: group.is_some() }),
+            _ => None,
+        }
+    })
+    .collect()
+}
+
+/// O nome da opção escolhida numa lista fechada.
+pub fn chosen_label(document: &Document, values: &Values, list: usize) -> String {
+    let now = value(document, values, list).text;
+    let chosen = options_of(document, list).find(|option| option_value(document, *option) == now);
+    chosen.map_or(now, |option| document.nodes[option].attribute("label").map_or_else(|| document.text(option), ToString::to_string))
+}
+
+/// O que se manda de uma opção.
+pub fn option_value(document: &Document, option: usize) -> String {
+    document.nodes[option].attribute("value").map_or_else(|| document.text(option), ToString::to_string)
 }
 
 /// As opções de um `select`: o que se vê e o que se manda.
@@ -481,12 +603,15 @@ pub fn value(document: &Document, values: &Values, index: usize) -> Value {
     let text = match field(document, index) {
         None => String::new(),
         Some(Field::Area) => node.children.iter().map(|child| &document.nodes[*child].text[..]).collect(),
-        Some(Field::Choice) => {
-            let is_chosen = |option: &usize| document.nodes[*option].attribute("selected").is_some();
-            let chosen = options_of(document, index).position(|option| is_chosen(&option)).unwrap_or(0);
-            options(document, index).into_iter().nth(chosen).map_or(String::new(), |(_, value)| value)
+        Some(kind @ (Field::Choice | Field::List)) => {
+            let has = |option: &usize, name: &str| document.nodes[*option].attribute(name).is_some();
+            let chosen = options_of(document, index).filter(|option| has(option, "selected")).last();
+            // Uma lista fechada tem sempre uma escolhida.
+            let first = || options_of(document, index).find(|option| !has(option, "disabled")).or_else(|| options_of(document, index).next());
+            chosen.or_else(|| first().filter(|_| kind == Field::Choice)).map_or(String::new(), |option| option_value(document, option))
         }
         Some(Field::Check | Field::Radio) => node.attribute("value").unwrap_or("on").to_string(),
+        Some(Field::Number | Field::Range | Field::Color | Field::Moment(_)) => super::fields::tidy(document, index, node.attribute("value").unwrap_or("")),
         Some(_) => node.attribute("value").unwrap_or("").to_string(),
     };
     Value { text, on: node.attribute(if node.name == "option" { "selected" } else { "checked" }).is_some() }
@@ -535,7 +660,7 @@ pub fn encode_form(document: &Document, values: &Values, form: usize, pressed: O
         let counts = match field(document, index) {
             Some(Field::Check | Field::Radio) => value.on,
             Some(Field::Submit) => pressed == Some(index),
-            Some(Field::Button) | None => false,
+            Some(Field::Button | Field::Bar | Field::Gauge) | None => false,
             Some(_) => true,
         };
         let Some(name) = node.attribute("name").filter(|name| !name.is_empty()) else { continue };
@@ -553,6 +678,8 @@ pub fn encode_form(document: &Document, values: &Values, form: usize, pressed: O
         if node.name == "select" && node.attribute("multiple").is_some() {
             let chosen = options_of(document, index).zip(options(document, index)).filter(|(option, _)| is_chosen(document, values, *option));
             chosen.for_each(|(_, (_, text))| add(&text));
+        } else if field(document, index) == Some(Field::List) && !options_of(document, index).any(|option| is_chosen(document, values, option)) {
+            // Uma lista aberta pode não ter nada escolhido, e aí não manda nada.
         } else {
             add(&value.text);
         }
@@ -633,7 +760,7 @@ pub fn arrange(document: &Document, sizes: &Sizes, styles: &mut Styles, now: Now
 
 fn dressed(document: &Document, sizes: &Sizes, mut looks: Looks, is_paper: bool, view: View) -> Layout {
     let Some(root) = boxes::build(document, &looks, sizes) else { return Layout::default() };
-    let mut layout = layout::arrange(document, &root, view, is_paper);
+    let mut layout = layout::arrange(document, &root, &looks.trims, view, is_paper);
     layout.looks = core::mem::take(&mut looks.own);
     layout.extras = looks;
     layout
@@ -689,6 +816,20 @@ pub fn top(layout: &Layout, x: i32, y: i32) -> Option<&Item> {
 
 /// A etiqueta mais de dentro que está neste sítio da folha.
 pub fn at(document: &Document, layout: &Layout, x: i32, y: i32) -> Option<usize> {
+    let hit = uncovered_at(document, layout, x, y);
+    match modal(document) {
+        Some(modal) if !hit.is_some_and(|hit| document.is_inside(hit, modal)) => Some(modal),
+        _ => hit,
+    }
+}
+
+/// A janela que a página abriu por cima de tudo: o que está por trás não responde.
+pub fn modal(document: &Document) -> Option<usize> {
+    let turn = |node: usize| document.nodes[node].attribute(MODAL)?.parse::<u32>().ok();
+    (0..document.nodes.len()).filter_map(|node| Some((turn(node)?, node))).filter(|(_, node)| document.is_inside(*node, 0)).max().map(|(_, node)| node)
+}
+
+fn uncovered_at(document: &Document, layout: &Layout, x: i32, y: i32) -> Option<usize> {
     let item = top(layout, x, y);
     if let Some(item) = item.filter(|item| !matches!(item.kind, Kind::Fill(_) | Kind::Panel(_))) {
         return if matches!(item.kind, Kind::Field(_)) { item.node } else { Some(item.source) };

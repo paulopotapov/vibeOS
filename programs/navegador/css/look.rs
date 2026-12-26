@@ -142,6 +142,8 @@ pub enum Level {
     Top,
     Middle,
     Bottom,
+    TextTop,
+    TextBottom,
     Sub,
     Super,
     Raised(f32),
@@ -756,6 +758,8 @@ pub struct Letters {
     pub shadows: Rc<[Shadow]>,
     /// As imagens aumentadas mostram os quadrados.
     pub is_blocky: bool,
+    /// A cor do que está marcado ou cheio nos campos.
+    pub accent: Option<Color>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -831,6 +835,10 @@ pub struct Look {
     pub is_struck: bool,
     /// Uma folha de estilo da página mexeu-lhe na caixa.
     pub is_dressed: bool,
+    /// Um campo sem o aspeto que os campos têm: só o que a página lhe der.
+    pub is_bare: bool,
+    /// Antes de se soltar do lugar, ia no meio do texto.
+    pub was_inline: bool,
 }
 
 impl Letters {
@@ -868,6 +876,7 @@ impl Letters {
             track: 0.0,
             shadows: Rc::from([]),
             is_blocky: false,
+            accent: None,
         }
     }
 
@@ -974,6 +983,8 @@ impl Look {
             is_under: false,
             is_struck: false,
             is_dressed: false,
+            is_bare: false,
+            was_inline: false,
         }
     }
 
@@ -1085,6 +1096,7 @@ impl Look {
             self.float = Side::None;
         }
         if (self.is_away() || self.float != Side::None || is_piece) && !matches!(self.display, Display::None | Display::Contents) {
+            self.was_inline |= self.display.is_inline();
             self.display = self.display.as_block();
         }
         // Os riscos passam para dentro, menos para o que está à parte.
@@ -1410,6 +1422,8 @@ impl Look {
             }
             "word-break" => self.letters.breaks = value == "break-all",
             "visibility" => self.letters.is_visible = value == "visible",
+            "appearance" | "-webkit-appearance" | "-moz-appearance" => self.is_bare = value == "none",
+            "accent-color" => self.letters.accent = if value == "auto" { None } else { Some(dye(value)?) },
             "cursor" => {
                 // Pode trazer desenhos próprios antes: vale o último nome.
                 self.letters.cursor = match value.rsplit(',').next()?.trim() {
@@ -1681,9 +1695,11 @@ impl Look {
             "vertical-align" => {
                 self.vertical = match value {
                     "baseline" => Level::Baseline,
-                    "top" | "text-top" => Level::Top,
+                    "top" => Level::Top,
+                    "text-top" => Level::TextTop,
+                    "text-bottom" => Level::TextBottom,
                     "middle" => Level::Middle,
-                    "bottom" | "text-bottom" => Level::Bottom,
+                    "bottom" => Level::Bottom,
                     "sub" => Level::Sub,
                     "super" => Level::Super,
                     _ => Level::Raised(measure(value)?.of(Some(self.letters.line()))?),
@@ -1813,6 +1829,8 @@ impl Look {
             "white-space" => (to.keeps_spaces, to.keeps_lines, to.wraps) = (from.keeps_spaces, from.keeps_lines, from.wraps),
             "word-break" => to.breaks = from.breaks,
             "visibility" => to.is_visible = from.is_visible,
+            "appearance" | "-webkit-appearance" | "-moz-appearance" => self.is_bare = other.is_bare,
+            "accent-color" => to.accent = from.accent,
             "cursor" => to.cursor = from.cursor,
             _ if is_pen(name) || name == "pen" => to.pen = from.pen.clone(),
             "list-style" | "list-style-type" => to.mark = from.mark,
@@ -2022,6 +2040,8 @@ impl Look {
                 Cursor::Hand => "pointer",
                 Cursor::Beam => "text",
             }),
+            "appearance" | "-webkit-appearance" => text(if self.is_bare { "none" } else { "auto" }),
+            "accent-color" => letters.accent.map_or_else(|| text("auto"), dye),
             "visibility" => text(if letters.is_visible { "visible" } else { "hidden" }),
             "position" => text(match self.position {
                 Position::Static => "static",

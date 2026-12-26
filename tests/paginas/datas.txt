@@ -1,0 +1,103 @@
+dados d=2026-12-26&h=10:30&j=2026-12-26T10:30&m=2026-12&s=2026-W52&n=3&b=6&c=#ff8800&l=a&l=c
+d date 2026-12-26 1798243200000 "2026-12-26T00:00:00.000Z" 2026-12-26
+h time 10:30 37800000 "1970-01-01T10:30:00.000Z" 10:30
+j datetime-local 2026-12-26T10:30 1798281000000 null 2026-12-26 10:30
+m month 2026-12 683 "2026-12-01T00:00:00.000Z" 2026-12
+s week 2026-W52 1797811200000 "2026-12-21T00:00:00.000Z" 2026-W52
+n number 3 3 null 3
+b range 6 6 null 7
+c color #ff8800 NaN null #FF8800
+sobe d 2026-12-27 2026-12-25
+sobe h 10:31 10:29
+sobe j 2026-12-26T10:31 2026-12-26T10:29
+sobe m 2027-01 2026-11
+sobe s 2026-W53 2026-W51
+sobe n 5 1
+sobe b 9 3
+sobe c InvalidStateError InvalidStateError
+escreve d 2026-02-30 → 
+escreve d 2024-02-29 → 2024-02-29
+escreve d 26/12/2026 → 
+escreve h 25:00 → 
+escreve h 23:59:59 → 23:59:59
+escreve h 07:05:00 → 07:05:00
+escreve j 2026-01-02T03:04:05.5 → 2026-01-02T03:04:05.5
+escreve j 2026-01-02 → 
+escreve m 2026-13 → 
+escreve m 0999-01 → 0999-01
+escreve s 2026-W54 → 
+escreve s 2020-W53 → 2020-W53
+escreve n abc → 
+escreve n 1e2 → 1e2
+escreve n  4 → 
+escreve n - → 
+escreve b 100 → 9
+escreve b x → 6
+escreve b 4.4 → 3
+escreve b -3 → 0
+escreve c #ABCDEF → #abcdef
+escreve c red → #ff0000
+escreve c #fff → #ffffff
+número 1970-01-01
+data 2000-02-29
+mês 2000-02 361
+semana 1970-W01
+hora 01:02:03
+não dá InvalidStateError InvalidStateError
+vale d 2025-12-31 rangeUnderflow true true
+vale d 2027-01-01 rangeOverflow true true
+vale d 2026-06-01 valid false false
+vale n 4 stepMismatch true false
+vale n 11 rangeOverflow true true
+vale n 0 rangeUnderflow,stepMismatch true true
+vale n 5 valid false false
+vale n  valid false false
+vazia valueMissing false
+mudou o mínimo 5
+qualquer 5.25
+passou a texto #ffffff
+passou a data [""]
+barras 3 4 0.75 -1 0 true 10 0 10 3 7 5
+lista select-multiple 2 0 0
+cursor InvalidStateError null
+estado false false false false false n
+beforetoggle w open closed true false
+estado true true false false false ok
+outra vez undefined id,open
+estado true true true false false ok2
+volta dois
+estado true true false false false ok
+beforetoggle w closed open false false
+estado false false false false false n
+beforetoggle w open closed true false
+aberta sem tapar InvalidStateError false
+beforetoggle w closed open false false
+fora InvalidStateError NotSupportedError
+balões
+beforetoggle pop open closed true false
+estado false false false true true n
+beforetoggle pop closed open false false
+beforetoggle pop open closed true false
+alterna false true true
+estado false false false true false n
+beforetoggle pop closed open false false
+estado false false false false false n
+beforetoggle pop open closed true false
+estado false false false true false n
+beforetoggle pop closed open false false
+estado false false false false false n
+beforetoggle w open closed true false
+estado true true false false false ok
+beforetoggle w closed open false false
+estado false false false false false sim
+resposta false sim
+cópia <dialog id="w"></dialog> auto manual null
+estilo none none
+close w   false false
+close w   false false
+close w   false false
+close w3   false false
+toggle pop closed closed false false
+toggle w closed closed false false
+toggle w closed closed false false
+fim
