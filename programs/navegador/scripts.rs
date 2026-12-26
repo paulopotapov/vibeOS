@@ -435,7 +435,7 @@ impl Browser {
         let mut world = World::new(Document::default());
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
         world.address = full(&self.page.trail[self.page.step]);
-        world.random = Some(|| system::random(u64::MAX));
+        world.random = Some(|| u64::try_from(system::call(abi::SECURE_RANDOM, [0; 6])).ok());
         world.time = system::time();
         self.recall();
         self.lend(&mut world);

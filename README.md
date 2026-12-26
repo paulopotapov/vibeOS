@@ -45,7 +45,7 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 
 As outras apps que vêm com o sistema correm dentro do kernel. Se uma rebentar, quase sempre acaba só ela, mas não há nada que a impeça de estragar memória dos outros.
 
-O https usa TLS 1.3 escrito de raiz aqui, e ninguém de fora o reviu: serve para aprender e para ler páginas, não para palavras-passe a sério. Confia nas autoridades da lista da Mozilla e nas que puseres em `/certificados`. Não sabe se um certificado foi cancelado, nem fala com sites que só tenham TLS 1.2.
+O HTTPS usa TLS 1.3 escrito de raiz aqui. Usa-o para aprender e ler páginas. Evita contas reais. A confiança vem da lista incluída e das autoridades que colocares em `/certificados`. O sistema verifica listas de revogação locais em DER com a extensão `.crl`. Sem lista para um emissor, a revogação fica por verificar. Não há atualização automática nem suporte para TLS 1.2. Consulta [os limites e os testes de segurança](SECURITY_HANDOFF.md).
 
 Ainda não tem contas: quem se senta ao teclado é o dono.
 

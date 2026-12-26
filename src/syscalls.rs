@@ -137,6 +137,10 @@ pub fn answer(frame: &mut Frame) -> i64 {
             0
         }),
         DRAW => draw(program, a, (b as i32, (b >> 32) as i32), (c as i32, (c >> 32) as i32), d as u32 & 0xff_ffff, e, f),
+        SECURE_RANDOM => {
+            let mut bytes = [0; 4];
+            if random::fill(&mut bytes) { Ok(u32::from_le_bytes(bytes) as i64) } else { Err(NOT_SECURE) }
+        }
         RANDOM => Ok((random::number() >> 1) as i64),
         CODE => program.copy(a, b, MAX_FILE).and_then(|code| {
             program.add_code(&code).map(|address| address as i64).ok_or(NO_ROOM)

@@ -535,6 +535,8 @@ impl Watched<'_, '_> {
 }
 
 impl Stream for Watched<'_, '_> {
+    fn now_ms() -> u64 { system::time() }
+
     type Error = i64;
 
     fn read(&mut self, data: &mut [u8]) -> Result<usize, i64> {
@@ -563,6 +565,8 @@ fn explain(error: http::Error<i64>) -> &'static str {
     match error {
         http::Error::BadUrl => "Esse endereço não está bem escrito.",
         http::Error::BadAnswer => "O servidor respondeu algo que não se percebe.",
+        http::Error::Timeout => "O servidor demorou demasiado.",
+        http::Error::UnsafeRedirect => "O redirecionamento foi bloqueado por segurança.",
         http::Error::TooBig => "A página é grande demais.",
         http::Error::Lost => "A página anda às voltas de um sítio para outro.",
         http::Error::Network(error) => match error {
@@ -1048,7 +1052,7 @@ impl Browser {
         } else {
             let text = &self.page.trail[self.page.step];
             let color = match &self.page.place {
-                Place::Web(url) if url.secure => GOOD,
+                Place::Web(url) if url.secure && self.page.problem.is_none() => GOOD,
                 Place::Web(_) => WARNING,
                 _ => DIM,
             };
@@ -1221,6 +1225,22 @@ impl Browser {
     }
 
     fn request(&mut self, url: Url, request: http::Request<'_>, errand: Errand) -> Result<(Url, Response), http::Error<i64>> {
+        let mut request = request;
+        if let Place::Web(source) = &self.page.place {
+            if source.secure && !url.secure && errand != Errand::Page {
+                return Err(http::Error::BadUrl);
+            }
+            if !source.same_origin(&url) && request.cookies == http::Share::Always {
+                request.cookies = if errand == Errand::Page && request.method == "GET" {
+                    http::Share::Navigation
+                } else {
+                    http::Share::Never
+                };
+            }
+        }
+        if errand != Errand::Page && request.cookies == http::Share::Always {
+            request.cookies = http::Share::Home;
+        }
         let window = RefCell::new(&mut self.window);
         let impatience = if errand == Errand::Shy { 2 } else { 1 };
         self.session.now = system::time();
@@ -1235,14 +1255,8 @@ impl Browser {
         })
     }
 
-    fn load(&mut self, mut url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {
-        let result = self.ask(url.clone(), form, Errand::Page);
-        // Há sites pequenos que só têm http. Isso vê-se depois na barra.
-        if matches!(result, Err(http::Error::Network(abi::NOBODY_THERE))) && url.secure && url.port == 443 && form.is_none() {
-            (url.secure, url.port) = (false, 80);
-            return self.ask(url, None, Errand::Page);
-        }
-        result
+    fn load(&mut self, url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {
+        self.ask(url, form, Errand::Page)
     }
 
     fn can_travel(&self, backwards: bool) -> bool {
@@ -1333,10 +1347,20 @@ impl Browser {
 
     fn submit(&mut self, form: usize, pressed: Option<usize>) -> Next {
         let document = &self.page.document;
-        let data = page::encode_form(document, &self.page.values, form, pressed);
         let action = document.nodes[form].attribute("action").unwrap_or("");
         let is_post = document.nodes[form].attribute("method").is_some_and(|method| method.eq_ignore_ascii_case("post"));
-        match self.page.join(action) {
+        let destination = self.page.join(action);
+        let secret = document.inside(0).into_iter().any(|id| {
+            page::field(document, id) == Some(Field::Secret) && document.form(id) == Some(form)
+        });
+        if secret && !matches!((&self.page.place, &destination),
+            (Place::Web(source), Some(Place::Web(target))) if is_post && source.secure && source.same_origin(target))
+        {
+            self.status = String::from("Uma palavra-passe só pode seguir por POST para o mesmo site seguro.");
+            return Next::Draw;
+        }
+        let data = page::encode_form(document, &self.page.values, form, pressed);
+        match destination {
             Some(place) if is_post => Next::Go(place, Some(data)),
             Some(Place::Web(mut url)) => {
                 url.path = format!("{}?{data}", url.path.split('?').next().unwrap_or("/"));

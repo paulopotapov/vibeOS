@@ -330,6 +330,8 @@ impl Drop for Server {
 }
 
 impl Stream for Connection {
+    fn now_ms() -> u64 { clock::milliseconds() }
+
     type Error = Error;
 
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
@@ -360,15 +362,33 @@ impl Line {
             return Err(Error::NoSecrets);
         }
         let connection = Connection::open(host, port)?;
-        let extra: Vec<Vec<u8>> = files::with(|fs| {
-            let names = fs.list(CERTIFICATES)?;
-            Ok(names.iter().filter_map(|entry| fs.read(&alloc::format!("{CERTIFICATES}/{}", entry.name)).ok()).collect())
-        })
-        .unwrap_or_default();
+        let (extra, crls) = files::with(|fs| {
+            let mut extra = Vec::new();
+            let mut crls = Vec::new();
+            let entries = match fs.list(CERTIFICATES) {
+                Ok(entries) => entries,
+                Err(crate::fs::Error::NotFound) => return Ok((extra, crls)),
+                Err(error) => return Err(error),
+            };
+            let mut budget = 4 << 20;
+            for entry in entries {
+                let path = alloc::format!("{CERTIFICATES}/{}", entry.name);
+                if entry.name.to_ascii_lowercase().ends_with(".crl") {
+                    if crls.len() >= 32 || entry.node.size > budget {
+                        return Err(crate::fs::Error::TooBig);
+                    }
+                    budget -= entry.node.size;
+                    crls.push(fs.read(&path)?);
+                } else if let Ok(data) = fs.read(&path) {
+                    extra.push(data);
+                }
+            }
+            Ok((extra, crls))
+        }).map_err(|_| Error::Untrusted)?;
         let extra: Vec<Vec<u8>> = extra.into_iter().map(x509::from_text).collect();
         let mut roots = x509::read_roots(include_bytes!("tls/roots.bin"));
         roots.extend(extra.iter().filter_map(|data| Root::from_certificate(data)));
-        let line = Secure::open(connection, host, &roots, clock::date(), &secrets).map_err(secure_error)?;
+        let line = Secure::open(connection, host, &roots, &crls, clock::date(), &secrets).map_err(secure_error)?;
         Ok(Self::Secure(Box::new(line)))
     }
 }
@@ -386,6 +406,8 @@ fn secure_error(error: tls::Error<Error>) -> Error {
 }
 
 impl Stream for Line {
+    fn now_ms() -> u64 { clock::milliseconds() }
+
     type Error = Error;
 
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
@@ -417,6 +439,8 @@ pub fn fetch(url: &str) -> Result<(Url, Response), String> {
         String::from(match error {
             http::Error::BadUrl => "esse endereco nao esta bem escrito",
             http::Error::BadAnswer => "o servidor respondeu algo que nao se percebe",
+            http::Error::Timeout => "O servidor demorou demasiado.",
+            http::Error::UnsafeRedirect => "O redirecionamento foi bloqueado por segurança.",
             http::Error::TooBig => "a pagina e grande demais",
             http::Error::Lost => "a pagina anda as voltas de um sitio para outro",
             http::Error::Network(error) => explain(error),

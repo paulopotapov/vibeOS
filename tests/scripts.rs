@@ -36,7 +36,7 @@ impl Page {
         world.arrange();
         world.address = "http://site.test/a/b.html?q=1".into();
         world.url = Url::parse(&world.address);
-        world.random = Some(|| NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        world.random = Some(|| Some(NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15)));
         let trail = vec![world.address.clone()];
         let here = 0u8;
         let (mut machine, bridge) = dom::start(&raw const here as usize - (6 << 20), || NOW.get(), |seconds| seconds, world);
@@ -253,5 +253,18 @@ fn pages_hear_what_the_person_does() {
         act("typed", "#q", &["x".into(), "x".into()]);
         assert!(act("confirm", "#q", &[]).0.ends_with("submit f  true"));
         assert!(dom::world(&mut page.machine).wishes.is_empty(), "e não se foi a lado nenhum");
+    });
+}
+
+#[test]
+fn web_crypto_requires_entropy() {
+    with_room(|| {
+        let mut page = Page::open("", 10000);
+        for code in ["crypto.getRandomValues(new Uint8Array(8))", "crypto.randomUUID()"] {
+            assert!(page.machine.eval("com acaso", code).is_ok());
+            let source = dom::world(&mut page.machine).random.take();
+            assert!(page.machine.eval("sem acaso", code).is_err());
+            dom::world(&mut page.machine).random = source;
+        }
     });
 }

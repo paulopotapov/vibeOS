@@ -120,6 +120,21 @@ fn certificates_are_never_trusted_to_make_sense() {
         let _ = Root::from_certificate(&data);
         let _ = read_roots(&data);
     }
-    assert_eq!(check(&[], "a.pt", 0, &[]).unwrap_err(), Doubt::Untrusted);
+    assert_eq!(check(&[], "a.pt", 0, &[], &[]).unwrap_err(), Doubt::Untrusted);
     assert_eq!(from_text(b"qualquer coisa".to_vec()), b"qualquer coisa");
+}
+
+#[test]
+fn duplicate_extension_is_rejected() {
+    let mut der = from_text(include_bytes!("certificate.pem").to_vec());
+    assert!(Certificate::parse(&der).is_some());
+    let oid = [6, 3, 0x55, 0x1d];
+    let mut at = der.windows(4).enumerate().filter(|(_, bytes)| *bytes == oid).map(|(i, _)| i + 4);
+    let (a, b) = (at.next().unwrap(), at.next().unwrap());
+    // Duas extensões não críticas com o mesmo OID, de conteúdo opaco.
+    der[a] = 100;
+    der[b] = 101;
+    assert!(Certificate::parse(&der).is_some());
+    der[b] = 100;
+    assert!(Certificate::parse(&der).is_none());
 }

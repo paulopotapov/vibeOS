@@ -35,12 +35,18 @@ fn ask_device() -> Option<Vec<u8>> {
     let deadline = scheduler::deadline(2_000);
     let mut luck = Vec::new();
     while luck.len() < SIZE {
+        if clock::counter() >= deadline {
+            return None;
+        }
         queue.submit(&[Part::Receive { address, len: SIZE }])?;
         queue.notify();
         let len = loop {
             let _guard = IrqGuard::new();
             if let Some((_, len)) = queue.finished() {
-                break len.min(SIZE);
+                if len == 0 || len > SIZE {
+                    return None;
+                }
+                break len.min(SIZE - luck.len());
             }
             if !device.wait(Some(deadline)) {
                 return None;

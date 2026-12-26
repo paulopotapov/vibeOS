@@ -108,7 +108,7 @@ pub struct World {
     /// O que é para depois mudou, e ainda não está no disco.
     pub is_unsaved: bool,
     pub wishes: Vec<Wish>,
-    pub random: Option<fn() -> u64>,
+    pub random: Option<fn() -> Option<u64>>,
     /// As folhas dos `<canvas>` em que se pinta, e as imagens inteiras que se podem pintar lá.
     pub easels: BTreeMap<usize, Canvas>,
     pub originals: BTreeMap<usize, Rc<Picture>>,
@@ -802,7 +802,9 @@ const OUTSIDE: library::Methods<'static> = &[
     }),
     ("random", 0, |machine, _| {
         // Trinta e dois bits a sério, dos do sistema.
-        let random = world(machine).random.map_or(4, |random| random());
+        let Some(random) = world(machine).random.and_then(|random| random()) else {
+            return Ok(Value::Undefined);
+        };
         Ok(f64::from(random as u32).into())
     }),
     ("encode", 1, |machine, call| {
@@ -830,7 +832,7 @@ const OUTSIDE: library::Methods<'static> = &[
 pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World) -> (Machine, Ref) {
     let mut machine = library::new(floor);
     (machine.clock, machine.zone) = (clock, zone);
-    machine.random = page.random.map_or(0x5eed, |random| random()) | 1;
+    machine.random = page.random.and_then(|random| random()).unwrap_or(0x5eed) | 1;
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());

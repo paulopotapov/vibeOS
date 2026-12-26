@@ -8,6 +8,7 @@ chave que o vibeOS não sabe usar ficam de fora.
 """
 
 import base64
+import hashlib
 import pathlib
 import re
 import sys
@@ -35,7 +36,11 @@ def inside(data: bytes) -> bytes:
 
 
 def main(path: str) -> None:
-    text = pathlib.Path(path).read_text()
+    # certifi 2026.11.20, certifi/cacert.pem. Rever a lista antes de atualizar.
+    pem = pathlib.Path(path).read_bytes()
+    if hashlib.sha256(pem).hexdigest() != "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1":
+        raise SystemExit("O PEM não corresponde à versão revista de certifi.")
+    text = pem.decode("ascii")
     out, count = b"", 0
     for block in re.findall("-----BEGIN CERTIFICATE-----(.*?)-----END", text, re.S):
         body = split(inside(base64.b64decode(block)))[0]
@@ -47,7 +52,11 @@ def main(path: str) -> None:
         count += 1
         for part in (subject, key):
             out += len(part).to_bytes(2, "big") + part
-    OUTPUT.write_bytes(out)
+    if "--check" in sys.argv:
+        if OUTPUT.read_bytes() != out:
+            raise SystemExit("roots.bin não corresponde ao PEM.")
+    else:
+        OUTPUT.write_bytes(out)
     print(f"{count} autoridades, {len(out)} bytes")
 
 

@@ -104,8 +104,9 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.send_header("Set-Cookie", "visto=sim")
         if self.path == "/aberto":
             self.send_header("Access-Control-Allow-Origin", "*")
-            # Por https, sem isto não se sabia se a resposta tinha sido cortada a meio.
-            self.send_header("Content-Length", str(len(text)))
+        # No TLS, distinguir o fim do corpo de uma ligação cortada.
+        if isinstance(self.connection, ssl.SSLSocket):
+            self.send_header("Content-Length", str(len(text if isinstance(text, bytes) else text.encode())))
         self.end_headers()
         self.wfile.write(text if isinstance(text, bytes) else text.encode())
 
@@ -114,6 +115,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         asked.append(f"{self.path} {body} {self.headers.get('Cookie')}")
         self.send_response(303)
         self.send_header("Location", "/tres")
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
 
@@ -215,6 +217,15 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.type("vinho verde")
         went("um formulário", "/procura?q=vinho+verde&h=a%26b", lambda: vm.keys("ret"))
         vm.keys("backspace")
+        vm.keys("tab", "tab")
+        vm.type("rui")
+        vm.keys("tab")
+        vm.type("1234")
+        asked.clear()
+        vm.keys("ret")
+        time.sleep(0.5)
+        check("não envia a chave por HTTP", not any(path.startswith("/entrar") for path in asked))
+        went("formulário seguro", "/", lambda: address(f"https://{secure}/"))
         vm.keys("tab", "tab")
         vm.type("rui")
         vm.keys("tab")

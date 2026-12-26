@@ -59,6 +59,14 @@ fn number(data: &[u8]) -> Option<&[u8]> {
     data.first().is_some_and(|first| *first < 0x80).then_some(data)
 }
 
+fn serial_number(data: &[u8]) -> Option<&[u8]> {
+    let bytes = number(data)?;
+    if bytes.len() > 1 && bytes[0] == 0 && bytes[1] < 128 {
+        return None;
+    }
+    Some(bytes)
+}
+
 /// Bits que ocupam bytes certos.
 fn whole_bits(data: &[u8]) -> Option<&[u8]> {
     data.strip_prefix(&[0])
@@ -152,6 +160,16 @@ fn seconds(digits: &[u8]) -> Option<u64> {
     if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || part(8, 2) > 23 || part(10, 2) > 59 || part(12, 2) > 59 {
         return None;
     }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > last {
+        return None;
+    }
     // O ano começa em março, para o 29 de fevereiro ficar no fim.
     let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1 - 719_468;
@@ -175,7 +193,9 @@ pub struct Certificate<'a> {
     body: &'a [u8],
     signed: Signed,
     signature: &'a [u8],
+    serial: &'a [u8],
     issuer: &'a [u8],
+    can_sign_crl: bool,
     subject: &'a [u8],
     from: u64,
     until: u64,
@@ -207,13 +227,14 @@ impl<'a> Certificate<'a> {
         if fields.get(0xa0)? != [INTEGER, 1, 2] {
             return None;
         }
-        fields.get(INTEGER)?;
+        let serial = serial_number(fields.get(INTEGER)?)?;
         if fields.get(SEQUENCE)? != algorithm {
             return None;
         }
         let issuer = fields.get(SEQUENCE)?;
         let mut dates = fields.inside(SEQUENCE)?;
         let (from, until) = (time(&mut dates)?, time(&mut dates)?);
+        dates.end()?;
         let subject = fields.get(SEQUENCE)?;
         let (_, _, key) = fields.any()?;
         let mut certificate = Self {
@@ -221,6 +242,8 @@ impl<'a> Certificate<'a> {
             signed: Signed::parse(Der(algorithm))?,
             signature,
             issuer,
+            serial,
+            can_sign_crl: true,
             subject,
             from,
             until,
@@ -235,19 +258,27 @@ impl<'a> Certificate<'a> {
         fields.maybe(0x81);
         fields.maybe(0x82);
         if let Some(extensions) = fields.maybe(0xa3) {
-            let mut list = Der(extensions).inside(SEQUENCE)?;
+            let mut wrapper = Der(extensions);
+            let mut list = wrapper.inside(SEQUENCE)?;
+            wrapper.end()?;
+            let mut seen = alloc::collections::BTreeSet::new();
             while list.end().is_none() {
-                certificate.extension(list.inside(SEQUENCE)?)?;
+                let mut extension = list.inside(SEQUENCE)?;
+                let oid = extension.get(OBJECT)?;
+                if !seen.insert(oid) {
+                    return None;
+                }
+                certificate.extension(oid, extension)?;
             }
         }
         fields.end()?;
         Some(certificate)
     }
 
-    fn extension(&mut self, mut extension: Der<'a>) -> Option<()> {
-        let name = extension.get(OBJECT)?;
+    fn extension(&mut self, name: &[u8], mut extension: Der<'a>) -> Option<()> {
         let critical = extension.maybe(0x01).is_some_and(|value| value != [0]);
         let mut value = Der(extension.get(BYTES)?);
+        extension.end()?;
         match name {
             // O que é: uma autoridade, ou só um site.
             [0x55, 0x1d, 0x13] => {
@@ -258,12 +289,14 @@ impl<'a> Certificate<'a> {
                     Some(_) => return None,
                     None => None,
                 };
+                fields.end()?;
             }
             // Para que serve a chave.
             [0x55, 0x1d, 0x0f] => {
                 let uses = *value.get(BITS)?.get(1)?;
                 self.can_sign = uses & 0x80 != 0;
                 self.can_certify = uses & 0x04 != 0;
+                self.can_sign_crl = uses & 0x02 != 0;
             }
             [0x55, 0x1d, 0x25] => {
                 let mut uses = value.inside(SEQUENCE)?;
@@ -278,14 +311,73 @@ impl<'a> Certificate<'a> {
             // Limites aos nomes: não os sabemos cumprir, por isso não serve.
             [0x55, 0x1d, 0x1e] => return None,
             // Regras da autoridade, que não mudam nada aqui.
-            [0x55, 0x1d, 0x20] => {}
+            [0x55, 0x1d, 0x20] => return Some(()),
             _ if critical => return None,
-            _ => {}
+            _ => return Some(()),
         }
-        Some(())
+        value.end()
     }
 
-    fn signed_by(&self, key: &Key) -> bool {
+    fn signed_by(&self, key: &Key, crls: &[Vec<u8>], now: u64, crl_sign: bool) -> bool {
+        if !self.signature_ok(key) {
+            return false;
+        }
+        crls.iter().all(|raw| self.allowed_by_crl(raw, key, now, crl_sign) == Some(true))
+    }
+
+    // Listas locais DER diretas e completas. Sem lista para este emissor,
+    // o estado é desconhecido. Uma lista instalada nunca é ignorada por erro.
+    fn allowed_by_crl(&self, raw: &[u8], key: &Key, now: u64, crl_sign: bool) -> Option<bool> {
+        let mut outer = Der(raw);
+        let mut parts = outer.inside(SEQUENCE)?;
+        outer.end()?;
+        let (SEQUENCE, body, signed) = parts.any()? else { return None };
+        let algorithm = parts.get(SEQUENCE)?;
+        let signature = whole_bits(parts.get(BITS)?)?;
+        parts.end()?;
+        let mut fields = Der(body);
+        if fields.maybe(INTEGER).is_some_and(|version| version != [1]) || fields.get(SEQUENCE)? != algorithm {
+            return None;
+        }
+        if fields.get(SEQUENCE)? != self.issuer {
+            return Some(true);
+        }
+        if !crl_sign || time(&mut fields)? > now || time(&mut fields)? <= now {
+            return None;
+        }
+        let valid = match (Signed::parse(Der(algorithm))?, key) {
+            (Signed::Rsa(hash), Key::Rsa(rsa)) => rsa.check_pkcs1(hash, signed, signature),
+            (Signed::Ecdsa(hash), Key::Ec(..)) => key.check_ecdsa(hash, signed, signature),
+            _ => false,
+        };
+        if !valid {
+            return None;
+        }
+        if let Some(entries) = fields.maybe(SEQUENCE) {
+            let mut list = Der(entries);
+            while list.end().is_none() {
+                let mut entry = list.inside(SEQUENCE)?;
+                let serial = serial_number(entry.get(INTEGER)?)?;
+                time(&mut entry)?;
+                if serial == self.serial {
+                    return Some(false);
+                }
+                if let Some(extra) = entry.maybe(SEQUENCE) {
+                    crl_extensions(Der(extra))?;
+                }
+                entry.end()?;
+            }
+        }
+        if let Some(extra) = fields.maybe(0xa0) {
+            let mut wrapper = Der(extra);
+            crl_extensions(wrapper.inside(SEQUENCE)?)?;
+            wrapper.end()?;
+        }
+        fields.end()?;
+        Some(true)
+    }
+
+    fn signature_ok(&self, key: &Key) -> bool {
         match (self.signed, key) {
             (Signed::Rsa(hash), Key::Rsa(key)) => key.check_pkcs1(hash, self.body, self.signature),
             (Signed::Ecdsa(hash), Key::Ec(..)) => key.check_ecdsa(hash, self.body, self.signature),
@@ -313,6 +405,19 @@ impl<'a> Certificate<'a> {
         }
         false
     }
+}
+
+// Sem listas delta, indiretas ou limitadas a um ponto de distribuição.
+fn crl_extensions(mut extensions: Der) -> Option<()> {
+    while extensions.end().is_none() {
+        let mut item = extensions.inside(SEQUENCE)?;
+        if matches!(item.get(OBJECT)?, [0x55, 0x1d, 27 | 28 | 29]) || item.maybe(1).is_some_and(|flag| flag != [0]) {
+            return None;
+        }
+        item.get(BYTES)?;
+        item.end()?;
+    }
+    Some(())
 }
 
 fn ip(host: &str) -> Option<[u8; 4]> {
@@ -369,7 +474,7 @@ pub enum Doubt {
 
 /// Confirma que o primeiro certificado é deste site e que vem de uma autoridade de
 /// confiança, com os outros pelo meio se for preciso. Devolve a chave do site.
-pub fn check(chain: &[&[u8]], host: &str, now: u64, roots: &[Root]) -> Result<Key, Doubt> {
+pub fn check(chain: &[&[u8]], host: &str, now: u64, roots: &[Root], crls: &[Vec<u8>]) -> Result<Key, Doubt> {
     let first = chain.first().and_then(|data| Certificate::parse(data)).ok_or(Doubt::Untrusted)?;
     let others: Vec<Certificate> = chain[1..].iter().filter_map(|data| Certificate::parse(data)).collect();
     if !first.is_for(host) {
@@ -381,7 +486,7 @@ pub fn check(chain: &[&[u8]], host: &str, now: u64, roots: &[Root]) -> Result<Ke
     // Um servidor com más intenções podia mandar muitos caminhos sem saída.
     let mut work = 32;
     let mut expired = !first.is_current(now);
-    if !climb(&first, &others, now, roots, 0, &mut work, &mut expired) {
+    if !climb(&first, &others, now, roots, crls, 0, &mut work, &mut expired) {
         return Err(if expired { Doubt::Expired } else { Doubt::Untrusted });
     }
     if expired && !first.is_current(now) {
@@ -392,11 +497,11 @@ pub fn check(chain: &[&[u8]], host: &str, now: u64, roots: &[Root]) -> Result<Ke
 
 /// Procura quem assinou, e quem assinou esse, até chegar a uma autoridade conhecida.
 fn climb(
-    certificate: &Certificate, others: &[Certificate], now: u64, roots: &[Root], between: usize, work: &mut u32, expired: &mut bool,
+    certificate: &Certificate, others: &[Certificate], now: u64, roots: &[Root], crls: &[Vec<u8>], between: usize, work: &mut u32, expired: &mut bool,
 ) -> bool {
     let mut try_key = |key: &Key| {
         *work = work.saturating_sub(1);
-        *work > 0 && certificate.signed_by(key)
+        *work > 0 && certificate.signed_by(key, crls, now, true)
     };
     let known = roots.iter().filter(|root| root.subject == certificate.issuer);
     if known.filter_map(|root| Key::parse(root.key)).any(|key| try_key(&key)) {
@@ -415,7 +520,9 @@ fn climb(
             continue;
         }
         *work = work.saturating_sub(1);
-        if *work > 0 && certificate.signed_by(&next.key) && climb(next, others, now, roots, between + 1, work, expired) {
+        if *work > 0 && certificate.signed_by(&next.key, crls, now, next.can_sign_crl)
+            && climb(next, others, now, roots, crls, between + 1, work, expired)
+        {
             return true;
         }
     }
@@ -460,4 +567,12 @@ pub fn read_roots(mut data: &[u8]) -> Vec<Root<'_>> {
         roots.push(Root { subject, key });
     }
     roots
+}
+
+#[test]
+fn gregorian_dates() {
+    assert!(seconds(b"20000229000000Z").is_some());
+    for invalid in [b"21000229000000Z", b"20260230000000Z", b"20260431000000Z"] {
+        assert!(seconds(invalid).is_none());
+    }
 }
