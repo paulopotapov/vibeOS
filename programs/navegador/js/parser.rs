@@ -200,6 +200,14 @@ pub fn parse(source: &str, names: &mut Names, is_module: bool) -> Parsed<Program
         body.push(parser.statement()?);
     }
     let mut scope = parser.leave_function(Sort::Arrow);
+    // Dar o que se importou é passar adiante a variável do outro módulo, não fazer uma nova.
+    for export in &mut parser.links.exports {
+        let Export::Own { local, name } = *export else { continue };
+        let Some(&(_, module)) = parser.links.imports.iter().find(|(key, _)| *key == local) else { continue };
+        if let Some(Kind::Import(theirs)) = scope.names.iter().find(|declared| declared.key == local).map(|declared| declared.kind) {
+            *export = Export::From { module, theirs, name };
+        }
+    }
     // O que se dá aos outros módulos tem de ser visto por eles.
     for declared in &mut scope.names {
         declared.captured |= parser.links.exports.iter().any(|export| matches!(export, Export::Own { local, .. } if *local == declared.key));
@@ -897,13 +905,13 @@ impl Parser<'_> {
                     }
                 } else {
                     let is_async = self.eat_word(names::ASYNC)?;
-                    let function = Rc::new(self.function(is_async, false)?);
+                    let mut function = self.function(is_async, false)?;
+                    // Mesmo sem nome, a função existe antes de o módulo correr.
                     if function.name == names::EMPTY {
-                        Err(baptise(Expr::Function(function), names::DEFAULT))
-                    } else {
-                        self.declare(function.name, Kind::Var);
-                        Ok((function.name, Statement::Function(function)))
+                        function.name = names::DEFAULT;
                     }
+                    self.declare(function.name, Kind::Var);
+                    Ok((function.name, Statement::Function(Rc::new(function))))
                 };
                 return Ok(match statement {
                     Ok((local, statement)) => {

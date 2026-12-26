@@ -544,7 +544,7 @@ impl Machine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_frame(&mut self, code: Rc<Code>, function: Ref, base: usize, this: Value, target: Value, role: Role, is_last: bool) -> Answer<()> {
+    pub(super) fn push_frame(&mut self, code: Rc<Code>, function: Ref, base: usize, this: Value, target: Value, role: Role, is_last: bool) -> Answer<()> {
         if self.is_too_deep() {
             return Err(self.too_deep());
         }
@@ -611,21 +611,6 @@ impl Machine {
     pub fn run_throwing(&mut self, thrown: Value) -> Answer<Outcome> {
         self.unwind(thrown, self.frames.len())?;
         self.run()
-    }
-
-    /// Começa um módulo, com estas variáveis já feitas. Responde a promessa de quando acabar.
-    pub fn start_with(&mut self, function: Ref, slots: &[(u32, Value)]) -> Answer {
-        let Class::Closure(closure) = &self.heap[function].class else { return Ok(Value::Undefined) };
-        let code = closure.code.clone();
-        let height = self.stack.len();
-        self.stack.extend([function.into(), Value::Undefined]);
-        self.push_frame(code, function, height + 2, Value::Undefined, Value::Undefined, Role::Normal, true)?;
-        for (slot, value) in slots {
-            self.stack[height + 2 + *slot as usize] = value.clone();
-        }
-        let done = self.start_async();
-        self.stack.truncate(height);
-        Ok(done)
     }
 
     /// Procura quem apanhe isto. `depth` é a última função que é da nossa conta.

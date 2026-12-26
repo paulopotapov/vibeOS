@@ -185,6 +185,12 @@ pub fn compile(program: &Program, source: Source, names: &mut Names, is_module: 
         }
     }
     compiler.hoist(&function.body)?;
+    if is_module {
+        // Pára aqui: as funções de todos os módulos têm de existir antes de algum correr.
+        compiler.emit(Op::Undefined);
+        compiler.emit(Op::Yield);
+        compiler.emit(Op::Pop);
+    }
     let (last, first) = function.body.split_last().map_or((None, &function.body[..]), |(last, first)| (Some(last), first));
     first.iter().try_for_each(|line| compiler.line(line))?;
     match last {

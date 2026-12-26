@@ -2590,6 +2590,62 @@ fn javascript_answers_like_node() {
     }
 }
 
+/// Liga e corre o primeiro destes módulos, e responde o que eles disseram.
+fn modules(files: &[(&str, &str)], every: usize) -> String {
+    thread_local!(static SAID: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    let files: Vec<(String, String)> = files.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect();
+    let run = move || {
+        let here = 0u8;
+        let mut machine = js::library::new(&raw const here as usize - (24 << 20));
+        machine.heap.limit = every;
+        let global = machine.global;
+        machine.set_methods(global, &[("print", 1, |machine, call| {
+            let words: Vec<String> = machine.arguments(call).iter().map(|value| Ok(machine.to_text(value)?.show())).collect::<Result<_, js::value::Value>>()?;
+            SAID.with_borrow_mut(|said| *said += &(words.join(" ") + "\n"));
+            Ok(js::value::Value::Undefined)
+        })]);
+        for (name, text) in &files {
+            assert!(machine.add_module(name, text).is_ok(), "{name}");
+        }
+        for index in 0..files.len() {
+            let needs: Vec<_> = machine.modules[index].wants().iter().map(|name| machine.find_module(name)).collect();
+            machine.modules[index].needs = needs;
+        }
+        machine.run_module(0);
+        machine.run_jobs();
+        let complaints = std::mem::take(&mut machine.complaints);
+        SAID.take() + &complaints.join("\n")
+    };
+    std::thread::Builder::new().stack_size(32 << 20).spawn(run).unwrap().join().unwrap()
+}
+
+#[test]
+fn modules_link_before_they_run() {
+    // Em círculo, o segundo corre primeiro e já chama as funções do primeiro; e o que se
+    // importa e volta a dar é a mesma variável, não uma nova.
+    let files: &[(&str, &str)] = &[
+        ("main", "import { early } from 'b'; import f, { again, all, live, bump } from 'a'; print(early, f(), again(), all.late, live); bump(); print(live, all.live);"),
+        ("a", "import { early } from 'b'; export default function () { return 'sem nome' } export function hoisted() { return 'içada' }
+            export { late as again2, late as again } from 'c'; import { late } from 'c'; import * as all from 'c'; export { all, live, bump }; import { live, bump } from 'c';"),
+        ("b", "import f, { hoisted } from 'a'; export const early = hoisted() + ' ' + f() + ' ' + f.name;"),
+        ("c", "export function late() { return 'c' } export let live = 1; export function bump() { live++ }"),
+    ];
+    for every in [10, 100_000] {
+        let said = modules(files, every);
+        assert!(said.starts_with("içada sem nome default sem nome c function late"), "{said}");
+        assert!(said.ends_with("1\n2 2\n"), "{said}");
+    }
+    // Um `await` no topo faz esperar quem o pede.
+    let files: &[(&str, &str)] = &[
+        ("main", "import { x } from 'a'; import 'b'; print('main', x);"),
+        ("a", "export let x = 0; await null; x = 1; print('a');"),
+        ("b", "print('b');"),
+    ];
+    assert_eq!(modules(files, 10), "b\na\nmain 1\n");
+    let said = modules(&[("main", "import { nada } from 'a'; print('não');"), ("a", "print('a');")], 10);
+    assert!(said.contains("does not provide an export named 'nada'"), "{said}");
+}
+
 /// O que o seletor apanha, pelos ids.
 #[test]
 fn selectors_find_what_browsers_find() {

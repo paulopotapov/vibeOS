@@ -5,7 +5,7 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::machine::{Call, Job, Machine, Outcome, Proto};
+use super::machine::{Call, Job, Machine, Outcome, Proto, Role};
 use super::names::{self, Key};
 use super::value::*;
 
@@ -644,6 +644,28 @@ impl Machine {
         promise.into()
     }
 
+    /// Começa um módulo, com estas variáveis já feitas: corre até ter as funções prontas,
+    /// e fica parado até `continue_task` o mandar seguir. Responde a tarefa e a promessa dela.
+    pub(super) fn start_paused(&mut self, function: Ref, slots: &[(u32, Value)]) -> Answer<(Ref, Ref)> {
+        let Class::Closure(closure) = &self.heap[function].class else { return Err(Value::Undefined) };
+        let code = closure.code.clone();
+        let height = self.stack.len();
+        self.stack.extend([function.into(), Value::Undefined]);
+        self.push_frame(code, function, height + 2, Value::Undefined, Value::Undefined, Role::Normal, true)?;
+        for (slot, value) in slots {
+            self.stack[height + 2 + *slot as usize] = value.clone();
+        }
+        let promise = self.promise();
+        self.temps.push(promise);
+        let result = self.run().map(|_| {
+            let state = self.pause();
+            let task = self.add(Class::Async(Box::new(Task { state, promise, requests: None })), self.proto(Proto::Object));
+            (task, promise)
+        });
+        self.stack.truncate(height);
+        result
+    }
+
     /// A função fica à espera deste valor.
     fn sleep(&mut self, task: Ref, value: &Value) {
         self.temps.push(task);
@@ -651,7 +673,7 @@ impl Machine {
         self.wait(promise, Waiter::Function(task));
     }
 
-    fn continue_task(&mut self, task: Ref, how: Resume, value: Value) {
+    pub(super) fn continue_task(&mut self, task: Ref, how: Resume, value: Value) {
         let Class::Async(inside) = &mut self.heap[task].class else { return };
         let Generator::Paused(paused) = core::mem::replace(&mut inside.state, Generator::Running) else { return };
         let promise = inside.promise;

@@ -30,13 +30,15 @@ pub struct Module {
     cells: Vec<(Key, Ref)>,
     namespace: Option<Ref>,
     stage: Stage,
+    /// Parado à espera de correr, com as funções já feitas, e a promessa de quando acabar.
+    task: Option<(Ref, Ref)>,
     /// A promessa de quando acabar de correr.
     done: Option<Ref>,
 }
 
 impl Module {
     pub fn mark(&self, heap: &mut Heap) {
-        self.cells.iter().map(|(_, cell)| cell).chain(&self.namespace).chain(&self.done).for_each(|object| heap.mark(*object));
+        self.cells.iter().map(|(_, cell)| cell).chain(&self.namespace).chain(&self.done).chain(self.task.iter().flat_map(|(task, result)| [task, result])).for_each(|object| heap.mark(*object));
     }
 
     /// Os endereços do que ele pede, como estão escritos.
@@ -95,7 +97,7 @@ impl Machine {
             all.push((name, cell));
         }
         let needs = links.modules.iter().map(|_| None).collect();
-        self.modules.push(Module { address: address.into(), code, links, needs, cells: all, namespace: None, stage: Stage::Ready, done: None });
+        self.modules.push(Module { address: address.into(), code, links, needs, cells: all, namespace: None, stage: Stage::Ready, task: None, done: None });
         Ok(self.modules.len() - 1)
     }
 
@@ -170,8 +172,33 @@ impl Machine {
         namespace
     }
 
+    /// Prepara este módulo e os que ele pede, antes de algum deles correr. Assim, mesmo em
+    /// círculo, as funções de uns já existem quando os outros as chamam.
+    fn prepare(&mut self, module: usize) {
+        let mut all = Vec::from([module]);
+        let mut at = 0;
+        while let Some(module) = all.get(at).copied() {
+            at += 1;
+            let inside = &self.modules[module];
+            if inside.stage != Stage::Ready || inside.task.is_some() {
+                continue;
+            }
+            all.extend(inside.needs.iter().flatten().filter(|need| !all.contains(need)).copied().collect::<Vec<_>>());
+            match self.instantiate(module) {
+                Ok(task) => self.modules[module].task = Some(task),
+                Err(thrown) => {
+                    let done = self.promise();
+                    self.modules[module].done = Some(done);
+                    self.modules[module].stage = Stage::Started;
+                    self.reject(done, thrown);
+                }
+            }
+        }
+    }
+
     /// Corre um módulo, depois dos que ele pede. Responde a promessa de quando acabar.
     pub fn run_module(&mut self, module: usize) -> Ref {
+        self.prepare(module);
         if let Some(done) = self.modules[module].done {
             return done;
         }
@@ -249,25 +276,22 @@ impl Machine {
     }
 
     fn start_module(&mut self, module: usize, done: Ref) {
-        match self.enter_module(module) {
-            Ok(Value::Object(result)) => {
-                let (keep, fail) = self.resolvers(done);
-                self.wait(result, Waiter::Then { kept: keep, broken: fail, next: None });
-                // Se não teve de esperar por nada, já se sabe como acabou.
-                if let Class::Promise(inside) = &self.heap[result].class {
-                    match inside.state.clone() {
-                        State::Kept(_) => self.resolve(done, Value::Undefined),
-                        State::Broken(reason) => self.reject(done, reason),
-                        State::Pending => {}
-                    }
-                }
+        let Some((task, result)) = self.modules[module].task else { return self.resolve(done, Value::Undefined) };
+        let (keep, fail) = self.resolvers(done);
+        self.wait(result, Waiter::Then { kept: keep, broken: fail, next: None });
+        self.continue_task(task, Resume::Next, Value::Undefined);
+        // Se não teve de esperar por nada, já se sabe como acabou.
+        if let Class::Promise(inside) = &self.heap[result].class {
+            match inside.state.clone() {
+                State::Kept(_) => self.resolve(done, Value::Undefined),
+                State::Broken(reason) => self.reject(done, reason),
+                State::Pending => {}
             }
-            Ok(_) => self.resolve(done, Value::Undefined),
-            Err(thrown) => self.reject(done, thrown),
         }
     }
 
-    fn enter_module(&mut self, module: usize) -> Answer {
+    /// Liga as variáveis do módulo às dos outros e faz as funções dele.
+    fn instantiate(&mut self, module: usize) -> Answer<(Ref, Ref)> {
         let code = self.modules[module].code.clone();
         let mut slots: Vec<(u32, Value)> = Vec::new();
         for (exported, (_, cell)) in code.exports.iter().zip(&self.modules[module].cells) {
@@ -292,7 +316,7 @@ impl Machine {
             slots.push((*slot, value.into()));
         }
         let function = self.closure(code);
-        self.start_with(function, &slots)
+        self.start_paused(function, &slots)
     }
 }
 
