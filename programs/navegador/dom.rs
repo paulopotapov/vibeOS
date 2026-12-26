@@ -22,7 +22,7 @@ use super::picture::Picture;
 use super::selector::{Now, Selector};
 use super::framed;
 use super::workers::{self, Letter};
-use super::{editable, motion, scrolls, studio};
+use super::{cipher, editable, motion, scrolls, studio};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
@@ -37,6 +37,7 @@ const DOM: &str = concat!(
     include_str!("dom/streams.js"),
     include_str!("dom/network.js"),
     include_str!("dom/sockets.js"),
+    include_str!("dom/cipher.js"),
     include_str!("dom/audio.js"),
     include_str!("dom/workers.js"),
     include_str!("dom/framed.js"),
@@ -915,7 +916,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, scrolls::BRIDGE, brush::BRIDGE, studio::BRIDGE, workers::BRIDGE, framed::BRIDGE, editable::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, scrolls::BRIDGE, brush::BRIDGE, studio::BRIDGE, workers::BRIDGE, framed::BRIDGE, editable::BRIDGE, cipher::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

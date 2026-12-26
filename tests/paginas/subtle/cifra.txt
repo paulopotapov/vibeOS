@@ -1,0 +1,29 @@
+subtle object function function
+sha1 a9993e364706816aba3e25717850c26c9cd0d89d
+sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+sha384 bytes 48
+sha512 bytes 64
+hmac 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843 true false
+hmac jwk true SHA-256 32 secret
+cbc 7649abac8119b246cee98e9b12e9197d8964e0b149c10b7b682e6e39aaeb731c 32
+cbc back 6bc1bee22e409f96e93d7e117393172a
+gcm 0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf
+gcm aad 6ce43b68eedfce43bc4703a5b0adc3982f4644 6f6ce1
+gcm forjado erro OperationError
+aes gerada AES-GCM 256 encrypt,decrypt true 32
+pbkdf2 sha1 4b007901b765489abead49d926f721d065a429c1
+pbkdf2 sha256 632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3
+derivada secret AES-CBC 128 encrypt
+hkdf 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865
+ecdsa par public private sign verify
+ecdsa assinatura 64 true false
+spki 91 true
+pkcs8 138 false
+rfc verifica true
+ecdh 32 true
+x25519 4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742
+aes curta erro DataError
+exporta erro InvalidAccessError
+usa
+iv erro OperationError
+uuid 36

@@ -216,7 +216,7 @@
   const repeat = (work) => (typeof work === "function" ? work : () => (0, eval)(String(work)));
   hide(global, {
     window: global, self: global, frames: global, parent: global, top: global, opener: null, frameElement: null, length: 0, name: "", closed: false, event: undefined,
-    document, navigator, screen, performance, console, crypto, CSS, NodeFilter, fetch, btoa, atob, getComputedStyle,
+    document, navigator, screen, performance, console, crypto, CryptoKey, SubtleCrypto, CSS, NodeFilter, fetch, btoa, atob, getComputedStyle,
     history: create(History.prototype),
     customElements: new CustomElementRegistry(),
     localStorage: storage(false),

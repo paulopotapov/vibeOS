@@ -89,6 +89,9 @@ mod reader;
 mod saved;
 #[path = "../programs/navegador/shapes.rs"]
 mod shapes;
+#[path = "../programs/navegador/cipher.rs"]
+#[allow(dead_code)]
+mod cipher;
 #[path = "../programs/navegador/motion.rs"]
 mod motion;
 #[path = "../programs/navegador/studio.rs"]
@@ -156,6 +159,7 @@ mod rights;
 mod sound;
 #[path = "../src/step.rs"]
 mod step;
+mod cifra;
 #[path = "../src/tls/mod.rs"]
 mod tls;
 /// O assembler, sem a parte que põe o programa a correr.

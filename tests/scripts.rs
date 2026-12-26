@@ -31,12 +31,17 @@ pub struct Page {
 impl Page {
     /// `every` é de quantos em quantos objetos se deita o lixo fora.
     pub fn open(source: &str, every: usize) -> Self {
+        Self::open_at(source, every, "http://site.test/a/b.html?q=1")
+    }
+
+    /// Como `open`, mas num endereço dado (um `https:` é contexto seguro, com `crypto.subtle`).
+    pub fn open_at(source: &str, every: usize, address: &str) -> Self {
         let mut document = Document::parse(source);
         document.complete(0);
         let mut world = World::new(document);
         (world.width, world.height, world.size) = (1280, 720, 16);
         world.arrange();
-        world.address = "http://site.test/a/b.html?q=1".into();
+        world.address = address.into();
         world.url = Url::parse(&world.address);
         world.random = Some(|| NOW.get().to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let trail = vec![world.address.clone()];
@@ -397,4 +402,19 @@ fn pages_can_be_written_in() {
         assert!(std::mem::take(&mut page.said).join("\n").contains("colar um\ndois"));
         assert_eq!(run(&mut page, "console.log(e.innerHTML)"), "<p>um</p><p>dois</p>");
     });
+}
+
+/// O que uma página diz num endereço dado, com o mesmo tempo que os testes das páginas.
+pub fn said_at(source: &str, address: &str) -> String {
+    let (source, address) = (source.to_string(), address.to_string());
+    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let heard = said.clone();
+    with_room(move || {
+        NOW.set(START);
+        let mut page = Page::open_at(&source, 100_000, &address);
+        page.wait(900.0);
+        *heard.lock().unwrap() = page.said.join("\n") + "\n";
+    });
+    let said = said.lock().unwrap().clone();
+    said
 }
