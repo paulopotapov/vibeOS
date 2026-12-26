@@ -271,7 +271,7 @@ impl Machine {
     }
 
     /// Tira regras a todas as propriedades: `seal` e `freeze`.
-    fn restrict(&mut self, object: Ref, is_frozen: bool) {
+    pub fn restrict(&mut self, object: Ref, is_frozen: bool) {
         self.finish_lazy(object);
         let inside = &mut self.heap[object];
         inside.is_closed = true;

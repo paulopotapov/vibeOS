@@ -19,3 +19,10 @@ new Promise((_, reject) => reject("r")).then(() => log("nunca"), r => log("rejei
 (async () => { const it = agen()[Symbol.asyncIterator](); log(typeof it.next, (await it.next()).value); let n = 0; while (n < 3) { n++; await n; } log("ciclo", n); label: for (const a of [1, 2, 3, 4, 5, 6, 7, 8, 9]) { for (const b of [1, 2]) { await b; if (b === 1) continue label; log("nunca"); } } log("saiu"); })();
 Promise.resolve().then(() => { throw new RangeError("encadeado"); }).then(() => log("não")).catch(e => { log(e.message); return "recuperado"; }).then(log); class SP extends Promise {} log(new SP(() => {}) instanceof SP, SP.resolve(1) instanceof SP, SP.resolve(1).then(() => {}) instanceof SP);
 log("fim do programa");
+{
+  const feita = new Promise((dar) => dar(1));
+  const Outra = function (fazer) { this.eu = "outra"; fazer((valor) => log("outra", valor), () => {}); };
+  (feita.constructor = {})[Symbol.species] = Outra;
+  const nova = feita.then((um) => um + 1);
+  log(nova instanceof Outra, nova.eu, typeof Promise.prototype.finally);
+}

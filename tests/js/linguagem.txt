@@ -118,7 +118,7 @@ TypeError
 TypeError
 a|b\n|c/1,2/3 linha
 dois dentro 2 \n1
-true
+true true true
 1 1 Symbol(s) s true 1
 20C 21 40 [object Temp] true true
 2 1

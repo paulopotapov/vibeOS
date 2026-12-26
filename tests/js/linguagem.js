@@ -92,7 +92,7 @@ const g2 = gen(); g2.next(); try { g2.throw(new Error("atirado")); } catch (e) {
 try { for (const x of 5); } catch (e) { print(e.name); } try { [...{}]; } catch (e) { print(e.name); }
 // Modelos.
 const tag = (s, ...v) => s.raw.join("|") + "/" + v.join() + "/" + s.length; print(tag`a${1}b\n${2}c`, `linha
-dois ${`dentro ${1 + 1}`}`, String.raw`\n${1}`); const same = () => (x => x)`a`; print(same() === same());
+dois ${`dentro ${1 + 1}`}`, String.raw`\n${1}`); const same = () => (x => x)`a`; print(same() === same(), Object.isFrozen(same()), Object.isFrozen(same().raw));
 // Símbolos.
 const sym = Symbol("s"); const so = { [sym]: 1, a: 2 }; print(so[sym], Object.keys(so).length, sym.toString(), sym.description, Symbol.for("k") === Symbol.for("k"), Object.getOwnPropertySymbols(so).length);
 class Temp { constructor(c) { this.c = c; } [Symbol.toPrimitive](h) { return h === "string" ? this.c + "C" : this.c; } get [Symbol.toStringTag]() { return "Temp"; } static [Symbol.hasInstance](x) { return x === 1; } } const t = new Temp(20); print(`${t}`, t + 1, t * 2, Object.prototype.toString.call(t), 1 instanceof Temp, t > 10);

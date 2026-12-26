@@ -1234,6 +1234,9 @@ impl Machine {
                             let raw = parts.iter().map(|(_, raw)| Value::Text(raw.clone())).collect();
                             let (cooked, raw) = (self.list(cooked), self.list(raw));
                             self.heap[cooked].properties.set(names::RAW, raw.into(), 0);
+                            // Ninguém lhes pode mexer, e há sites que o confirmam.
+                            self.restrict(raw, true);
+                            self.restrict(cooked, true);
                             self.templates.push((code.clone(), place, cooked));
                             cooked
                         }

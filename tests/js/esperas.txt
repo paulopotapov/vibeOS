@@ -2,6 +2,7 @@ início
 async a
 true true true
 fim do programa
+true outra function
 then 1
 async b
 catch mau
@@ -15,6 +16,7 @@ thenable
 rejeitado r
 dentro
 depois x
+outra 2
 then 2
 async c 5
 finally

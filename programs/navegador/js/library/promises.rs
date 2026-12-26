@@ -23,6 +23,70 @@ fn new_like(machine: &mut Machine, this: &Value) -> Answer<Ref> {
     Ok(promise)
 }
 
+/// Quem faz a promessa seguinte a esta, se não for `Promise` nem nada que a estenda. Há sites
+/// que o experimentam antes de confiarem nas nossas.
+fn foreign_maker(machine: &mut Machine, this: Ref) -> Answer<Option<Ref>> {
+    let maker = match machine.get(this, names::CONSTRUCTOR)? {
+        Value::Undefined => return Ok(None),
+        Value::Object(maker) => machine.get(maker, names::SPECIES)?,
+        _ => return Err(machine.type_error("The .constructor property is not an object")),
+    };
+    let maker = match maker {
+        Value::Undefined | Value::Null => return Ok(None),
+        Value::Object(maker) if machine.is_constructor(maker) => maker,
+        _ => return Err(machine.type_error("object.constructor[Symbol.species] is not a constructor")),
+    };
+    let ours = machine.proto(Proto::Promise);
+    let mut at = machine.get(maker, names::PROTOTYPE)?.object();
+    while let Some(object) = at {
+        if object == ours {
+            return Ok(None);
+        }
+        at = machine.heap[object].parent;
+    }
+    Ok(Some(maker))
+}
+
+/// O `then` quando a promessa seguinte é feita por outra coisa.
+fn foreign(machine: &mut Machine, this: Ref, maker: Ref, handlers: [Value; 2]) -> Answer {
+
+    let is_work = [machine.is_function(&handlers[0]), machine.is_function(&handlers[1])];
+    let both = machine.object();
+    let work = machine.quick(
+        |machine, call| {
+            if let Value::Object(both) = machine.data(call, 0) {
+                let (keep, fail) = (machine.argument(call, 0), machine.argument(call, 1));
+                machine.heap[both].properties.set(names::VALUE, keep, 0);
+                machine.heap[both].properties.set(names::REASON, fail, 0);
+            }
+            Ok(Value::Undefined)
+        },
+        Vec::from([both.into()]),
+    );
+    let made = machine.construct(maker, &[work], maker)?;
+    let (keep, fail) = (machine.get(both, names::VALUE)?, machine.get(both, names::REASON)?);
+    if !machine.is_function(&keep) || !machine.is_function(&fail) {
+        return Err(machine.type_error("Promise resolve or reject function is not callable"));
+    }
+    let [kept, broken] = handlers.map(|handler| {
+        machine.quick(
+            |machine, call| {
+                let (handler, keep, fail) = (machine.data(call, 0), machine.data(call, 1), machine.data(call, 2));
+                match machine.call(&handler, &Value::Undefined, &[machine.argument(call, 0)]) {
+                    Ok(value) => machine.call(&keep, &Value::Undefined, &[value]),
+                    Err(thrown) => machine.call(&fail, &Value::Undefined, &[thrown]),
+                }
+            },
+            Vec::from([handler, keep.clone(), fail.clone()]),
+        )
+    });
+    // O que não é função passa adiante.
+    let kept = if is_work[0] { kept } else { keep };
+    let broken = if is_work[1] { broken } else { fail };
+    machine.then(this, kept, broken);
+    Ok(made)
+}
+
 pub fn install(machine: &mut Machine) {
     let proto = machine.proto(Proto::Promise);
     let promise = machine.constructor(
@@ -68,7 +132,11 @@ pub fn install(machine: &mut Machine) {
         proto,
         &[("then", 2, |machine, call| {
             let this = own(machine, call)?;
-            let next = machine.then(this, machine.argument(call, 0), machine.argument(call, 1));
+            let (kept, broken) = (machine.argument(call, 0), machine.argument(call, 1));
+            if let Some(maker) = foreign_maker(machine, this)? {
+                return foreign(machine, this, maker, [kept, broken]);
+            }
+            let next = machine.then(this, kept, broken);
             machine.heap[next].parent = machine.heap[this].parent;
             Ok(next.into())
         })],
