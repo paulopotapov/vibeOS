@@ -91,3 +91,8 @@ t("lazy", () => {
   const A = make("a"), B = make("b");
   return [new A().run(new A()), new B().run(new B())];
 });
+// A queixa diz o nome que se chamou.
+for (const call of [(o) => o.run(), (o) => o.other()]) {
+  class A { #e = 1; run() { this.#e(); } other() { A.#s.#e(); } static #s = new A(); }
+  try { call(new A()); } catch (e) { print(e.message.replace(/\[(#\w+)\]/g, ".$1")); }
+}

@@ -1542,9 +1542,22 @@ impl<'a> Compiler<'a> {
     fn name_call(&mut self, callee: &Expr) {
         let mut whole = Vec::new();
         let mut at = callee;
-        while let Expr::Member(object, key, _) = at {
-            whole.push(*key);
-            at = object;
+        loop {
+            match at {
+                Expr::Member(object, key, _) => {
+                    whole.push(*key);
+                    at = object;
+                }
+                // `a.#b` é um índice pela variável que guarda o nome privado.
+                Expr::Index(object, index, _) => match **index {
+                    Expr::Name(key) if self.names.text(key).get(0) == Some(names::PRIVATE as u16) => {
+                        whole.push(key);
+                        at = object;
+                    }
+                    _ => break,
+                },
+                _ => break,
+            }
         }
         match at {
             Expr::Name(key) => whole.push(*key),

@@ -61,6 +61,8 @@ undef ! TypeError
 writeOther ! TypeError
 manyClasses [200,79800]
 lazy [[2,4,1,true,1],[2,4,1,true,1]]
+this.#e is not a function
+A.#s.#e is not a function
 async [1,2]
 generator [1,2,3,1]
 asyncArrow 1

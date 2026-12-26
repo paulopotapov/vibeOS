@@ -537,7 +537,7 @@ impl Machine {
         let name = self.frames.last().and_then(|frame| {
             let place = frame.code.calls.binary_search_by_key(&(frame.pc as u32), |(at, _)| *at).ok()?;
             let names = &frame.code.calls[place].1;
-            Some(names.iter().map(|name| self.names.text(*name).show()).collect::<Vec<_>>().join("."))
+            Some(names.iter().map(|name| self.names.text(*name).show().trim_start_matches(names::PRIVATE).into()).collect::<Vec<String>>().join("."))
         });
         let name = name.unwrap_or_else(|| self.preview(&self.stack[base - 2]));
         self.type_error(format!("{name} is not a {}", if is_new { "constructor" } else { "function" }))
