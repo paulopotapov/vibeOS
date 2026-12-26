@@ -11,6 +11,8 @@ mod abi;
 mod assembler;
 #[path = "../programs/asm/encode.rs"]
 mod encode;
+#[path = "../programs/asm/instructions.rs"]
+mod instructions;
 #[path = "../programs/asm/macros.rs"]
 mod macros;
 #[path = "../programs/vibe/places.rs"]
