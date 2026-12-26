@@ -300,6 +300,12 @@ impl Parser<'_> {
         }
     }
 
+    /// O nome privado que está numa variável da classe, para servir de índice.
+    fn private(&mut self, key: Key) -> Expr {
+        self.see(key);
+        Expr::Name(key)
+    }
+
     /// Um `let` não pode repetir um nome do seu bloco, nem um `var` atravessar um que o tenha.
     fn clashes(&self, key: Key, kind: Kind) -> bool {
         if kind != Kind::Var {
@@ -1204,6 +1210,9 @@ impl Parser<'_> {
         self.expect("{")?;
         let mut constructor = None;
         let mut members = Vec::new();
+        let mut privates = Vec::new();
+        let mut field_names: Vec<(Key, Expr)> = Vec::new();
+        let mut has_private_methods = false;
         let (mut fields, mut static_fields) = (Vec::new(), Vec::new());
         // Os campos correm como se estivessem dentro de um método.
         let live = || Live { is_function: true, ..Live::default() };
@@ -1239,7 +1248,18 @@ impl Parser<'_> {
                 }
             }
             let is_own = matches!(self.token.kind, lexer::Kind::Name(names::CONSTRUCTOR) | lexer::Kind::Text) && !is_static;
-            let name = self.property_name()?;
+            let private = match self.token.kind {
+                lexer::Kind::Private(key) => Some(key),
+                _ => None,
+            };
+            let mut name = self.property_name()?;
+            if let Some(key) = private {
+                // `get #a` e `set #a` são o mesmo nome.
+                if !privates.contains(&key) {
+                    privates.push(key);
+                    self.declare(key, Kind::Const);
+                }
+            }
             if self.is("(") {
                 let is_constructor = is_own && role == Role::Value && matches!(name, Name::Fixed(names::CONSTRUCTOR));
                 let sort = match is_constructor {
@@ -1248,6 +1268,10 @@ impl Parser<'_> {
                     false => Sort::Method,
                 };
                 let function = Rc::new(self.method(&name, sort, is_async, is_generator, start)?);
+                if let Some(key) = private {
+                    has_private_methods |= !is_static;
+                    name = Name::Worked(self.private(key));
+                }
                 if is_constructor {
                     constructor = Some(function);
                 } else {
@@ -1256,6 +1280,16 @@ impl Parser<'_> {
                 continue;
             }
             // Um campo: `nome = valor`, que se faz para cada objeto.
+            let mut worked = None;
+            if private.is_none() {
+                if let Name::Worked(value) = name {
+                    let key = self.names.intern_ascii(&alloc::format!("%field{}", field_names.len()));
+                    self.declare(key, Kind::Const);
+                    field_names.push((key, value));
+                    worked = Some(key);
+                    name = Name::Fixed(key);
+                }
+            }
             let scope = if is_static { &mut static_scope } else { &mut own_scope };
             self.scopes.push(core::mem::replace(scope, live()));
             self.see(names::THIS);
@@ -1263,7 +1297,13 @@ impl Parser<'_> {
             let value = if self.eat("=")? { self.assignment()? } else { Expr::Unary("void", Box::new(Expr::Null)) };
             self.mode = old;
             self.semicolon()?;
-            let value = if let Name::Fixed(name) = name { baptise(value, name) } else { value };
+            let value = match name {
+                Name::Fixed(name) if worked.is_none() => baptise(value, name),
+                _ => value,
+            };
+            if let Some(key) = private.or(worked) {
+                name = Name::Worked(self.private(key));
+            }
             let property = Property { name, role: Role::Value, value, is_method: false };
             let define = Expr::Call(Box::new(Expr::Name(names::FIELDS)), Vec::from([Expr::Object(Vec::from([property]))]), false, number);
             let line = Line { number, statement: Statement::Expr(define) };
@@ -1279,13 +1319,17 @@ impl Parser<'_> {
         let source = (start, self.before);
         self.scopes.push(own_scope);
         let scope = self.leave_function(Sort::Method);
+        // Os métodos privados entram em cada objeto quando entram os campos, haja campos ou não.
+        if has_private_methods && fields.is_empty() {
+            fields.push(Line { number: line, statement: Statement::Expr(Expr::Number(0.0)) });
+        }
         let fields = self.field_function(fields, line, scope);
         self.scopes.push(static_scope);
         let scope = self.leave_function(Sort::Method);
         let static_fields = self.field_function(static_fields, line, scope);
         let scope = self.leave();
         self.mode.is_strict = was_strict;
-        Ok(Class { name, parent, constructor, members, fields, static_fields, scope, source })
+        Ok(Class { name, parent, constructor, members, privates, field_names, fields, static_fields, scope, source })
     }
 
     // Os padrões.
@@ -1445,6 +1489,7 @@ impl Parser<'_> {
             if !self.eat_word(names::IN)? {
                 return self.unexpected();
             }
+            self.see(name);
             Expr::HasPrivate(name, Box::new(self.binary(8)?))
         } else {
             self.unary()?
@@ -1538,8 +1583,11 @@ impl Parser<'_> {
             value = match self.token.kind {
                 lexer::Kind::Sign(".") => {
                     self.advance()?;
-                    let (lexer::Kind::Name(name) | lexer::Kind::Private(name)) = self.advance()?.kind else { return self.unexpected() };
-                    Expr::Member(Box::new(value), name, false)
+                    match self.advance()?.kind {
+                        lexer::Kind::Name(name) => Expr::Member(Box::new(value), name, false),
+                        lexer::Kind::Private(name) => Expr::Index(Box::new(value), Box::new(self.private(name)), false),
+                        _ => return self.unexpected(),
+                    }
                 }
                 lexer::Kind::Sign("?.") => {
                     self.advance()?;
@@ -1547,9 +1595,13 @@ impl Parser<'_> {
                     match self.token.kind {
                         lexer::Kind::Sign("(") => Expr::Call(Box::new(value), self.arguments()?, true, line),
                         lexer::Kind::Sign("[") => Expr::Index(Box::new(value), Box::new(self.index()?), true),
-                        lexer::Kind::Name(name) | lexer::Kind::Private(name) => {
+                        lexer::Kind::Name(name) => {
                             self.advance()?;
                             Expr::Member(Box::new(value), name, true)
+                        }
+                        lexer::Kind::Private(name) => {
+                            self.advance()?;
+                            Expr::Index(Box::new(value), Box::new(self.private(name)), true)
                         }
                         _ => return self.unexpected(),
                     }
@@ -1588,8 +1640,11 @@ impl Parser<'_> {
             callee = match self.token.kind {
                 lexer::Kind::Sign(".") => {
                     self.advance()?;
-                    let (lexer::Kind::Name(name) | lexer::Kind::Private(name)) = self.advance()?.kind else { return self.unexpected() };
-                    Expr::Member(Box::new(callee), name, false)
+                    match self.advance()?.kind {
+                        lexer::Kind::Name(name) => Expr::Member(Box::new(callee), name, false),
+                        lexer::Kind::Private(name) => Expr::Index(Box::new(callee), Box::new(self.private(name)), false),
+                        _ => return self.unexpected(),
+                    }
                 }
                 lexer::Kind::Sign("[") => Expr::Index(Box::new(callee), Box::new(self.index()?), false),
                 _ => break,

@@ -432,7 +432,7 @@ impl Machine {
                         let parent = self.proto_of(target, Proto::Object)?;
                         let this = Value::from(self.add(Class::Plain, parent));
                         if let Some(fields) = fields {
-                            self.call(&fields.into(), &this, &[])?;
+                            self.init_fields(fields, &this)?;
                         }
                         this
                     };
@@ -1096,9 +1096,20 @@ impl Machine {
                     };
                     self.replace(3, value);
                 }
-                Op::HasPrivate(key) => {
-                    let has = self.top().object().is_some_and(|object| self.own(object, key).is_some());
-                    self.replace(1, has.into());
+                Op::HasPrivate => {
+                    save!();
+                    let (name, object) = (self.under(1), self.under(0));
+                    let key = self.to_key(&name)?;
+                    let Value::Object(object) = object else {
+                        let (key, object) = (self.show_key(key), self.preview(&object));
+                        return Err(self.type_error(format!("Cannot use 'in' operator to search for '{key}' in {object}")));
+                    };
+                    let has = self.heap[object].properties.get(key).is_some();
+                    self.replace(2, has.into());
+                }
+                Op::NewPrivate(written) => {
+                    let key = self.names.private(written);
+                    self.stack.push(Value::Symbol(key));
                 }
                 Op::ToKey => {
                     if !matches!(self.top(), Value::Number(_) | Value::Text(_) | Value::Symbol(_) | Value::BigInt(_)) {
@@ -1209,6 +1220,7 @@ impl Machine {
                     let fields = self.pop();
                     if let (Value::Object(constructor), Value::Object(home), Value::Object(fields)) = (self.under(1), self.under(0), fields) {
                         self.set_home(fields, home);
+                        self.put_aside_private_methods(fields, home);
                         if let Class::Closure(closure) = &mut self.heap[constructor].class {
                             closure.fields = Some(fields);
                         }
@@ -1427,7 +1439,7 @@ impl Machine {
                     if let Some(fields) = fields {
                         save!();
                         let this = self.under(0);
-                        self.call(&fields.into(), &this, &[])?;
+                        self.init_fields(fields, &this)?;
                     }
                 }
                 Op::Throw => {
@@ -1710,6 +1722,48 @@ impl Machine {
         Ok(())
     }
 
+    /// Dá a um objeto acabado de fazer os métodos privados da classe, e depois os campos.
+    fn init_fields(&mut self, fields: Ref, this: &Value) -> Answer<()> {
+        let held = match &self.heap[fields].class {
+            Class::Closure(closure) => closure.fields,
+            _ => None,
+        };
+        if let (Some(held), Value::Object(object)) = (held, this) {
+            let methods: Vec<_> = self.heap[held].properties.iter().cloned().collect();
+            for method in methods {
+                self.define_private(*object, method.key, method.value, method.flags)?;
+            }
+        }
+        self.call(&fields.into(), this, &[]).map(drop)
+    }
+
+    /// Os métodos privados não ficam no protótipo, que não os tem: vão para um objeto à parte,
+    /// que a função dos campos guarda no sítio onde as classes guardam os campos delas.
+    fn put_aside_private_methods(&mut self, fields: Ref, home: Ref) {
+        let methods: Vec<_> = self.heap[home].properties.iter().filter(|property| property.key.is_private()).cloned().collect();
+        if methods.is_empty() {
+            return;
+        }
+        let held = self.object();
+        for method in methods {
+            self.heap[home].properties.remove(method.key);
+            self.heap[held].properties.set(method.key, method.value, method.flags);
+        }
+        if let Class::Closure(closure) = &mut self.heap[fields].class {
+            closure.fields = Some(held);
+        }
+    }
+
+    /// Um objeto só recebe uma vez cada nome privado.
+    fn define_private(&mut self, object: Ref, key: Key, value: Value, flags: u8) -> Answer<()> {
+        if self.heap[object].properties.get(key).is_some() {
+            let name = self.show_key(key);
+            return Err(self.type_error(format!("Cannot initialize {name} twice on the same object")));
+        }
+        self.heap[object].properties.set(key, value, flags);
+        Ok(())
+    }
+
     fn set_home(&mut self, function: Ref, home: Ref) {
         if let Class::Closure(closure) = &mut self.heap[function].class {
             closure.home = Some(home);
@@ -1726,6 +1780,7 @@ impl Machine {
             return;
         }
         let name = match name {
+            Value::Symbol(key) if key.is_private() => self.names.text(*key).show().trim_start_matches(names::PRIVATE).into(),
             Value::Symbol(key) => format!("[{}]", self.names.text(*key).show()),
             other => self.preview(other),
         };
@@ -1736,13 +1791,15 @@ impl Machine {
     fn define_op(&mut self, op: Op, object: Ref, key: Key, value: Value) -> Answer<()> {
         let function = value.object();
         match op {
+            Op::DefineIndex if key.is_private() => return self.define_private(object, key, value, OPEN),
             Op::DefineIndex => return self.define(object, key, value, OPEN).map(drop),
             Op::DefineMethod(flags) => {
                 if let Some(function) = function {
                     self.set_home(function, object);
                 }
                 self.finish_lazy(object);
-                self.define(object, key, value, flags)?;
+                // Um método privado não se pode escrever por cima.
+                self.define(object, key, value, if key.is_private() { 0 } else { flags })?;
             }
             Op::DefineGetter(flags) | Op::DefineSetter(flags) => {
                 let is_getter = op == Op::DefineGetter(flags);

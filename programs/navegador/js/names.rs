@@ -10,6 +10,8 @@ use super::text::Text;
 pub struct Key(u32);
 
 const POSITION: u32 = 1 << 31;
+/// Um nome privado de uma classe: cada vez que a classe se faz, os dela são outros.
+const PRIVATE_KEY: u32 = 1 << 30;
 
 impl Key {
     pub const fn at(position: u32) -> Self {
@@ -18,6 +20,10 @@ impl Key {
 
     pub fn position(self) -> Option<u32> {
         (self.0 & POSITION != 0).then_some(self.0 & !POSITION)
+    }
+
+    pub fn is_private(self) -> bool {
+        self.0 & (POSITION | PRIVATE_KEY) == PRIVATE_KEY
     }
 
     pub fn hash(self) -> u32 {
@@ -33,6 +39,8 @@ struct Name {
 pub struct Names {
     all: Vec<Name>,
     index: Index,
+    /// Como está escrito cada nome privado que já se fez.
+    privates: Vec<Text>,
 }
 
 macro_rules! known {
@@ -86,7 +94,7 @@ pub const PRIVATE: char = '\u{1}';
 
 impl Names {
     pub fn new() -> Self {
-        let mut names = Self { all: Vec::new(), index: Index::default() };
+        let mut names = Self { all: Vec::new(), index: Index::default(), privates: Vec::new() };
         KNOWN.iter().for_each(|text| _ = names.intern(&Text::from(*text)));
         for (text, _) in SYMBOLS {
             names.symbol(Text::from(&alloc::format!("Symbol.{text}")[..]));
@@ -120,6 +128,13 @@ impl Names {
         Key(place as u32)
     }
 
+    /// Um nome privado novo para o que no programa está escrito como `written`.
+    pub fn private(&mut self, written: Key) -> Key {
+        let text = self.text(written);
+        self.privates.push(text);
+        Key(PRIVATE_KEY | (self.privates.len() as u32 - 1))
+    }
+
     pub fn symbol(&mut self, description: Text) -> Key {
         self.all.push(Name { text: description, is_symbol: true });
         Key(self.all.len() as u32 - 1)
@@ -134,22 +149,19 @@ impl Names {
     }
 
     pub fn is_symbol(&self, key: Key) -> bool {
-        key.position().is_none() && self.all[key.0 as usize].is_symbol
+        key.position().is_none() && !key.is_private() && self.all[key.0 as usize].is_symbol
     }
 
     /// Símbolos e nomes privados: não aparecem a quem pede a lista dos nomes.
     pub fn is_secret(&self, key: Key) -> bool {
-        self.is_symbol(key) || self.is_private(key)
-    }
-
-    pub fn is_private(&self, key: Key) -> bool {
-        key.position().is_none() && self.all[key.0 as usize].text.get(0) == Some(PRIVATE as u16)
+        self.is_symbol(key) || key.is_private()
     }
 
     /// O texto de um nome ou, se for um símbolo, a descrição dele.
     pub fn text(&self, key: Key) -> Text {
         match key.position() {
             Some(position) => Text::from(alloc::format!("{position}")),
+            None if key.is_private() => self.privates[(key.0 & !PRIVATE_KEY) as usize].clone(),
             None => self.all[key.0 as usize].text.clone(),
         }
     }

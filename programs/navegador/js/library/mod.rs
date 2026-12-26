@@ -276,7 +276,7 @@ impl Machine {
         let inside = &mut self.heap[object];
         inside.is_closed = true;
         inside.is_frozen |= is_frozen;
-        for property in inside.properties.iter_mut() {
+        for property in inside.properties.iter_mut().filter(|property| !property.key.is_private()) {
             property.flags &= !CONFIGURABLE;
             if is_frozen && !matches!(property.value, Value::Accessor(..)) {
                 property.flags &= !WRITABLE;
@@ -438,13 +438,13 @@ fn objects(machine: &mut Machine) {
             ("isFrozen", 1, |machine, call| {
                 let Value::Object(object) = machine.argument(call, 0) else { return Ok(true.into()) };
                 let inside = &machine.heap[object];
-                let is_frozen = inside.is_closed && (inside.is_frozen || inside.properties.iter().all(|property| property.flags & (WRITABLE | CONFIGURABLE) == 0));
+                let is_frozen = inside.is_closed && (inside.is_frozen || inside.properties.iter().all(|property| property.key.is_private() || property.flags & (WRITABLE | CONFIGURABLE) == 0));
                 Ok(is_frozen.into())
             }),
             ("isSealed", 1, |machine, call| {
                 let Value::Object(object) = machine.argument(call, 0) else { return Ok(true.into()) };
                 let inside = &machine.heap[object];
-                Ok((inside.is_closed && inside.properties.iter().all(|property| property.flags & CONFIGURABLE == 0)).into())
+                Ok((inside.is_closed && inside.properties.iter().all(|property| property.key.is_private() || property.flags & CONFIGURABLE == 0)).into())
             }),
             ("is", 2, |machine, call| {
                 let (left, right) = (machine.argument(call, 0), machine.argument(call, 1));

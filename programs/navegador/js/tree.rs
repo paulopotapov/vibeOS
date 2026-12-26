@@ -65,6 +65,10 @@ pub struct Class {
     pub parent: Option<Expr>,
     pub constructor: Option<Rc<Function>>,
     pub members: Vec<Member>,
+    /// Os nomes privados que a classe declara, cada um uma variável dela.
+    pub privates: Vec<Key>,
+    /// Os nomes entre `[ ]` dos campos: fazem-se uma vez, com a classe, e ficam em variáveis dela.
+    pub field_names: Vec<(Key, Expr)>,
     /// Uma função que põe os campos em cada objeto novo, e outra que os põe na própria classe.
     pub fields: Option<Rc<Function>>,
     pub static_fields: Option<Rc<Function>>,

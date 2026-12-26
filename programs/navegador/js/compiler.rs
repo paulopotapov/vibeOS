@@ -1328,8 +1328,9 @@ impl<'a> Compiler<'a> {
                 self.emit(binary(sign));
             }
             Expr::HasPrivate(key, object) => {
+                self.load(*key);
                 self.expr(object)?;
-                self.emit(Op::HasPrivate(*key));
+                self.emit(Op::HasPrivate);
             }
             Expr::Logical(sign, left, right) => {
                 self.expr(left)?;
@@ -1695,6 +1696,10 @@ impl<'a> Compiler<'a> {
 
     fn class(&mut self, class: &'a Class) -> Done {
         let old = self.open(&class.scope, false);
+        for &name in &class.privates {
+            self.emit(Op::NewPrivate(name));
+            self.fill(name);
+        }
         match &class.parent {
             Some(parent) => self.expr(parent)?,
             None => drop(self.emit(Op::Empty)),
@@ -1727,6 +1732,11 @@ impl<'a> Compiler<'a> {
             if *is_static {
                 self.emit(Op::Swap);
             }
+        }
+        for (name, value) in &class.field_names {
+            self.expr(value)?;
+            self.emit(Op::ToKey);
+            self.fill(*name);
         }
         if let Some(fields) = &class.fields {
             self.closure(fields)?;

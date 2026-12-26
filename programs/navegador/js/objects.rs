@@ -34,7 +34,7 @@ impl Machine {
             _ => return,
         };
         let text = match self.names.text(name) {
-            text if self.names.is_private(name) => text.slice(1, text.len()),
+            text if text.get(0) == Some(super::names::PRIVATE as u16) => text.slice(1, text.len()),
             text if self.names.is_symbol(name) => format!("[{}]", text.show()).into(),
             text => text,
         };
@@ -105,6 +105,9 @@ impl Machine {
     }
 
     pub fn get_from(&mut self, object: Ref, key: Key, receiver: &Value) -> Answer {
+        if key.is_private() {
+            return self.private_get(receiver, key);
+        }
         let mut at = object;
         loop {
             let inside = &self.heap[at];
@@ -215,6 +218,7 @@ impl Machine {
                 let (object, key) = (self.preview(object), self.show_key(key));
                 return Err(self.type_error(format!("Cannot set properties of {object} (setting '{key}')")));
             }
+            _ if key.is_private() => self.private_set(object, key, value)?,
             _ => false,
         };
         if !is_done && is_strict {
@@ -231,8 +235,43 @@ impl Machine {
         Ok(())
     }
 
+    /// O que é privado está no próprio objeto: não se herda, e um `Proxy` não dá por isso.
+    fn private_get(&mut self, object: &Value, key: Key) -> Answer {
+        let Some(property) = object.object().and_then(|object| self.heap[object].properties.get(key)) else {
+            return Err(self.type_error("Cannot read private member from an object whose class did not declare it"));
+        };
+        match property.value.clone() {
+            Value::Accessor(Some(getter), _) => self.call(&getter.into(), object, &[]),
+            Value::Accessor(None, _) => {
+                let name = self.show_key(key);
+                Err(self.type_error(format!("'{name}' was defined without a getter")))
+            }
+            value => Ok(value),
+        }
+    }
+
+    fn private_set(&mut self, object: &Value, key: Key, value: Value) -> Answer<bool> {
+        let property = object.object().and_then(|object| self.heap[object].properties.get_mut(key));
+        let Some(property) = property else {
+            return Err(self.type_error("Cannot write private member to an object whose class did not declare it"));
+        };
+        match property.value {
+            Value::Accessor(_, Some(setter)) => _ = self.call(&setter.into(), object, &[value])?,
+            Value::Accessor(..) => {
+                let name = self.show_key(key);
+                return Err(self.type_error(format!("'{name}' was defined without a setter")));
+            }
+            _ if property.flags & WRITABLE == 0 => return Err(self.type_error("Private method is not writable")),
+            _ => property.value = value,
+        }
+        Ok(true)
+    }
+
     /// Falso se não se pode escrever ali.
     pub fn set(&mut self, object: Ref, key: Key, value: Value, receiver: Ref) -> Answer<bool> {
+        if key.is_private() {
+            return self.private_set(&receiver.into(), key, value);
+        }
         // O caso de quase sempre: a propriedade já existe e é deste objeto.
         if object == receiver {
             let inside = &mut self.heap[object];
@@ -341,6 +380,10 @@ impl Machine {
 
     /// Faz ou muda uma propriedade deste objeto, com estas regras.
     pub fn define(&mut self, object: Ref, key: Key, value: Value, flags: u8) -> Answer<bool> {
+        if key.is_private() {
+            self.heap[object].properties.set(key, value, flags);
+            return Ok(true);
+        }
         if self.heap[object].is_lazy && Self::is_lazy_key(key) {
             self.finish_lazy(object);
         }
@@ -509,7 +552,7 @@ impl Machine {
                 positions.push(*key);
             } else if self.names.is_symbol(*key) {
                 symbols.push(*key);
-            } else if !self.names.is_private(*key) {
+            } else if !key.is_private() {
                 texts.push(*key);
             }
         }

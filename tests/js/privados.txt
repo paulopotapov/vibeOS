@@ -1,0 +1,66 @@
+method 2
+same true
+mname ["#m","#f",""]
+static [1,2]
+staticSub ! TypeError
+accessors 46
+noSetter ! TypeError
+noGetter ! TypeError
+writeMethod ! TypeError
+before ! TypeError
+beforeWrite ! TypeError
+methodInInit 3
+overridden ! TypeError
+overriddenMethod ! TypeError
+overriddenIn false
+sameName ["a",5]
+sameName2 [1,2,3]
+unrelated ! TypeError
+shadow [[2,9],1]
+nestedOuter "outer"
+loop [0,false,true]
+factoryThrow ! TypeError
+several [1,2,3]
+arrows [[2,3],1]
+optCall ["none",7,7,0]
+optNull ["u",1]
+logical [4,5,6]
+incr [1,3,3,1,11,121]
+in [[true,true],[false,false],[false,false],[false,false]]
+inPrimitive ! TypeError
+objectCreate ! TypeError
+protoChanged 1
+inherited ! TypeError
+destructure [8,3,{"y":1}]
+destructureFrom 1
+builtinArray [3,["0","1"]]
+builtinMap 1
+builtinError 3
+builtinPromise 1
+extendsNull {}
+returnOther [[1,2],[]]
+twice ! TypeError
+twiceMethod ! TypeError
+proxy ! TypeError
+proxyStamp [4,0]
+frozen [2,true,[],0]
+emptyFrozen [true,true]
+hidden ["{\"y\":2}",{"y":2},{"y":2}]
+computed [1,2,3,4,5]
+superInPrivate ["A","A","S","A"]
+staticBlock 4
+minified [2,1,1]
+newPrivate 2
+tagged "nx"
+chainCall [3,3]
+lazyNested 1
+classInField 1
+heritage ! TypeError
+notObject ! TypeError
+undef ! TypeError
+writeOther ! TypeError
+manyClasses [200,79800]
+async [1,2]
+generator [1,2,3,1]
+asyncArrow 1
+awaitField 5

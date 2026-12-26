@@ -96,7 +96,9 @@ pub enum Op {
     DeleteIndex,
     /// `[this, casa, nome]`
     SuperIndex,
-    HasPrivate(Key),
+    HasPrivate,
+    /// Um nome privado novo, para uma classe.
+    NewPrivate(Key),
     /// O nome de uma propriedade, já trabalhado.
     ToKey,
 
