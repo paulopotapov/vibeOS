@@ -135,3 +135,15 @@ fn what_sites_keep_survives_the_trip_to_the_disk() {
     assert_eq!(file(""), None);
     assert_eq!(file(&format!("http://{}", "a".repeat(300))), None);
 }
+
+#[test]
+fn use_takes_shapes_from_another_file() {
+    let world = world("<svg id=a width=20 height=20 fill=\"#ff0000\"><use href=\"/s/icones.svg#menu\"/></svg>");
+    let file = Drawing::read(br##"<svg xmlns="http://www.w3.org/2000/svg"><defs><symbol id="menu" viewBox="0 0 2 2"><path fill="currentColor" d="M0 0h2v2H0z"/></symbol></defs></svg>"##).unwrap();
+    let node = world.document.nodes.iter().position(|node| node.attribute("id") == Some("a")).unwrap();
+    let painted = |files: &svg::Files| svg::draw_with(&world.document, &world.layout.looks, node, (20, 20), files).iter().filter(|dot| *dot >> 24 == 255).count();
+    // Enquanto o ficheiro não vem, não há nada para ver.
+    assert_eq!(painted(&[]), 0);
+    assert_eq!(painted(&[("/s/icones.svg", &file)]), 400);
+    assert_eq!(painted(&[("outro.svg", &file)]), 0);
+}

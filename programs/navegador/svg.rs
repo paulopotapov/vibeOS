@@ -36,6 +36,21 @@ struct Artist<'a> {
     ids: BTreeMap<&'a str, usize>,
     sheet: Sheet,
     left: u32,
+    files: &'a Files<'a>,
+}
+
+/// Os ficheiros de onde um `<use>` vai buscar formas, pelo que se escreve antes do `#`.
+pub type Files<'a> = [(&'a str, &'a Drawing)];
+
+/// Os nomes das coisas de um desenho.
+fn names(document: &Document) -> BTreeMap<&str, usize> {
+    let mut ids = BTreeMap::new();
+    for node in 0..document.nodes.len() {
+        if let Some(id) = document.nodes[node].attribute("id") {
+            ids.entry(id).or_insert(node);
+        }
+    }
+    ids
 }
 
 /// O `viewBox` de um desenho: onde começa e o que mede.
@@ -87,15 +102,15 @@ fn fit(document: &Document, node: usize, (w, h): Point) -> (Matrix, Point) {
 }
 
 /// Pinta o desenho que está neste nó, com esta largura e altura.
-pub fn draw(document: &Document, looks: &[Option<Rc<Look>>], node: usize, (width, height): (i32, i32)) -> Vec<u32> {
+pub fn draw(document: &Document, looks: &[Option<Rc<Look>>], node: usize, size: (i32, i32)) -> Vec<u32> {
+    draw_with(document, looks, node, size, &[])
+}
+
+/// O mesmo, com os outros ficheiros de que o desenho se serve.
+pub fn draw_with<'a>(document: &'a Document, looks: &'a [Option<Rc<Look>>], node: usize, (width, height): (i32, i32), files: &'a Files<'a>) -> Vec<u32> {
     let (width, height) = (width.max(1) as usize, height.max(1) as usize);
     let sheet = Sheet { width, height, dots: alloc::vec![0; width * height] };
-    let mut artist = Artist { document, looks, ids: BTreeMap::new(), sheet, left: MAX_SHAPES };
-    for node in 0..document.nodes.len() {
-        if let Some(id) = document.nodes[node].attribute("id") {
-            artist.ids.entry(id).or_insert(node);
-        }
-    }
+    let mut artist = Artist { document, looks, ids: names(document), sheet, left: MAX_SHAPES, files };
     let (matrix, view) = fit(document, node, (width as f32, height as f32));
     let look = looks.get(node).and_then(Option::as_ref);
     let state = State {
@@ -156,25 +171,43 @@ impl Artist<'_> {
             }
             "use" => {
                 let link = element.attribute("href").or(element.attribute("xlink:href"));
-                let Some(target) = link.and_then(|link| self.named(link)) else { return };
-                let (x, y) = (size("x", wide).unwrap_or(0.0), size("y", tall).unwrap_or(0.0));
+                let Some(link) = link.map(str::trim) else { return };
+                let place = (size("x", wide).unwrap_or(0.0), size("y", tall).unwrap_or(0.0));
+                let room = (size("width", wide).unwrap_or(wide), size("height", tall).unwrap_or(tall));
                 state.is_used = true;
-                if matches!(&document.nodes[target].name[..], "symbol" | "svg") {
-                    let room = (size("width", wide).unwrap_or(wide), size("height", tall).unwrap_or(tall));
-                    if let Some(look) = self.looks.get(target).and_then(Option::as_ref) {
-                        state.pen = look.letters.pen.over(&state.pen);
+                let Some((file, name)) = link.split_once('#').filter(|(file, _)| !file.is_empty()) else {
+                    if let Some(target) = self.named(link) {
+                        self.used(target, place, room, state, depth);
                     }
-                    self.inner(target, (x, y), room, &state, depth);
-                } else {
-                    state.matrix = state.matrix.with(Matrix([1.0, 0.0, 0.0, 1.0, x, y]));
-                    self.node(target, &state, depth + 1);
-                }
+                    return;
+                };
+                // A forma está noutro ficheiro: enquanto se desenha, os nomes são os de lá.
+                let files = self.files;
+                let Some(&(_, other)) = files.iter().find(|(known, _)| *known == file) else { return };
+                let Some(&target) = names(&other.document).get(name) else { return };
+                let mine = (self.document, self.looks, core::mem::replace(&mut self.ids, names(&other.document)));
+                (self.document, self.looks) = (&other.document, &other.looks);
+                self.used(target, place, room, state, depth);
+                (self.document, self.looks, self.ids) = mine;
             }
             _ => {
                 if let Some(lines) = self.shape(node, &state).filter(|_| look.letters.is_visible) {
                     self.paint(&lines, &state);
                 }
             }
+        }
+    }
+
+    /// Desenha aqui o que um `<use>` aponta.
+    fn used(&mut self, target: usize, (x, y): Point, room: Point, mut state: State, depth: usize) {
+        if matches!(&self.document.nodes[target].name[..], "symbol" | "svg") {
+            if let Some(look) = self.looks.get(target).and_then(Option::as_ref) {
+                state.pen = look.letters.pen.over(&state.pen);
+            }
+            self.inner(target, (x, y), room, &state, depth);
+        } else {
+            state.matrix = state.matrix.with(Matrix([1.0, 0.0, 0.0, 1.0, x, y]));
+            self.node(target, &state, depth + 1);
         }
     }
 

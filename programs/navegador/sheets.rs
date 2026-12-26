@@ -145,11 +145,16 @@ impl Page {
             if self.document.nodes[node].name != "svg" || item.w <= 0 || item.h <= 0 || item.w as usize * item.h as usize > MAX_DOTS {
                 continue;
             }
-            let sum = svg::sum(&self.document, &layout.looks, node);
+            // Os ficheiros de fora que já cá estão também fazem o desenho ser o que é.
+            let others: Vec<(&str, &svg::Drawing)> = self.used_files(node).filter_map(|(file, address)| match self.backdrops.get(&address)?.as_deref()? {
+                Image::Drawing(drawing) => Some((file, drawing)),
+                Image::Dots(_) => None,
+            }).collect();
+            let sum = others.iter().fold(svg::sum(&self.document, &layout.looks, node), |sum, (_, other)| sum.rotate_left(7) ^ core::ptr::from_ref(*other) as u64);
             if self.drawn.get(&node) == Some(&(sum, item.w, item.h)) && self.pictures.contains_key(&node) {
                 continue;
             }
-            self.pictures.insert(node, Rc::new(Shown::new(item.w, svg::draw(&self.document, &layout.looks, node, (item.w, item.h)))));
+            self.pictures.insert(node, Rc::new(Shown::new(item.w, svg::draw_with(&self.document, &layout.looks, node, (item.w, item.h), &others))));
             self.drawn.insert(node, (sum, item.w, item.h));
         }
         wet
@@ -195,6 +200,18 @@ impl Page {
         })
     }
 
+    /// Os ficheiros que os `<use>` deste desenho pedem: como o escrevem, e o endereço deles.
+    /// Como num navegador, só servem os do mesmo sítio da página.
+    fn used_files(&self, node: usize) -> impl Iterator<Item = (&str, String)> {
+        self.document.inside(node).into_iter().filter_map(|node| {
+            let element = &self.document.nodes[node];
+            let link = element.attribute("href").or(element.attribute("xlink:href")).filter(|_| element.name == "use")?;
+            let (file, _) = link.trim().split_once('#').filter(|(file, _)| !file.is_empty())?;
+            let place = self.join(file).filter(|place| is_readable(file) && super::scripts::origin(place) == super::scripts::origin(&self.place))?;
+            Some((file, place.show()))
+        })
+    }
+
     /// Põe na lista os fundos novos.
     fn seek_backdrops(&mut self) {
         let mut found: Vec<String> = self.layout.items.iter().flat_map(|item| self.backdrops_of(item)).collect();
@@ -203,6 +220,11 @@ impl Page {
             Art::Link { from, link } => self.backdrop_address(from, link),
             Art::Gradient(_) => None,
         }));
+        let drawings = self.layout.items.iter().filter_map(|item| match item.kind {
+            Kind::Picture(node) if self.document.nodes[node].name == "svg" => Some(node),
+            _ => None,
+        });
+        found.extend(drawings.flat_map(|node| self.used_files(node).map(|(_, address)| address)));
         found.sort_unstable();
         found.dedup();
         found.retain(|address| !self.backdrops.contains_key(address) && !self.waiting_backdrops.contains(address));
@@ -565,6 +587,11 @@ impl Browser {
         if let (Some(Image::Dots(_)), Some(data)) = (&image, &data) {
             self.page.watch(data, &[], Some(address.clone()));
         }
+        let is_drawing = matches!(image, Some(Image::Drawing(_)));
         self.page.backdrops.insert(address, image.map(Rc::new));
+        // Pode haver um `<use>` à espera dele.
+        if is_drawing {
+            self.page.draw_shapes();
+        }
     }
 }
