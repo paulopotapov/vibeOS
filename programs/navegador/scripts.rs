@@ -288,6 +288,7 @@ impl Browser {
     fn refresh(&mut self) {
         self.is_old = true;
         self.selection = None;
+        self.look_again = true;
         self.scroll_by(0);
         let page = &mut self.page;
         // O que já ninguém usa pode vir a ser outra coisa.
@@ -316,6 +317,11 @@ impl Browser {
         }
     }
 
+    /// Onde os programas têm o cursor, mesmo que ali não se escreva.
+    pub fn focused_by_scripts(&mut self) -> Option<usize> {
+        dom::world(&mut self.page.script.as_mut()?.machine).focus
+    }
+
     /// O cursor vai para onde os programas o puseram.
     fn follow_focus(&mut self, wanted: Option<usize>) {
         let wanted = wanted.filter(|node| page::takes_keys(&self.page.document, *node));
@@ -337,6 +343,7 @@ impl Browser {
 
     /// Os programas ficam a saber o que a pessoa fez com o cursor, a página e a janela.
     pub fn tell(&mut self) {
+        let told = core::mem::take(&mut self.page.document.scrolls.told);
         let Some(script) = &mut self.page.script else { return };
         let known = dom::world(&mut script.machine).focus;
         let wanted = match self.focus {
@@ -358,6 +365,21 @@ impl Browser {
         }
         if old.2 != now.2 {
             self.script(|machine, bridge| dom::ask(machine, bridge, "scrolled", &[]));
+            self.look_again = true;
+        }
+        if !told.is_empty() {
+            self.script(|machine, bridge| {
+                for node in told {
+                    let node = dom::wrap(machine, node);
+                    dom::ask(machine, bridge, "scrolledBox", &[node])?;
+                }
+                Ok(())
+            });
+            self.look_again = true;
+        }
+        let is_watching = self.page.script.as_mut().is_some_and(|script| dom::world(&mut script.machine).is_watching);
+        if core::mem::take(&mut self.look_again) && is_watching {
+            self.script(|machine, bridge| dom::ask(machine, bridge, "observed", &[]));
         }
     }
 

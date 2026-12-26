@@ -63,6 +63,8 @@ mod typed;
 mod veils;
 #[path = "navegador/glass.rs"]
 mod glass;
+#[path = "navegador/scrolls.rs"]
+mod scrolls;
 #[path = "navegador/shades.rs"]
 mod shades;
 #[path = "navegador/faces/mod.rs"]
@@ -141,6 +143,7 @@ use page::{colors, Area, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Va
 use painter::Painter;
 use picture::Picture;
 use popup::Popup;
+use scrolls::{Align, Step};
 use reader::Numbers;
 use selector::Touch;
 use scripts::{Script, Trip};
@@ -411,6 +414,10 @@ struct Browser {
     hint: Option<String>,
     /// A que altura da barra se agarrou, enquanto se puxa por ela.
     dragging: Option<i32>,
+    /// A barra de uma caixa que se está a arrastar: ver `Layout::grab`.
+    grip: Option<(usize, bool, i32)>,
+    /// Algo mudou de sítio ou de tamanho desde que os programas olharam.
+    look_again: bool,
     selection: Option<Selection>,
     /// O rato está a escolher texto.
     selecting: bool,
@@ -622,7 +629,7 @@ fn understand(text: &str) -> Option<Place> {
 /// Onde está o puxador da barra de deslizar, se a página não couber toda.
 fn thumb(window: Board, page: &Page) -> Option<(i32, i32)> {
     let view = window.height - BAR;
-    if page.layout.height <= view || view < 40 {
+    if page.layout.height <= view || view < 40 || page.layout.is_still {
         return None;
     }
     let height = (i64::from(view) * i64::from(view) / i64::from(page.layout.height)).max(30) as i32;
@@ -653,7 +660,7 @@ impl Browser {
             size: 16,
             status: String::new(),
             hint: None,
-            dragging: None,
+            dragging: None, grip: None, look_again: false,
             selection: None,
             selecting: false,
             last_press: (0, (0, 0)),
@@ -794,7 +801,7 @@ impl Browser {
     fn arrange_around(&mut self, line: i32) {
         self.selection = None;
         // O primeiro texto que se vê serve de referência.
-        let texts = |layout: &Layout| -> Vec<i32> { layout.items.iter().filter(|item| item.pin == 0 && matches!(item.kind, Kind::Text { .. })).map(|item| item.y).collect() };
+        let texts = |layout: &Layout| -> Vec<i32> { layout.items.iter().filter(|item| item.pin == 0 && item.scroll == 0 && matches!(item.kind, Kind::Text { .. })).map(|item| item.y).collect() };
         let before = texts(&self.page.layout);
         let mark = before.iter().position(|y| *y >= line).filter(|_| line > 0);
         self.lay();
@@ -944,6 +951,44 @@ impl Browser {
         self.page.layout.hold(self.page.scroll);
     }
 
+    /// A pessoa quer andar: primeiro nas caixas à volta de `node` e, quando chegam ao fim, na página.
+    fn user_scroll(&mut self, node: Option<usize>, is_down: bool, step: Step) {
+        if node.is_some_and(|node| self.page.layout.wheel(&mut self.page.document, node, is_down, step)) {
+            self.boxes_moved();
+        } else if is_down && !self.page.layout.is_still {
+            let view = self.window.height - BAR;
+            self.scroll_by(match step {
+                Step::Dots(dots) => dots,
+                Step::Page(way) => way * (view - STEP),
+                Step::End(way) => way * (i32::MAX / 2),
+            });
+        }
+    }
+
+    /// Uma caixa deslizou: o que está debaixo do rato é outro.
+    fn boxes_moved(&mut self) {
+        self.is_felt = false;
+        self.close_popup();
+    }
+
+    /// Onde carregam as teclas que deslizam: onde está o cursor dos programas, ou o rato.
+    fn keys_at(&mut self) -> Option<usize> {
+        let focus = self.focused_by_scripts();
+        let (document, layout) = (&self.page.document, &self.page.layout);
+        let is_inside = |node: &usize| core::iter::successors(Some(*node), |node| document.nodes[*node].parent).any(|node| layout.scroller(node).is_some());
+        focus.filter(is_inside).or(self.hover)
+    }
+
+    /// Onde está no ecrã o nó mais de dentro debaixo deste ponto da janela.
+    fn node_under(&self, x: i32, y: i32) -> Option<usize> {
+        page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll).filter(|_| y >= BAR)
+    }
+
+    /// Desliza as caixas à volta de um nó até se ver o que está em `area`, e diz onde ficou.
+    fn reveal(&mut self, node: usize, area: Area) -> Area {
+        self.page.layout.reveal(&mut self.page.document, node, area, Align::Center, Align::Nearest)
+    }
+
     /// Procura outra vez se a página ou o que se quer mudou.
     fn update_search(&mut self) {
         let layout = &self.page.layout;
@@ -978,7 +1023,9 @@ impl Browser {
     /// Anda com a página até se ver o que se encontrou.
     fn show_found(&mut self) {
         let Some(mark) = self.search.marks.iter().find(|mark| mark.number == self.search.current) else { return };
-        let y = self.page.layout.items[mark.item].y;
+        let item = &self.page.layout.items[mark.item];
+        let (source, area) = (item.source, Area { x: item.x, y: item.y, w: item.w, h: item.h });
+        let y = self.reveal(source, area).y;
         let view = self.window.height - BAR;
         if !(self.page.scroll + 20..self.page.scroll + view - 60).contains(&y) {
             self.page.scroll = y - view / 3;
@@ -1393,6 +1440,7 @@ impl Browser {
             Some((node, y)) => {
                 let (node, y) = (*node, *y);
                 self.focus_on(Focus::Field(node));
+                let y = self.reveal(node, Area { x: 0, y, w: 0, h: 20 }).y;
                 let view = self.window.height - BAR;
                 if !(self.page.scroll..self.page.scroll + view - 40).contains(&y) {
                     self.page.scroll = y - view / 3;
@@ -1444,6 +1492,11 @@ impl Browser {
                 self.dragging = Some(if (top..top + height).contains(&y) { y - top } else { height / 2 });
                 return self.drag(y);
             }
+        }
+        let grip = self.node_under(x, y).and_then(|node| self.page.layout.grab(&self.page.document, node, x, y - BAR + self.page.scroll));
+        if grip.is_some() {
+            self.grip = grip;
+            return self.drag_bar(x, y);
         }
         self.selection = None;
         self.active = self.hover;
@@ -1607,6 +1660,14 @@ impl Browser {
         Next::Draw
     }
 
+    /// Arrasta a barra de uma caixa que desliza.
+    fn drag_bar(&mut self, x: i32, y: i32) -> Next {
+        let Some(grip) = self.grip else { return Next::Nothing };
+        self.page.layout.drag_bar(&mut self.page.document, grip, x, y - BAR + self.page.scroll);
+        self.boxes_moved();
+        Next::Draw
+    }
+
     fn drag(&mut self, y: i32) -> Next {
         let (Some(grip), Some((_, height))) = (self.dragging, thumb(Board::screen(&self.window), &self.page)) else { return Next::Nothing };
         let view = self.window.height - BAR;
@@ -1617,7 +1678,6 @@ impl Browser {
     }
 
     fn key(&mut self, key: Key) -> Next {
-        let view = self.window.height - BAR;
         if let Some(outcome) = self.popup.as_mut().and_then(|popup| popup.key(key)) {
             self.take_outcome(outcome);
             return Next::Draw;
@@ -1670,12 +1730,20 @@ impl Browser {
             }
             key if self.focus != Focus::Page => self.write(key),
             Key::Backspace => self.travel(true),
-            Key::Up => self.scroll_by(-STEP),
-            Key::Down => self.scroll_by(STEP),
-            Key::PageUp => self.scroll_by(STEP - view),
-            Key::PageDown | Key::Char(' ') => self.scroll_by(view - STEP),
-            Key::Home => self.scroll_by(i32::MIN / 2),
-            Key::End => self.scroll_by(i32::MAX / 2),
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::PageUp | Key::PageDown | Key::Home | Key::End | Key::Char(' ') => {
+                let (is_down, step) = match key {
+                    Key::Up => (true, Step::Dots(-STEP)),
+                    Key::Down => (true, Step::Dots(STEP)),
+                    Key::Left => (false, Step::Dots(-STEP)),
+                    Key::Right => (false, Step::Dots(STEP)),
+                    Key::PageUp => (true, Step::Page(-1)),
+                    Key::Home => (true, Step::End(-1)),
+                    Key::End => (true, Step::End(1)),
+                    _ => (true, Step::Page(1)),
+                };
+                let node = self.keys_at();
+                self.user_scroll(node, is_down, step);
+            }
             Key::Char('+') | Key::Char('=') if self.size < 28 => {
                 self.size += 2;
                 self.arrange();
@@ -1806,6 +1874,7 @@ impl Browser {
                     Next::Nothing
                 }
                 abi::EVENT_PRESS => self.click(a, b),
+                abi::EVENT_DRAG if self.grip.is_some() => self.drag_bar(a, b),
                 abi::EVENT_DRAG if self.pressed.is_some() => {
                     (self.pointer, self.is_felt) = (Some((a, b)), false);
                     self.drag_entry(a, b);
@@ -1831,13 +1900,14 @@ impl Browser {
                 }
                 abi::EVENT_CHOSEN => self.chosen(a as usize),
                 abi::EVENT_RELEASE => {
-                    (self.dragging, self.selecting, self.active) = (None, false, None);
+                    (self.dragging, self.grip, self.selecting, self.active) = (None, None, false, None);
                     self.drop_entry();
                     self.release_page(a, b)
                 }
                 abi::EVENT_WHEEL if self.wheel_entry(a) => Next::Draw,
                 abi::EVENT_WHEEL => {
-                    self.scroll_by(-a * STEP);
+                    let node = self.pointer.and_then(|(x, y)| self.node_under(x, y));
+                    self.user_scroll(node, true, Step::Dots(-a * STEP));
                     Next::Draw
                 }
                 abi::EVENT_RESIZED => {

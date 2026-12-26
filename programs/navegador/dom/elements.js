@@ -353,23 +353,35 @@
     closest(selector) { return query(() => d.closest(this, selector)); }
     getBoundingClientRect() { return new DOMRect(...(d.box(this) ?? [])); }
     getClientRects() { return d.box(this) ? [this.getBoundingClientRect()] : []; }
-    get clientWidth() { return isSheet(this) ? d.view()[0] : this.getBoundingClientRect().width; }
-    get clientHeight() { return isSheet(this) ? d.view()[1] : this.getBoundingClientRect().height; }
+    get clientWidth() { return isSheet(this) ? d.view()[0] : d.metrics(this)[4]; }
+    get clientHeight() { return isSheet(this) ? d.view()[1] : d.metrics(this)[5]; }
     get clientLeft() { return 0; }
     get clientTop() { return 0; }
-    get scrollWidth() { return this.clientWidth; }
-    get scrollHeight() { return isSheet(this) ? d.view()[3] : this.clientHeight; }
-    get scrollTop() { return isSheet(this) ? d.view()[2] : 0; }
-    set scrollTop(y) { if (isSheet(this)) d.scroll(y); }
-    get scrollLeft() { return 0; }
-    set scrollLeft(_) {}
-    scrollIntoView() {
-      const place = d.box(this);
-      if (place) d.scroll(d.view()[2] + place[1] - 8);
+    get scrollWidth() { return isSheet(this) ? d.view()[0] : d.metrics(this)[2]; }
+    get scrollHeight() { return isSheet(this) ? d.view()[3] : d.metrics(this)[3]; }
+    get scrollLeft() { return isSheet(this) ? 0 : d.metrics(this)[0]; }
+    set scrollLeft(x) { if (!isSheet(this)) d.scrollBox(this, Number(x) || 0, d.metrics(this)[1]); }
+    get scrollTop() { return isSheet(this) ? d.view()[2] : d.metrics(this)[1]; }
+    set scrollTop(y) {
+      if (isSheet(this)) d.scroll(Number(y) || 0);
+      else d.scrollBox(this, d.metrics(this)[0], Number(y) || 0);
     }
-    scrollTo(x, y) { if (isSheet(this)) global.scrollTo(x, y); }
-    scrollBy(x, y) { if (isSheet(this)) global.scrollBy(x, y); }
+    scrollTo(x, y) {
+      const to = typeof x === "object" ? x ?? {} : { left: x, top: y };
+      if (isSheet(this)) return void (to.top !== undefined && d.scroll(Number(to.top) || 0));
+      const [left, top] = d.metrics(this);
+      d.scrollBox(this, to.left === undefined ? left : Number(to.left) || 0, to.top === undefined ? top : Number(to.top) || 0);
+    }
+    scrollBy(x, y) {
+      const by = typeof x === "object" ? x ?? {} : { left: x, top: y };
+      const [left, top] = isSheet(this) ? [0, d.view()[2]] : d.metrics(this);
+      this.scrollTo({ left: left + (Number(by.left) || 0), top: top + (Number(by.top) || 0) });
+    }
     scroll(x, y) { this.scrollTo(x, y); }
+    scrollIntoView(to) {
+      const block = to === false ? "end" : to?.block ?? "start";
+      d.reveal(this, String(block), String(to?.inline ?? "nearest"));
+    }
     checkVisibility() { return d.box(this) !== null; }
     attachShadow({ mode = "open" } = {}) {
       if (own(this).shadow) throw failure("NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
@@ -466,8 +478,8 @@
     get isContentEditable() { return d.closest(this, "[contenteditable='true'], [contenteditable='']") !== null; }
     get offsetWidth() { return this.getBoundingClientRect().width; }
     get offsetHeight() { return this.getBoundingClientRect().height; }
-    get offsetLeft() { return this.getBoundingClientRect().left; }
-    get offsetTop() { return this.getBoundingClientRect().top + d.view()[2]; }
+    get offsetLeft() { return this.getBoundingClientRect().left + d.scrolledAround(this)[0]; }
+    get offsetTop() { return this.getBoundingClientRect().top + d.view()[2] + d.scrolledAround(this)[1]; }
     get offsetParent() { return d.box(this) ? document.body : null; }
     click() { if (!isOff(this)) this.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: global })); }
     focus() { moveFocus(this); }

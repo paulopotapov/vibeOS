@@ -281,7 +281,7 @@
     }
   }
   const NAMES = ("click dblclick mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave contextmenu wheel auxclick keydown keyup keypress input change " +
-    "submit reset focus blur focusin focusout load error abort scroll resize select toggle close cancel pointerdown " +
+    "submit reset focus blur focusin focusout load error abort scroll scrollend resize select toggle close cancel pointerdown " +
     "pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel drag dragstart dragend dragover dragenter dragleave drop copy cut " +
     "paste animationstart animationend animationiteration transitionend beforeinput invalid play playing pause ended loadstart loadend progress canplay " +
     "loadeddata loadedmetadata timeupdate volumechange").split(" ");

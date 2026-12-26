@@ -20,11 +20,12 @@ use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::picture::Picture;
 use super::selector::{Now, Selector};
-use super::{motion, studio};
+use super::{motion, scrolls, studio};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
     include_str!("dom/nodes.js"),
+    include_str!("dom/observers.js"),
     include_str!("dom/elements.js"),
     include_str!("dom/canvas.js"),
     include_str!("dom/fonts.js"),
@@ -100,6 +101,8 @@ pub struct World {
     pub height: i32,
     pub size: i32,
     pub scroll: i32,
+    /// Há quem queira saber quando as coisas mudam de sítio ou de tamanho.
+    pub is_watching: bool,
     pub address: String,
     pub url: Option<Url>,
     pub cookies: Cookies,
@@ -834,7 +837,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, brush::BRIDGE, studio::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, scrolls::BRIDGE, brush::BRIDGE, studio::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

@@ -8,8 +8,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::bend::{self, Bend};
+use super::scrolls::Scroller;
 use super::boxes;
-use super::css::look::{Case, Edge, Layer, Look, Outline, Shadow, Stroke, TextAlign};
+use super::css::look::{Overflow, Case, Edge, Layer, Look, Outline, Shadow, Stroke, TextAlign};
 use super::rounds::{Corners, Round};
 use super::shades::cast_reach;
 use super::veils::spill;
@@ -203,6 +204,8 @@ pub enum Kind {
     Bend(u32),
     /// O mesmo para uma que corta pelos cantos o que tem dentro.
     Round(u32),
+    /// Uma caixa que desliza, pelo número dela: é aqui que se pintam as barras.
+    Scroll(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,6 +233,10 @@ pub struct Item {
     /// A mais de dentro das que o cortam pelos cantos: zero é nenhuma, um é a primeira de
     /// `Layout::rounds`.
     pub round: u32,
+    /// A caixa que desliza mais de dentro onde está: zero é nenhuma, um é a primeira de
+    /// `Layout::scrollers`, e então `cut` é o que o corta lá dentro.
+    pub scroll: u32,
+    pub cut: Option<Area>,
 }
 
 /// Uma caixa que esconde o que lhe sai pelos cantos redondos.
@@ -241,6 +248,7 @@ pub struct Rounded {
     pub pin: u32,
     /// A caixa torta onde está.
     pub bend: u32,
+    pub scroll: u32,
 }
 
 impl Rounded {
@@ -267,6 +275,8 @@ pub struct Pin {
     pub hold: Hold,
     /// Quanto está agora fora do sítio.
     pub moved: i32,
+    /// A caixa que desliza em que se segura: zero é a janela.
+    pub scroll: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -301,51 +311,15 @@ pub struct Layout {
     pub bends: Vec<Bend>,
     /// As caixas que cortam pelos cantos.
     pub rounds: Vec<Rounded>,
-    /// As etiquetas de `places` que vão com eles.
-    pub held: Vec<(usize, u32)>,
-}
-
-impl Layout {
-    /// Põe no sítio o que está preso, com a página descida até aqui.
-    pub fn hold(&mut self, scroll: i32) {
-        let mut moves = Vec::with_capacity(self.pins.len());
-        for pin in &mut self.pins {
-            let moved = match pin.hold {
-                Hold::Window => scroll,
-                Hold::Edge { top, bottom, area, up, down } => {
-                    let below = bottom.map_or(0, |bottom| (scroll + self.view - bottom - area.y - area.h).min(0));
-                    let above = top.map_or(0, |top| (scroll + top - area.y).max(0));
-                    if above > 0 { above.min(down) } else { below.max(-up) }
-                }
-            };
-            moves.push(moved - core::mem::replace(&mut pin.moved, moved));
-        }
-        if moves.iter().all(|more| *more == 0) {
-            return;
-        }
-        for item in self.items.iter_mut().filter(|item| item.pin > 0) {
-            let more = moves[item.pin as usize - 1];
-            item.y += more;
-            if let Some(clip) = &mut item.clip {
-                clip.y += more;
-            }
-        }
-        for bend in self.bends.iter_mut().filter(|bend| bend.pin > 0) {
-            let more = moves[bend.pin as usize - 1];
-            bend.area.y += more;
-            if let Some(clip) = &mut bend.clip {
-                clip.y += more;
-            }
-        }
-        for round in self.rounds.iter_mut().filter(|round| round.pin > 0) {
-            round.area.y += moves[round.pin as usize - 1];
-        }
-        for (node, pin) in &self.held {
-            if let Some(place) = self.places.get_mut(node) {
-                place.y += moves[*pin as usize - 1];
-            }
-        }
-    }
+    /// As etiquetas de `places` que vão com eles: o que as segura e a caixa onde deslizam.
+    pub held: Vec<(usize, u32, u32)>,
+    pub scrollers: Vec<Scroller>,
+    /// Ainda falta cortar o que está nas caixas que deslizam.
+    pub is_unsettled: bool,
+    /// Até onde a página estava descida quando se arrumou tudo no sítio.
+    pub down: i32,
+    /// A folha de estilo não quer que a pessoa deslize a página.
+    pub is_still: bool,
 }
 
 impl Layout {
@@ -763,6 +737,8 @@ fn dressed(document: &Document, sizes: &Sizes, mut looks: Looks, is_paper: bool,
     let mut layout = layout::arrange(document, &root, &looks.trims, view, is_paper);
     layout.looks = core::mem::take(&mut looks.own);
     layout.extras = looks;
+    let is_hidden = |node: usize| layout.looks.get(node).and_then(Option::as_ref).is_some_and(|look| look.overflow.1 == Overflow::Hidden);
+    layout.is_still = ["html", "body"].iter().any(|name| document.find(name).is_some_and(is_hidden));
     layout
 }
 
@@ -808,6 +784,9 @@ pub fn top(layout: &Layout, x: i32, y: i32) -> Option<&Item> {
         // Nas letras não é preciso acertar tanto.
         let slack = if matches!(item.kind, Kind::Text { .. }) { 3 } else { 0 };
         let Some((x, y)) = layout.inside(item.bend, x, y) else { return false };
+        if matches!(item.kind, Kind::Scroll(_)) {
+            return false;
+        }
         let is_seen = item.clip.is_none_or(|clip| clip.has(x, y));
         is_seen && (item.x..item.x + item.w).contains(&x) && (item.y - slack..item.y + item.h + slack).contains(&y)
     };

@@ -349,6 +349,7 @@ impl Browser {
     /// Arruma a página que se vê.
     pub fn lay(&mut self) {
         self.felt = self.touched();
+        self.look_again = true;
         self.page.arrange(self.view(), self.felt);
     }
 

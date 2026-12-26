@@ -110,6 +110,21 @@ impl Page {
             NOW.set(NOW.get() + left);
             fetch_letters(dom::world(&mut self.machine));
             self.ask("tick", &[]);
+            self.tell();
+        }
+    }
+
+    /// Como o `tell` do navegador: as caixas que deslizaram e quem anda a ver o que muda.
+    fn tell(&mut self) {
+        let told = std::mem::take(&mut dom::world(&mut self.machine).document.scrolls.told);
+        let world = dom::world(&mut self.machine);
+        let is_news = std::mem::take(&mut world.is_changed) || !told.is_empty();
+        for node in told {
+            let node = dom::wrap(&mut self.machine, node);
+            self.ask("scrolledBox", &[node]);
+        }
+        if is_news && dom::world(&mut self.machine).is_watching {
+            self.ask("observed", &[]);
         }
     }
 

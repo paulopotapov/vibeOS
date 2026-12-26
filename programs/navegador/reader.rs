@@ -123,7 +123,7 @@ impl Numbers {
             Kind::Fill(_) | Kind::Panel(_) if !self.bare.is_empty() => {
                 return core::iter::successors(Some(item.source), |node| document.nodes[*node].parent).find(|node| self.bare.contains(node));
             }
-            Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
+            Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Scroll(_) | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
             // As barras que se enchem sozinhas não se usam.
             Kind::Field(_) => return item.node.filter(|node| page::field(document, *node).is_some_and(Field::is_live)),
             _ if item.node.is_some() => return item.node,
@@ -314,7 +314,7 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
             Kind::Dot(_) => String::from("-"),
             Kind::Field(_) => String::new(),
             Kind::Fill(_) | Kind::Panel(_) if node.is_some() => String::new(),
-            Kind::Fill(_) | Kind::Panel(_) | Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Picture(_) => continue,
+            Kind::Fill(_) | Kind::Panel(_) | Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Scroll(_) | Kind::Picture(_) => continue,
         };
         let is_list = matches!(item.kind, Kind::Dot(_)) && out.rsplit('\n').next().is_some_and(|line| line.starts_with("- "));
         let gap = if is_list { "\n" } else { last.map_or("", |last| between(last, item)) };

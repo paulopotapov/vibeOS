@@ -1,6 +1,7 @@
 //! Lê HTML e faz dele uma árvore. As páginas a sério vêm cheias de enganos: nada aqui
 //! é um erro, só se faz o melhor que se consegue.
 
+use super::scrolls::Scrolls;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -39,6 +40,8 @@ pub struct Document {
     /// Nós que ninguém usa. Os de `dropped` ainda podem ter coisas guardadas em nome deles.
     pub free: Vec<usize>,
     pub dropped: Vec<usize>,
+    /// Quanto deslizou cada caixa.
+    pub scrolls: Scrolls,
 }
 
 /// O nome dos comentários, e o dos nós que só servem para levar outros dentro.
@@ -181,6 +184,9 @@ impl Document {
 
     /// Os nós de `dropped` já não têm nada guardado em lado nenhum.
     pub fn recycle(&mut self) {
+        for node in &self.dropped {
+            self.scrolls.forget(*node);
+        }
         self.free.append(&mut self.dropped);
     }
 

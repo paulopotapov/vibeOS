@@ -17,6 +17,7 @@ use super::fields::Moment;
 use super::html::Document;
 use super::maths::floor32;
 use super::bend::Bend;
+use super::scrolls::Scroller;
 use super::page::{self, colors, is_space, Area, Dip, Dress, Field, Hold, Item, Kind, Layout, Panel, Pin, Rounded};
 use super::rounds::{Corners, Round};
 use super::selector::Pseudo;
@@ -252,6 +253,8 @@ struct Held {
     is_window: bool,
     top: Option<i32>,
     bottom: Option<i32>,
+    /// A caixa que desliza em que se segura: zero é a janela.
+    scroll: u32,
 }
 
 struct Layouter<'a> {
@@ -274,6 +277,7 @@ struct Layouter<'a> {
     /// As que a página roda ou muda de tamanho.
     bends: RefCell<Vec<Bend>>,
     rounds: RefCell<Vec<Rounded>>,
+    scrollers: RefCell<Vec<Scroller>>,
     /// A que dá o fundo dela à página inteira.
     ground: Option<&'a Rc<Look>>,
 }
@@ -283,7 +287,7 @@ pub fn arrange(document: &Document, root: &Shape, trims: &Trims, view: View, is_
     let page_width = view.width;
     let room = if is_paper { (page_width - 2 * page::MARGIN).clamp(60, page::MAX_WIDTH) } else { page_width.max(60) };
     let paper = page_color(root, is_paper);
-    let layouter = Layouter { document, trims, view, work: Cell::new(0), behind: Cell::new(paper), fade: Cell::new(1.0), seen: Cell::new(1.0), outer: Cell::new(1.0), gaps: Cell::new(0), pins: RefCell::default(), bends: RefCell::default(), rounds: RefCell::default(), ground: ground(root).filter(|_| !is_paper) };
+    let layouter = Layouter { document, trims, view, work: Cell::new(0), behind: Cell::new(paper), fade: Cell::new(1.0), seen: Cell::new(1.0), outer: Cell::new(1.0), gaps: Cell::new(0), pins: RefCell::default(), bends: RefCell::default(), rounds: RefCell::default(), scrollers: RefCell::default(), ground: ground(root).filter(|_| !is_paper) };
     let height = (!is_paper).then_some(view.height);
     let mut all = layouter.block(root, &Room { width: room, height, own_width: Some(room), ..Room::default() }, None);
     let away = core::mem::take(&mut all.away);
@@ -296,6 +300,7 @@ pub fn arrange(document: &Document, root: &Shape, trims: &Trims, view: View, is_
     let pins = layouter.pins.take();
     let mut bends = layouter.bends.take();
     let mut rounds = layouter.rounds.take();
+    let mut scrollers = layouter.scrollers.take();
     let mut items = Vec::with_capacity(all.items.len());
     let mut bottom = all.h + y;
     for mut item in all.items {
@@ -308,21 +313,30 @@ pub fn arrange(document: &Document, root: &Shape, trims: &Trims, view: View, is_
         if let Kind::Bend(number) = item.kind {
             let bend = &mut bends[number as usize - 1];
             (bend.area, bend.clip, bend.pin, bend.round) = (Area { x: item.x, y: item.y, w: item.w, h: item.h }, item.clip, item.pin, item.round);
+            (bend.scroll, bend.cut) = (item.scroll, item.clip);
             continue;
         }
         if let Kind::Round(number) = item.kind {
             let round = &mut rounds[number as usize - 1];
-            (round.area, round.pin) = (Area { x: item.x, y: item.y, w: item.w, h: item.h }, item.pin);
+            (round.area, round.pin, round.scroll) = (Area { x: item.x, y: item.y, w: item.w, h: item.h }, item.pin, item.scroll);
             continue;
+        }
+        if let Kind::Scroll(number) = item.kind {
+            let one = &mut scrollers[number as usize - 1];
+            one.area = Area { x: item.x, y: item.y, w: item.w, h: item.h };
+            (one.parent, one.cut, one.bend, one.pin) = (item.scroll, item.clip, item.bend, item.pin);
+            let most = one.most();
+            let kept = document.scrolls.at.get(&one.node).copied().unwrap_or_default();
+            one.at = (kept.0.clamp(0, most.0), kept.1.clamp(0, most.1));
         }
         if item.kind == Kind::Anchor {
             let node = item.source;
             // Os que vão no meio do texto só dizem onde começam.
             if item.node.is_none() {
-                if let (Entry::Vacant(place), pin) = (places.entry(node), item.pin) {
+                if let (Entry::Vacant(place), pin) = (places.entry(node), (item.pin, item.scroll)) {
                     place.insert(Area { x: item.x, y: item.y, w: item.w, h: item.h });
-                    if pin > 0 {
-                        held.push((node, pin));
+                    if pin != (0, 0) {
+                        held.push((node, pin.0, pin.1));
                     }
                 }
             }
@@ -331,15 +345,16 @@ pub fn arrange(document: &Document, root: &Shape, trims: &Trims, view: View, is_
                 continue;
             }
             (item.w, item.h, item.node) = (0, 0, Some(node));
-        } else if item.bend > 0 {
+        } else if item.bend > 0 || item.scroll > 0 {
             // Só depois de rodar é que se sabe onde fica.
         } else if item.x + item.w <= 0 || item.y + item.h < 0 || item.x > FAR || item.clip.is_some_and(|clip| clip.w <= 0 || clip.h <= 0) {
             // Muitas páginas escondem coisas pondo-as muito longe.
             continue;
         }
         item.y = item.y.clamp(-FAR, FAR);
-        let is_loose = item.pin > 0 && pins[item.pin as usize - 1].is_window;
+        let is_loose = item.scroll > 0 || item.pin > 0 && pins[item.pin as usize - 1].is_window;
         bottom = bottom.max(if is_loose { 0 } else { item.clip.map_or(item.y + item.h, |clip| (clip.y + clip.h).min(item.y + item.h)) });
+        item.cut = item.clip;
         items.push(item);
     }
     let tall = bottom + if is_paper { 2 * page::MARGIN } else { 0 };
@@ -364,12 +379,20 @@ pub fn arrange(document: &Document, root: &Shape, trims: &Trims, view: View, is_
             return Hold::Window;
         }
         let place = places.get(&one.node).copied().unwrap_or_default();
+        let scroller = (one.scroll as usize).checked_sub(1).and_then(|at| scrollers.get(at));
+        // Numa caixa que desliza agarra-se por dentro do espaço dela, e pode andar por tudo o que
+        // ela tem.
+        let [above, _, below, _] = scroller.map_or([0; 4], |own| own.padding);
         let mut parents = core::iter::successors(document.nodes[one.node].parent, |node| document.nodes[*node].parent);
-        let holder = parents.find_map(|node| places.get(&node)).copied().unwrap_or(place);
-        Hold::Edge { top: one.top, bottom: one.bottom, area: place, up: (place.y - holder.y).max(0), down: (holder.y + holder.h - place.y - place.h).max(0) }
+        let holder = parents.find_map(|node| match scroller.filter(|own| own.node == node) {
+            Some(own) => Some(Area { y: own.area.y + above, h: own.size.1 - above - below, ..own.area }),
+            None => places.get(&node).copied(),
+        });
+        let holder = holder.unwrap_or(place);
+        Hold::Edge { top: one.top.map(|top| top + above), bottom: one.bottom.map(|bottom| bottom + below), area: place, up: (place.y - holder.y).max(0), down: (holder.y + holder.h - place.y - place.h).max(0) }
     };
     // A maior parte do que está nestas caixas não chega aos cantos, e assim pinta-se logo.
-    for item in items.iter_mut().filter(|item| item.round > 0) {
+    for item in items.iter_mut().filter(|item| item.round > 0 && item.scroll == 0) {
         let more = item.around() + if matches!(item.kind, Kind::Text { .. }) { item.h / 3 + 2 } else { 0 };
         let own = Area { x: item.x - more, y: item.y - more, w: item.w + 2 * more, h: item.h + 2 * more };
         let own = item.clip.map_or(own, |clip| own.meet(clip));
@@ -377,8 +400,13 @@ pub fn arrange(document: &Document, root: &Shape, trims: &Trims, view: View, is_
             item.round = rounds[item.round as usize - 1].parent;
         }
     }
-    let pins = pins.iter().map(|one| Pin { hold: hold(one), moved: 0 }).collect();
-    Layout { pins, bends, rounds, held, view: view.height, items, order, places, looks: Vec::new(), extras: Default::default(), width: page_width, height: tall, paper }
+    let pins = pins.iter().map(|one| Pin { hold: hold(one), moved: 0, scroll: one.scroll }).collect();
+    let is_unsettled = !scrollers.is_empty();
+    let mut layout = Layout { scrollers, is_unsettled, down: 0, is_still: false, pins, bends, rounds, held, view: view.height, items, order, places, looks: Vec::new(), extras: Default::default(), width: page_width, height: tall, paper };
+    if is_unsettled {
+        layout.hold(0);
+    }
+    layout
 }
 
 /// A cor da folha: a que a página der à etiqueta de fora, ou à seguinte.
@@ -480,6 +508,7 @@ impl<'a> Layouter<'a> {
         let least = whole_size(look, &look.height[1], room.height, down).map_or(0, |h| (h - down).max(0));
 
         let first_bend = self.bends.borrow().len();
+        let first_scroller = self.scrollers.borrow().len();
         let first_round = self.rounds.borrow().len();
         let (behind, fading) = (self.behind.get(), self.fade.get());
         // Encolhida até não ter lados, não se vê.
@@ -509,7 +538,8 @@ impl<'a> Layouter<'a> {
             _ => Stream { floats: &mut own_floats, x: 0, y: 0 },
         };
         let start = stream.y;
-        let known = asked.map(|h| (h - down).max(0));
+        // A raiz não tem altura sua, mas o `<html>` conta as percentagens pela da janela.
+        let known = asked.map(|h| (h - down).max(0)).or_else(|| room.height.filter(|_| shape.node == 0));
         let mut inside = match &shape.content {
             Content::Picture(_) | Content::Field(_) => {
                 let mut inside = Fragment::default();
@@ -535,7 +565,9 @@ impl<'a> Layouter<'a> {
         let content = inside.h + down;
         let mut h = asked.unwrap_or_else(|| hold_height(content));
         // O que aqui não desliza vê-se todo.
-        if look.overflow.1 == Overflow::Scroll && content > h {
+        // As que são da janela não deslizam por si: é a página que desliza.
+        let is_sheet = matches!(&self.document.nodes[shape.node].name[..], "html" | "body");
+        if look.overflow.1 == Overflow::Scroll && is_sheet && content > h {
             h = content;
         }
         inside.shift(left, top);
@@ -570,7 +602,8 @@ impl<'a> Layouter<'a> {
         if look.is_for_letters() {
             dip(&mut whole.items, &mut inside.items, Area { x: 0, y: 0, w: width, h });
         }
-        let is_hidden = look.is_clipped || look.overflow.0 == Overflow::Hidden || look.overflow.1 == Overflow::Hidden;
+        let is_hidden = look.is_clipped || !is_sheet && look.overflow != (Overflow::Visible, Overflow::Visible) || look.overflow.0 == Overflow::Hidden || look.overflow.1 == Overflow::Hidden;
+        let inner_tall = inside.h;
         whole.items.append(&mut inside.items);
         whole.away = inside.away;
         whole.had_away = inside.had_away;
@@ -606,7 +639,13 @@ impl<'a> Layouter<'a> {
                 area.h = 0;
             }
             let own = whole.own;
-            cut(&mut whole.items, own, area);
+            let room = Area { x: left, y: top, w: width - edges.border[1] - left, h: h - top - edges.border[2] };
+            let scrolls = !is_sheet && !look.is_clipped && !matches!(shape.content, Content::Picture(_) | Content::Field(_));
+            let size = scrolls.then(|| self.extent(&whole.items[own..], room, &edges, inner_tall)).filter(|size| size.0 > room.w || size.1 > room.h);
+            match size {
+                Some(size) => self.scroller(shape, size, (room, edges.padding), first_scroller, &mut whole),
+                None => cut(&mut whole.items, own, area),
+            }
             if look.is_round() && !look.is_clipped {
                 self.round(look, &edges, (width, h), first_round, &mut whole);
             }
@@ -617,6 +656,49 @@ impl<'a> Layouter<'a> {
         self.lift(look, &mut whole);
         self.pin(shape, &mut whole);
         whole
+    }
+
+    /// O tamanho do que está dentro de uma caixa, a contar do canto dela sem as bordas.
+    fn extent(&self, items: &[Item], room: Area, edges: &Edges, tall: i32) -> (i32, i32) {
+        let pins = self.pins.borrow();
+        let (mut right, mut bottom) = (0, room.y + edges.padding[0] + tall);
+        for item in items {
+            // O que está noutra que desliza não conta, nem o que está preso à janela.
+            let is_fixed = (item.pin as usize).checked_sub(1).is_some_and(|at| pins[at].is_window);
+            if item.scroll > 0 || is_fixed || matches!(item.kind, Kind::Gap(_)) || item.x > FAR / 2 {
+                continue;
+            }
+            let own = Area { x: item.x, y: item.y, w: item.w, h: item.h };
+            let own = item.clip.map_or(own, |clip| clip.meet(own));
+            (right, bottom) = (right.max(own.x + own.w), bottom.max(own.y + own.h));
+        }
+        let (wide, long) = (right - room.x, bottom - room.y);
+        let w = if wide > room.w { wide + edges.padding[1] } else { room.w };
+        (w, (long + edges.padding[2]).max(room.h))
+    }
+
+    /// Tudo o que está nesta caixa passa a deslizar dentro dela.
+    fn scroller(&self, shape: &Shape, size: (i32, i32), (room, padding): (Area, [i32; 4]), first: usize, whole: &mut Fragment<'_>) {
+        let look = &shape.look;
+        let mut scrollers = self.scrollers.borrow_mut();
+        let number = scrollers.len() as u32 + 1;
+        scrollers[first..].iter_mut().filter(|one| one.parent == 0).for_each(|one| one.parent = number);
+        let mut pins = self.pins.borrow_mut();
+        let mut layer = 0.0f64;
+        for item in &mut whole.items[whole.own..] {
+            layer = layer.max(item.layer);
+            if item.scroll > 0 {
+                continue;
+            }
+            item.scroll = number;
+            // O que se agarra aos lados agarra-se aos desta caixa.
+            if let Some(held) = (item.pin as usize).checked_sub(1).and_then(|at| pins.get_mut(at)).filter(|held| !held.is_window && held.scroll == 0) {
+                held.scroll = number;
+            }
+        }
+        let user = (look.overflow.0 == Overflow::Scroll, look.overflow.1 == Overflow::Scroll);
+        scrollers.push(Scroller { node: shape.node, size, user, how: look.scrolling, padding, ..Scroller::default() });
+        whole.items.push(Item { layer, ..self.item(room, None, shape.node, Kind::Scroll(number)) });
     }
 
     /// Tira uma caixa do lugar, que fica marcado, à espera de quem a segure.
@@ -709,16 +791,18 @@ impl<'a> Layouter<'a> {
         let [top, bottom] = [0, 2].map(|side| measure(&look.inset[side], Some(self.view.height)));
         if is_window || look.position == Position::Sticky && (top, bottom) != (None, None) {
             let mut pins = self.pins.borrow_mut();
-            pins.push(Held { node: shape.node, is_window, top, bottom });
+            pins.push(Held { node: shape.node, is_window, top, bottom, scroll: 0 });
             whole.items.iter_mut().for_each(|item| item.pin = pins.len() as u32);
         } else if look.overflow != (Overflow::Visible, Overflow::Visible) && !is_page {
             // Lá dentro só se prendiam a esta caixa, que aqui se vê toda.
-            whole.items.iter_mut().for_each(|item| item.pin = 0);
+            let pins = self.pins.borrow();
+            let is_own = |item: &&mut Item| (item.pin as usize).checked_sub(1).is_some_and(|at| pins[at].scroll > 0);
+            whole.items.iter_mut().filter(|item| !is_own(item)).for_each(|item| item.pin = 0);
         }
     }
 
     fn item(&self, area: Area, node: Option<usize>, source: usize, kind: Kind) -> Item {
-        Item { x: area.x, y: area.y, w: area.w, h: area.h, node, source, kind, before: "\n", layer: 0.0, clip: None, pin: 0, bend: 0, round: 0 }
+        Item { x: area.x, y: area.y, w: area.w, h: area.h, node, source, kind, before: "\n", layer: 0.0, clip: None, pin: 0, bend: 0, round: 0, scroll: 0, cut: None }
     }
 
     /// Tira uma caixa do sítio dela, se a página pedir, e põe-na por cima ou por baixo das outras.
@@ -1404,7 +1488,8 @@ impl<'a> Layouter<'a> {
         if one.h == h {
             return one;
         }
-        let is_deep = !matches!(kid.look.display, Display::Block | Display::Alone | Display::Item | Display::Cell) || one.had_away || has_part_height(kid);
+        // As que deslizam só com a altura certa é que sabem o que não cabe.
+        let is_deep = !matches!(kid.look.display, Display::Block | Display::Alone | Display::Item | Display::Cell) || one.had_away || has_part_height(kid) || kid.look.overflow != (Overflow::Visible, Overflow::Visible);
         if is_deep && self.can_repeat() {
             return self.block(kid, &Room { own_width: Some(one.w), own_height: Some(h), height: Some(h), ..*room }, None);
         }
@@ -2026,7 +2111,7 @@ fn cut(items: &mut Vec<Item>, own: usize, area: Area) {
     items.retain_mut(|item| {
         at += 1;
         // O que está numa caixa torta corta-se só depois de ela rodar.
-        if at <= own || item.bend > 0 {
+        if at <= own || item.bend > 0 || item.scroll > 0 {
             return true;
         }
         let is_inside = !matches!(item.kind, Kind::Bend(_) | Kind::Round(_)) && item.x >= area.x && item.y >= area.y && item.x + item.w <= area.x + area.w && item.y + item.h <= area.y + area.h;

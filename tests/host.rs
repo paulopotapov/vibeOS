@@ -37,6 +37,8 @@ mod faces;
 mod face_tests;
 #[path = "../programs/navegador/css/mod.rs"]
 mod css;
+#[path = "../programs/navegador/scrolls.rs"]
+mod scrolls;
 #[path = "../programs/navegador/layout.rs"]
 mod layout;
 #[path = "../programs/navegador/folds.rs"]
