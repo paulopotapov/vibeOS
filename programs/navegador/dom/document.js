@@ -493,7 +493,12 @@
     return isAllowed;
   };
   const CODES = { Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, " ": 32 };
-  const codeOf = (key) => (key === " " ? "Space" : /^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : /^\d$/.test(key) ? "Digit" + key : key);
+  // Os sinais têm o número da tecla onde estão num teclado dos EUA, não o da letra: o "." não é o 46, que é apagar.
+  const SIGNS = [[186, "Semicolon", ";:"], [187, "Equal", "=+"], [188, "Comma", ",<"], [189, "Minus", "-_"], [190, "Period", ".>"], [191, "Slash", "/?"], [192, "Backquote", "`~"],
+    [219, "BracketLeft", "[{"], [220, "Backslash", "\\|"], [221, "BracketRight", "]}"], [222, "Quote", "'\""]];
+  SIGNS.push(...[..."!@#$%^&*()"].map((sign, at) => [48 + ((at + 1) % 10), "Digit" + ((at + 1) % 10), sign]));
+  const signOf = (key) => (key.length === 1 ? SIGNS.find((sign) => sign[2].includes(key)) : undefined);
+  const codeOf = (key) => (key === " " ? "Space" : /^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : /^\d$/.test(key) ? "Digit" + key : signOf(key)?.[1] ?? key);
   const here = () => d.focused() ?? document.body ?? document.documentElement;
   // As teclas que estão em baixo, e o que se disse de cada uma.
   const down = new Map();
@@ -501,7 +506,7 @@
   d.key = (key, ctrlKey, shiftKey) => {
     const target = here();
     const isLetter = key.length === 1;
-    const keyCode = CODES[key] ?? key.toUpperCase().charCodeAt(0);
+    const keyCode = CODES[key] ?? signOf(key)?.[0] ?? (/^[a-z\d]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0);
     const options = { key, code: codeOf(key), keyCode, which: keyCode, ctrlKey, shiftKey, repeat: down.has(key) };
     down.set(key, { ...options, repeat: false });
     let isAllowed = send(target, trusted(KeyboardEvent, "keydown", options));

@@ -192,9 +192,12 @@ impl Builder<'_> {
     /// O que a folha de estilo inventa antes ou depois.
     fn extra(&mut self, node: usize, link: Option<usize>, is_before: bool, parts: &mut Vec<Part>) {
         let Some(look) = (if is_before { &self.looks.before } else { &self.looks.after }).get(&node) else { return };
-        let text = look.content.as_deref().unwrap_or("");
+        // Os bocados ímpares são nomes de atributos (`attr()`).
+        let pieces = look.content.as_deref().unwrap_or("").split(super::css::look::ATTRIBUTE).enumerate();
+        let element = &self.document.nodes[node];
+        let text: String = pieces.map(|(at, piece)| if at % 2 == 1 { element.attribute(piece).unwrap_or("") } else { piece }).collect();
         let mut inside = Vec::new();
-        words(text, look, node, link, &mut inside);
+        words(&text, look, node, link, &mut inside);
         if look.display == Display::Inline && look.float == Side::None {
             parts.push(Part::Bit(Bit::Open { node, look: look.clone() }));
             parts.extend(inside);

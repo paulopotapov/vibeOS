@@ -1,0 +1,12 @@
+<!doctype html>
+<style>
+@property --solta { syntax: "*"; inherits: false }
+@property --com { syntax: "*"; inherits: false; initial-value: 20px }
+.fora { --solta: 40px; --com: 50px; }
+.dentro { line-height: var(--solta, 15px); height: var(--com); }
+</style>
+<div class="fora"><div class="dentro">x</div></div>
+<script>
+const style = getComputedStyle(document.querySelector(".dentro"));
+console.log("nao passa", style.lineHeight, style.height);
+</script>
