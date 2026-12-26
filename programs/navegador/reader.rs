@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use super::html::Document;
 use super::fields::{self, When};
+use super::editable;
 use super::page::{self, between, Field, Item, Kind, Layout, Values};
 
 /// Quantas opções de uma escolha se dizem.
@@ -35,6 +36,8 @@ pub struct Numbers {
     clickable: BTreeSet<usize>,
     /// Dessas e das ligações, as que são só um fundo pintado, sem nada escrito nem desenhado.
     bare: BTreeSet<usize>,
+    /// Os sítios onde se escreve (`contenteditable`).
+    editors: BTreeSet<usize>,
 }
 
 struct Given {
@@ -73,12 +76,16 @@ impl Numbers {
                 || matches!(role, "button" | "link" | "tab" | "menuitem" | "checkbox" | "switch" | "option")
         };
         let is_usual = |node: usize| is_link(document, node) || page::field(document, node).is_some_and(Field::is_live);
+        // Um sítio onde se escreve é um campo, e o que tem dentro é o que ele diz.
+        self.editors = document.inside(0).into_iter().filter(|node| editable::is_host(document, *node)).collect();
         let mut found: BTreeSet<usize> = document.inside(0).into_iter().filter(by_itself).collect();
         found.extend(heard);
         found.retain(|node| !is_usual(*node) && !matches!(&document.nodes[*node].name[..], "" | "html" | "body" | "form" | "label"));
         // Quem ouve por tudo o que tem lá dentro não é um botão: os botões são os de dentro.
         let is_outer = |node: &usize| document.inside(*node).into_iter().skip(1).any(|inner| is_usual(inner) || found.contains(&inner));
         self.clickable = found.iter().copied().filter(|node| !is_outer(node)).collect();
+        self.clickable.retain(|node| !self.editors.iter().any(|host| document.is_inside(*node, *host)));
+        self.clickable.extend(self.editors.iter().copied());
         self.bare.clear();
         let full: BTreeSet<usize> = layout.items.iter().filter_map(|item| self.target(document, item)).collect();
         for item in layout.items.iter().filter(|item| matches!(item.kind, Kind::Fill(_) | Kind::Panel(_)) && item.w > 0 && item.h > 0) {
@@ -119,6 +126,12 @@ impl Numbers {
 
     /// A coisa de que este bocado da página faz parte.
     fn target(&self, document: &Document, item: &Item) -> Option<usize> {
+        if !self.editors.is_empty() {
+            let host = core::iter::successors(Some(item.source), |node| document.nodes[*node].parent).find(|node| self.editors.contains(node));
+            if host.is_some() && !matches!(item.kind, Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_)) {
+                return host;
+            }
+        }
         match item.kind {
             Kind::Fill(_) | Kind::Panel(_) if !self.bare.is_empty() => {
                 return core::iter::successors(Some(item.source), |node| document.nodes[*node].parent).find(|node| self.bare.contains(node));
@@ -177,6 +190,7 @@ impl Numbers {
             Some(Field::Color) => "cor",
             Some(Field::Moment(When::Time)) => "hora",
             Some(Field::Moment(_)) => "data",
+            None if self.editors.contains(&node) => "campo",
             None if is_link(document, node) => "link",
             None if document.nodes[node].name == "audio" => "leitor",
             _ => "botão",
@@ -284,6 +298,7 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
     let mut last: Option<&Item> = None;
     // A coisa que se está a dizer, e onde começou o nome dela.
     let mut open: Option<(usize, usize)> = None;
+    let mut told = BTreeSet::new();
     // Com uma janela da página aberta, o resto não responde.
     let modal = page::modal(document);
     if modal.is_some() {
@@ -291,6 +306,26 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
     }
     for item in layout.items.iter().filter(|item| modal.is_none_or(|modal| document.is_inside(item.source, modal))) {
         let node = numbers.target(document, item);
+        if let Some(host) = node.filter(|node| numbers.editors.contains(node)) {
+            if !told.insert(host) {
+                continue;
+            }
+            if let Some((open, from)) = open.take() {
+                close(document, &mut out, open, from, false);
+            }
+            out.push('\n');
+            out.push_str(&numbers.mark(document, values, host));
+            // O que se pede ao escrever nele costuma estar no parágrafo vazio.
+            let placeholder = || document.inside(host).into_iter().find_map(|node| document.nodes[node].attribute("data-placeholder"));
+            if let Some(name) = hint(document, host).or_else(|| placeholder().map(String::from)) {
+                out.push(' ');
+                out.push_str(name.trim_end_matches(':'));
+            }
+            let text = editable::content(document, host);
+            out.push_str(&if text.is_empty() { String::from(": (vazio)\n") } else { format!(": \"{text}\"\n") });
+            last = Some(item);
+            continue;
+        }
         // O nome de um botão diz-se uma vez só, tenha ele dentro o que tiver.
         if last.is_some_and(|last| matches!(last.kind, Kind::Field(_)) && last.node == node) && node.is_some_and(|node| document.nodes[node].name == "button") {
             continue;

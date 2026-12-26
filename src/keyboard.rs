@@ -159,6 +159,8 @@ impl Keyboard {
         }
         let special = match code {
             1 => Key::Escape,
+            // Com o Ctrl apaga uma palavra, que é o que o Ctrl+W já faz nas linhas de comandos.
+            14 if self.ctrl => Key::Ctrl('w'),
             14 => Key::Backspace,
             TAB => Key::Tab,
             28 | 96 => Key::Enter,

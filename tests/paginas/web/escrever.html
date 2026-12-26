@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8">
+<div id="ed" contenteditable="true"><p>Olá mundo</p><p><br></p></div>
+<div id="simples" contenteditable></div>
+<script>
+const say = (...all) => console.log(all.join(" "));
+const p = ed.firstChild, t = p.firstChild, s = getSelection();
+say(ed.isContentEditable, p.isContentEditable, ed.contentEditable);
+say(s.rangeCount, s.type, s.anchorNode === null);
+
+const records = [];
+new MutationObserver((list) => records.push(...list)).observe(ed, { childList: true, characterData: true, subtree: true, characterDataOldValue: true });
+const flush = () => new Promise((done) => setTimeout(done, 0));
+const told = () => records.splice(0).map((r) => r.type + ":" + (r.type === "characterData" ? JSON.stringify(r.oldValue) : `+${r.addedNodes.length}-${r.removedNodes.length}`)).join(" ");
+let changes = 0;
+document.addEventListener("selectionchange", () => changes++);
+
+ed.addEventListener("input", (e) => say("input", e.inputType, e.data));
+
+s.setBaseAndExtent(t, 4, t, 1);
+say("sel", s.anchorOffset, s.focusOffset, s.type, s.direction, JSON.stringify(String(s)));
+const r = s.getRangeAt(0);
+say("range", r.startOffset, r.endOffset, r.collapsed, r.toString(), r.commonAncestorContainer === t);
+s.collapseToEnd(); say(s.anchorOffset, s.isCollapsed, s.type);
+s.collapse(t, 2); s.extend(t, 5); say(String(s));
+s.modify("move", "backward", "character"); say(s.anchorOffset, s.isCollapsed);
+s.modify("extend", "forward", "word"); say(JSON.stringify(String(s)));
+
+const all = new Range();
+all.selectNodeContents(ed);
+say(all.startOffset, all.endOffset, all.toString());
+const part = new Range(); part.setStart(t, 2); part.setEnd(t, 6);
+say(part.cloneContents().textContent, part.comparePoint(t, 0), part.isPointInRange(t, 3), part.intersectsNode(p));
+
+(async () => {
+  await flush(); say("mudou", changes > 0);
+  ed.focus();
+  s.collapse(t, 3);
+  say(document.execCommand("insertText", false, " X"));
+  await flush(); say(JSON.stringify(p.textContent), s.anchorOffset, told());
+  document.execCommand("insertParagraph");
+  await flush(); say(ed.children.length, [...ed.children].map((c) => c.textContent).join("|"), s.anchorNode.textContent, s.anchorOffset); told();
+  document.execCommand("delete");
+  await flush(); say(ed.children.length, JSON.stringify(ed.firstChild.textContent)); told();
+  document.execCommand("selectAll");
+  say(s.isCollapsed, s.anchorNode.nodeName);
+  s.collapse(ed.firstChild.firstChild, 1);
+  const txt = s.anchorNode;
+  txt.data = "novo";
+  say("data", s.anchorOffset);
+  s.collapse(txt, 2); txt.insertData(0, "ab"); say("insertData", s.anchorOffset);
+  txt.parentNode.remove(); say("removido", s.anchorNode === ed, s.anchorOffset);
+  simples.focus();
+  say("foco", document.activeElement.id, s.anchorNode === simples, s.anchorOffset);
+  document.execCommand("insertText", false, "um");
+  document.execCommand("insertParagraph");
+  document.execCommand("insertText", false, "dois");
+  say(simples.innerHTML);
+  document.execCommand("insertHTML", false, "<b>!</b>");
+  say(simples.innerHTML);
+  say(["insertText", "insertHTML", "delete", "selectAll", "bold", "nada"].map((c) => document.queryCommandSupported(c)).join());
+  s.removeAllRanges(); say(s.rangeCount, s.type);
+})();
+</script>

@@ -318,6 +318,8 @@ impl Editor {
 
     /// `page` é quantas linhas se veem. Devolve falso se a tecla não lhe diz nada.
     pub fn press(&mut self, key: Key, shift: bool, page: usize, clipboard: &mut String) -> bool {
+        // O Ctrl+Backspace chega como Ctrl+W, e aqui apaga como o Backspace.
+        let key = if key == Key::Ctrl('w') { Key::Backspace } else { key };
         let Place { line, column } = self.cursor;
         match key {
             Key::Char(letter) => self.insert(letter.encode_utf8(&mut [0; 4])),

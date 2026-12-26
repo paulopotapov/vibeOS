@@ -475,7 +475,6 @@
     set popover(kind) { change(this, "popover", kind); }
     get contentEditable() { return d.get(this, "contenteditable") ?? "inherit"; }
     set contentEditable(value) { change(this, "contenteditable", value); }
-    get isContentEditable() { return d.closest(this, "[contenteditable='true'], [contenteditable='']") !== null; }
     get offsetWidth() { return this.getBoundingClientRect().width; }
     get offsetHeight() { return this.getBoundingClientRect().height; }
     get offsetLeft() { return this.getBoundingClientRect().left + d.scrolledAround(this)[0]; }

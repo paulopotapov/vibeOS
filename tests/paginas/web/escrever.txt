@@ -1,0 +1,27 @@
+true true true
+0 None true
+sel 4 1 Range backward "lá "
+range 1 4 false lá  true
+4 true Caret
+á m
+2 true
+"á"
+0 2 Olá mundo
+á mu -1 true true
+mudou true
+input insertText  X
+true
+"Olá X mundo" 5 characterData:"Olá mundo"
+input insertParagraph 
+3 Olá X| mundo|  mundo 0
+input deleteContentBackward 
+2 "Olá X mundo"
+false #text
+data 0
+insertData 4
+removido true 0
+foco simples true 0
+um<div>dois</div>
+um<div>dois<b>!</b></div>
+true,true,true,true,true,false
+0 None

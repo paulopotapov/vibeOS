@@ -1,6 +1,9 @@
 
   // ---- Quem vê a página mudar.
 
+  // Quem segue a escolha, para a emendar (`editing.js`).
+  let shifting = null;
+
   const observers = new Set();
   let isTelling = false;
   class MutationRecord {}
@@ -108,9 +111,11 @@
     const added = isGroup ? d.children(node, false) : [node];
     const old = isGroup ? null : d.parent(node);
     if (old && observers.size) tell("childList", old, { removedNodes: listed(added), previousSibling: d.previous(node), nextSibling: d.next(node) });
+    if (old) shifting.removed(node, old);
     const wasConnected = old !== null && registry.size > 0 && isConnected(node);
     if (!d.insert(parent, node, before ?? null)) throw failure("HierarchyRequestError", "The new child element contains the parent.");
     if (!added.length) return node;
+    shifting.added(parent, added[0], added.length);
     if (observers.size) tell("childList", parent, { addedNodes: listed(added), previousSibling: d.previous(added[0]), nextSibling: d.next(added.at(-1)) });
     if (wasConnected) leaving(node);
     // Uma opção nova que já vem escolhida passa a ser a escolhida.
@@ -129,6 +134,7 @@
     if (observers.size) tell("childList", parent, { removedNodes: listed([node]), previousSibling: d.previous(node), nextSibling: d.next(node) });
     const wasConnected = registry.size > 0 && isConnected(node);
     unfocus(node, true);
+    shifting.removed(node, parent);
     d.remove(node);
     if (wasConnected) leaving(node);
   };
@@ -137,6 +143,7 @@
     if (gone.length && observers.size) tell("childList", node, { removedNodes: listed(gone) });
     const wasConnected = gone.length > 0 && registry.size > 0 && isConnected(node);
     unfocus(node, false);
+    shifting.emptied(node);
     d.clear(node);
     if (wasConnected) gone.forEach(leaving);
   };
@@ -424,11 +431,7 @@
 
   class CharacterData extends Node {
     get data() { return d.text(this); }
-    set data(text) {
-      const oldValue = d.text(this);
-      d.setText(this, text ?? "");
-      if (observers.size) tell("characterData", this, { oldValue });
-    }
+    set data(text) { this.replaceData(0, d.text(this).length, text ?? ""); }
     get nodeValue() { return d.text(this); }
     set nodeValue(text) { this.data = text; }
     get textContent() { return d.text(this); }
@@ -437,7 +440,15 @@
     appendData(text) { this.data += text; }
     deleteData(at, count) { this.replaceData(at, count, ""); }
     insertData(at, text) { this.replaceData(at, 0, text); }
-    replaceData(at, count, text) { this.data = this.data.slice(0, at) + text + this.data.slice(at + count); }
+    replaceData(at, count, text) {
+      const oldValue = d.text(this);
+      if (at > oldValue.length) throw failure("IndexSizeError", "The offset is greater than the node's length.");
+      count = Math.min(count, oldValue.length - at);
+      text = String(text);
+      d.setText(this, oldValue.slice(0, at) + text + oldValue.slice(at + count));
+      shifting.text(this, at, count, text.length);
+      if (observers.size) tell("characterData", this, { oldValue });
+    }
     substringData(at, count) { return this.data.slice(at, at + count); }
   }
   hide(CharacterData.prototype, child);

@@ -1,6 +1,8 @@
 //! As ordens que chegam do terminal: `abrir`, `ler`, `clicar 3`, `escrever 5 ténis`. Fazem-se
 //! como se fosse a pessoa, à vista dela, e responde-se com o que aconteceu a seguir.
 
+use super::dom;
+use super::editable;
 use super::fields::When;
 use super::*;
 
@@ -224,6 +226,9 @@ impl Browser {
     /// Põe este texto num campo, letra a letra, ou escolhe a opção que tem este nome.
     fn fill(&mut self, node: usize, text: &str) -> Outcome<()> {
         let document = &self.page.document;
+        if editable::is_host(document, node) {
+            return self.fill_rich(node, text);
+        }
         match page::field(document, node) {
             Some(Field::Choice) => {
                 let options = page::options(document, node);
@@ -297,7 +302,37 @@ impl Browser {
         Ok(())
     }
 
+    /// Escreve num `contenteditable` como a pessoa: tudo escolhido, e depois letra a letra.
+    fn fill_rich(&mut self, node: usize, text: &str) -> Outcome<()> {
+        self.focus = Focus::Page;
+        self.script(|machine, bridge| {
+            let node = dom::wrap(machine, node);
+            dom::ask(machine, bridge, "rewrite", &[node])
+        });
+        if self.page.script.is_none() {
+            return Err(String::from("aí não se escreve"));
+        }
+        let keys = text.chars().map(Key::Char).chain(Some(Key::Delete).filter(|_| text.is_empty()));
+        for key in keys {
+            self.has_shift = matches!(key, Key::Char(letter) if letter.is_uppercase());
+            self.key(key);
+            self.lift(key);
+        }
+        Ok(())
+    }
+
     fn send(&mut self, node: usize) -> Outcome<()> {
+        if editable::is_host(&self.page.document, node) {
+            self.focus = Focus::Page;
+            self.script(|machine, bridge| {
+                let node = dom::wrap(machine, node);
+                dom::ask(machine, bridge, "enter", &[node])
+            });
+            self.has_shift = false;
+            self.key(Key::Enter);
+            self.lift(Key::Enter);
+            return Ok(());
+        }
         if !page::is_writable(&self.page.document, node) {
             return Err(String::from("isso não é um campo de escrever; usa clicar"));
         }

@@ -104,8 +104,6 @@
     }
     hasFocus() { return true; }
     getSelection() { return selection; }
-    execCommand() { return false; }
-    queryCommandSupported() { return false; }
     // Enquanto a página se lê, o que se escreve entra logo a seguir ao programa.
     write(...texts) {
       const all = parse(texts.join(""));
@@ -172,61 +170,8 @@
     previousSibling() { return this.currentNode === this.root ? null : this.#move(d.previous(this.currentNode), "previous"); }
     parentNode() { return this.currentNode === this.root ? null : this.#move(d.parent(this.currentNode), "parent"); }
   }
-  // Só os bocados que apanham nós inteiros.
+  // O sítio de um nó no pai.
   const placeOf = (node) => d.children(d.parent(node), false).indexOf(node);
-  class Range {
-    startContainer = document;
-    startOffset = 0;
-    endContainer = document;
-    endOffset = 0;
-    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
-    get commonAncestorContainer() {
-      let at = this.startContainer;
-      while (!d.inside(this.endContainer, at)) at = d.parent(at);
-      return at;
-    }
-    setStart(node, at) { [this.startContainer, this.startOffset] = [node, at]; }
-    setEnd(node, at) { [this.endContainer, this.endOffset] = [node, at]; }
-    setStartBefore(node) { this.setStart(d.parent(node), placeOf(node)); }
-    setStartAfter(node) { this.setStart(d.parent(node), placeOf(node) + 1); }
-    setEndBefore(node) { this.setEnd(d.parent(node), placeOf(node)); }
-    setEndAfter(node) { this.setEnd(d.parent(node), placeOf(node) + 1); }
-    selectNode(node) {
-      this.setStartBefore(node);
-      this.setEndAfter(node);
-    }
-    selectNodeContents(node) {
-      this.setStart(node, 0);
-      this.setEnd(node, d.children(node, false).length);
-    }
-    collapse(isAtStart) {
-      if (isAtStart) this.setEnd(this.startContainer, this.startOffset);
-      else this.setStart(this.endContainer, this.endOffset);
-    }
-    #inside() { return this.startContainer === this.endContainer ? d.children(this.startContainer, false).slice(this.startOffset, this.endOffset) : []; }
-    createContextualFragment(source) { return parse(source); }
-    deleteContents() {
-      this.#inside().forEach(remove);
-      this.collapse(true);
-    }
-    extractContents() {
-      const all = d.create("#fragment", "");
-      for (const node of this.#inside()) insert(all, node, null);
-      this.collapse(true);
-      return all;
-    }
-    cloneContents() {
-      const all = d.create("#fragment", "");
-      for (const node of this.#inside()) insert(all, node.cloneNode(true), null);
-      return all;
-    }
-    insertNode(node) { insert(this.startContainer, node, d.children(this.startContainer, false)[this.startOffset] ?? null); }
-    cloneRange() { return assign(new Range(), this); }
-    getBoundingClientRect() { return new DOMRect(...(d.box(this.startContainer) ?? [])); }
-    getClientRects() { return [this.getBoundingClientRect()]; }
-    toString() { return this.#inside().map((node) => d.inner(node)).join(""); }
-    detach() {}
-  }
   class DOMParser {
     parseFromString(source) {
       const made = d.create("#document", "");
@@ -250,15 +195,6 @@
   class XMLSerializer {
     serializeToString(node) { return d.html(node, true); }
   }
-  class Selection {
-    getRangeAt() { throw failure("IndexSizeError", "0 is not a valid index."); }
-    containsNode() { return false; }
-    toString() { return ""; }
-  }
-  hide(Selection.prototype, { anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0, rangeCount: 0, isCollapsed: true, type: "None" });
-  for (const name of ["removeAllRanges", "addRange", "empty", "collapse", "collapseToEnd", "collapseToStart", "extend", "selectAllChildren", "setBaseAndExtent", "modify"]) hide(Selection.prototype, { [name]() {} });
-  const selection = new Selection();
-
   // ---- O que acontece por si.
 
   const canFocus = (node) => d.is(node, "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]") && !isOff(node);
@@ -430,7 +366,8 @@
     const node = d.closest(target, "a[href], button, input, select, textarea, summary, label");
     if (!node || isOff(node)) return;
     switch (d.name(node)) {
-      case "a": return go(d.get(node, "href"), true);
+      // Num sítio onde se escreve, uma ligação é só texto.
+      case "a": return node.isContentEditable ? undefined : go(d.get(node, "href"), true);
       case "select": case "textarea": return;
       case "label": {
         const field = node.control;
@@ -570,7 +507,7 @@
       isAllowed = send(here(), trusted(KeyboardEvent, "keypress", { ...options, charCode, keyCode: charCode, which: charCode }));
     }
     // Com o cursor num botão, estas teclas carregam nele.
-    if (isAllowed && target === d.focused() && !isTyped(target) && (key === "Enter" || (key === " " && d.name(target) !== "a")) && d.name(target) !== "select") {
+    if (isAllowed && target === d.focused() && !isTyped(target) && !target.isContentEditable && (key === "Enter" || (key === " " && d.name(target) !== "a")) && d.name(target) !== "select") {
       click(target, trusted(PointerEvent, "click"));
       isAllowed = false;
     }
