@@ -7,6 +7,13 @@
 
 O programa começa em `_start`, em `main` ou, se não houver nenhum, na primeira instrução. Acaba com `ret` ou com o pedido `EXIT`. Atenção: um `bl` estraga o `x30`, que é de onde o `ret` tira o caminho de volta.
 
+## A escrever
+
+- Em baixo, o Editor diz em português o que faz a linha onde está o cursor, com os nomes que lá puseste: em `b.le conta`, depois de `cmp x19, #5`, diz "se x19 <= 5, salta para conta".
+- Enquanto escreves aparecem as instruções, os nomes do teu programa, as macros e os pedidos ao vibeOS que começam por essas letras, cada um com um exemplo. As setas escolhem e **Tab** completa.
+- O comentário que puseres por cima de uma função ou de uma macro aparece ao lado do nome dela.
+- **Ctrl+B** em cima de um nome vai ter com o sítio onde o escreveste, mesmo que seja noutro ficheiro, e num `1b` ou `1f` com esse 1. Ctrl+Shift+B volta. Em cima de uma instrução, explica-a.
+
 ## Ver o que se passa
 
 - **Ctrl+P** corre uma linha de cada vez: à direita estão os registos, com os que mudaram a amarelo, e ao lado de cada linha o que ela fez. Com um programa já a correr, para-o onde estiver.

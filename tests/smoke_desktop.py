@@ -919,6 +919,26 @@ def walking(vm: Desktop) -> None:
     close(vm, "Terminal")
 
 
+def helping_assembly(vm: Desktop) -> None:
+    """O Editor completa os nomes de um programa em Assembly e diz o que cada linha faz."""
+    vm.save("nomes.s", "main: ldr x19, =conta_voltas\nret\n// Conta uma volta.\nconta_voltas: ret")
+    x, y = opening(vm, "Editor", lambda: vm.run("open nomes.s"))
+    explained = lambda: vm.picture().count(0x7C6CFF, (x + 8, y + 494, 500, 25))
+    eventually("diz em baixo o que faz a linha", lambda: explained() > 20)
+    vm.keys("down", "down")
+    eventually("e nada num comentário", lambda: explained() == 0)
+    vm.keys("up", "end")
+    vm.type("\ncbz x19, cont")
+    eventually("sugere os nomes do programa", lambda: vm.picture().count(0x4A4680, (x, y + 40, 760, 450)) > 1000)
+    vm.keys("tab", "ctrl-s")
+    eventually("Tab completa o nome", lambda: "\ncbz x19, conta_voltas\n" in vm.run("cat nomes.s"))
+    vm.keys("ctrl-b")
+    vm.type("a")
+    vm.keys("ctrl-s")
+    eventually("Ctrl+B vai ter com o sítio onde foi escrito", lambda: "\naconta_voltas: ret" in vm.run("cat nomes.s"))
+    close(vm, "Editor")
+
+
 def walking_vibe(vm: Desktop) -> None:
     """O mesmo num programa em .vibe, com as variáveis à vista."""
     source = '''let notas = [12, 15, 9]
@@ -1066,6 +1086,7 @@ def main() -> None:
         assembly(vm)
         walking(vm)
         walking_vibe(vm)
+        helping_assembly(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

@@ -466,7 +466,7 @@ pub fn inks(name: &str, line: &str) -> Vec<Ink> {
     let is_vibe = name.ends_with(".vibe");
     // Em Assembly o que conta é o sítio: a instrução é a primeira palavra, ou a que vem
     // depois do nome desse sítio.
-    let is_assembly = name.ends_with(".s") || name.ends_with(".S") || name.ends_with(".asm");
+    let is_assembly = crate::assembly::is_assembly(name);
     let mut fresh = true;
     let mut inks = Vec::with_capacity(letters.len());
     while inks.len() < letters.len() {

@@ -15,6 +15,7 @@ use crate::desktop::{self, theme, Event, Window, WindowId};
 use crate::editor::{self, Editor, Ink, Place};
 use crate::fs::Node;
 use crate::keys::Key;
+use crate::assembly;
 use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
 use crate::{clipboard, clock, files, literal, registers, rights, scheduler, tidy};
@@ -62,6 +63,8 @@ struct State {
     checker: Checker,
     /// O que se pode estar a querer escrever, e qual está escolhido.
     suggestions: Vec<Suggestion>,
+    /// Os ficheiros que um programa em Assembly junta, e as linhas deles.
+    included: (Vec<String>, Vec<String>),
     chosen: usize,
     /// Mostra-se quanto tempo gastou cada linha da última vez que o programa correu.
     timing: bool,
@@ -102,6 +105,7 @@ impl State {
             warned: false,
             checker: Checker::default(),
             suggestions: Vec::new(),
+            included: Default::default(),
             chosen: 0,
             timing: false,
             launched: 0,
@@ -289,6 +293,7 @@ impl State {
 
     fn draw(&mut self, window: &mut Window) {
         window.set_title(&self.title());
+        self.follow_includes();
         let heat = self.profile().filter(|_| self.timing).and_then(|profile| profile.heat(self.path.as_deref()?, self.known));
         let values = self.profile().filter(|_| !self.timing).and_then(|profile| Some(profile.values(self.path.as_deref()?, self.known))).unwrap_or_default();
         let bounds = window.canvas.bounds();
@@ -383,7 +388,7 @@ impl State {
             }
             draw_toolbar(canvas, &mut glyphs, self.buttons());
             if visible && !self.suggestions.is_empty() {
-                let start = cursor.column - completion::prefix(&self.editor.lines()[cursor.line], cursor.column);
+                let start = cursor.column - self.prefix();
                 let x = gutter + (start as i32 - self.editor.left as i32) * LETTER;
                 draw_suggestions(canvas, &mut glyphs, &self.suggestions, self.chosen, x, TOOLBAR + 4 + (cursor.line - self.editor.top) as i32 * LINE);
             }
@@ -393,6 +398,8 @@ impl State {
                 knob.draw(canvas, x, TOOLBAR + 4 + (knob.line as i32 - self.editor.top as i32) * LINE, LINE, limits);
             }
             let reminder = self.is_vibe().then(|| completion::enclosing(self.editor.lines(), cursor.line, cursor.column)).flatten();
+            // Com o programa parado, interessa a linha que ele vai fazer.
+            let explained = self.is_assembly().then(|| assembly::explain(self.program(), here.unwrap_or(cursor.line))).flatten();
             let place = alloc::format!("linha {}, coluna {}", cursor.line + 1, cursor.column + 1);
             match (&self.asking, &self.message) {
                 (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
@@ -422,8 +429,8 @@ impl State {
                     );
                     draw_status(canvas, &mut glyphs, &text, &place, theme::WARNING);
                 }
-                (None, None) if reminder.is_some() => {
-                    draw_status(canvas, &mut glyphs, reminder.as_deref().unwrap_or_default(), &place, theme::ACCENT);
+                (None, None) if reminder.is_some() || explained.is_some() => {
+                    draw_status(canvas, &mut glyphs, reminder.or(explained).as_deref().unwrap_or_default(), &place, theme::ACCENT);
                 }
                 (None, None) => {
                     let name = self.path.as_deref().unwrap_or("Ainda não tem nome. Ctrl+S guarda.");
@@ -438,6 +445,38 @@ impl State {
         self.path.as_deref().is_some_and(|path| path.ends_with(".vibe"))
     }
 
+    fn is_assembly(&self) -> bool {
+        self.path.as_deref().is_some_and(assembly::is_assembly)
+    }
+
+    fn program(&self) -> assembly::Program<'_> {
+        assembly::Program { lines: self.editor.lines(), included: &self.included.1 }
+    }
+
+    /// As linhas de outro ficheiro, a contar da pasta deste. Nenhuma, se não existir.
+    fn lines_of(&self, other: &str) -> (String, Vec<String>) {
+        let folder = self.path.as_deref().and_then(|path| path.rsplit_once('/')).map_or("", |(folder, _)| folder);
+        let path = crate::fs::clean(&if other.starts_with('/') { other.to_string() } else { alloc::format!("{folder}/{other}") });
+        let text = files::with(|fs| fs.read(&path)).map(|data| String::from_utf8_lossy(&data).into_owned()).unwrap_or_default();
+        (path, text.lines().map(String::from).collect())
+    }
+
+    /// Lê os ficheiros que este junta, se já não forem os mesmos.
+    fn follow_includes(&mut self) {
+        let names = if self.is_assembly() { assembly::includes(self.editor.lines()) } else { Vec::new() };
+        if names != self.included.0 {
+            let lines = names.iter().flat_map(|name| self.lines_of(name).1).collect();
+            self.included = (names, lines);
+        }
+    }
+
+    /// Quantas letras já tem a palavra que se está a escrever.
+    fn prefix(&self) -> usize {
+        let Place { line, column } = self.editor.cursor();
+        let line = &self.editor.lines()[line];
+        if self.is_assembly() { assembly::prefix(line, column) } else { completion::prefix(line, column) }
+    }
+
     /// As teclas que servem para escolher uma sugestão. Falso se não era nenhuma.
     fn choose(&mut self, key: Key) -> bool {
         let count = self.suggestions.len();
@@ -448,7 +487,7 @@ impl State {
             Key::Escape => self.suggestions.clear(),
             Key::Tab => {
                 let Place { line, column } = self.editor.cursor();
-                let start = column - completion::prefix(&self.editor.lines()[line], column);
+                let start = column - self.prefix();
                 self.editor.point(line, start, false);
                 self.editor.point(line, column, true);
                 let word = self.suggestions.swap_remove(self.chosen).word;
@@ -549,7 +588,8 @@ impl State {
     /// Vai ter com o sítio onde se escreveu o que está debaixo do cursor.
     fn go_to_definition(&mut self) {
         let here = self.editor.cursor();
-        let (name, others) = match completion::definition(self.editor.lines(), here.line, here.column) {
+        let find = if self.is_assembly() { assembly::definition } else { completion::definition };
+        let (name, others) = match find(self.editor.lines(), here.line, here.column) {
             Some(Definition::Here(line, column)) => {
                 self.trail.push(here);
                 return self.editor.point(line, column, false);
@@ -557,17 +597,17 @@ impl State {
             Some(Definition::Elsewhere(name, others)) => (name, others),
             None => return self.complain("Põe o cursor em cima de um nome."),
         };
-        let folder = self.path.as_deref().and_then(|path| path.rsplit_once('/')).map_or("", |(folder, _)| folder);
+        let find = if self.is_assembly() { assembly::find_name } else { completion::find_global };
         for other in others {
-            let path = crate::fs::clean(&if other.starts_with('/') { other } else { alloc::format!("{folder}/{other}") });
-            let text = files::with(|fs| fs.read(&path)).map(|data| String::from_utf8_lossy(&data).into_owned()).unwrap_or_default();
-            let lines: Vec<String> = text.lines().map(String::from).collect();
-            if let Some((line, _)) = completion::find_global(&lines, &name) {
+            let (path, lines) = self.lines_of(&other);
+            if let Some((line, _)) = find(&lines, &name) {
                 return super::start(super::EDITOR, Some(&alloc::format!("{path}\n{line}")));
             }
         }
-        self.message = Some(match completion::FUNCTIONS.iter().find(|(other, _)| *other == name) {
-            Some((name, usage)) => (alloc::format!("{name}{usage} já vem com a linguagem."), false),
+        let own = completion::FUNCTIONS.iter().find(|(other, _)| *other == name && !self.is_assembly());
+        let known = own.map(|(name, usage)| alloc::format!("{name}{usage} já vem com a linguagem."));
+        self.message = Some(match known.or_else(|| assembly::built_in(&name).filter(|_| self.is_assembly())) {
+            Some(known) => (known, false),
             None => (alloc::format!("Não encontrei onde se escreveu {name}."), true),
         });
     }
@@ -636,9 +676,14 @@ impl State {
                 self.editor.press(key, shift, rows, &mut clipboard::open());
                 self.move_stops(before, count);
                 // Só se sugere enquanto se escreve: andar pelo texto não mostra nada.
-                if matches!(key, Key::Char(_) | Key::Backspace) && self.is_vibe() {
+                if matches!(key, Key::Char(_) | Key::Backspace) {
                     let Place { line, column } = self.editor.cursor();
-                    (self.suggestions, self.chosen) = (completion::suggest(self.editor.lines(), line, column), 0);
+                    self.chosen = 0;
+                    if self.is_vibe() {
+                        self.suggestions = completion::suggest(self.editor.lines(), line, column);
+                    } else if self.is_assembly() {
+                        self.suggestions = assembly::suggest(self.program(), line, column);
+                    }
                 }
             }
         }

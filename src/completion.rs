@@ -121,7 +121,7 @@ const WORDS: [&str; 32] = [
 ];
 
 /// Quantas sugestões se mostram.
-const MOST: usize = 6;
+pub const MOST: usize = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Suggestion {

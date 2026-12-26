@@ -15,6 +15,8 @@ mod constants;
 mod encode;
 #[path = "asm/image.rs"]
 mod image;
+#[path = "asm/instructions.rs"]
+mod instructions;
 #[path = "asm/macros.rs"]
 mod macros;
 #[path = "vibe/places.rs"]

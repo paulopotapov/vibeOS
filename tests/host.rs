@@ -87,6 +87,8 @@ mod abi;
 mod pipes;
 #[path = "../src/completion.rs"]
 mod completion;
+#[path = "../src/assembly/mod.rs"]
+mod assembly;
 #[path = "../src/share/ninep.rs"]
 mod ninep;
 #[path = "../src/search.rs"]
@@ -129,6 +131,8 @@ mod asm {
     mod encode;
     #[path = "../programs/asm/image.rs"]
     pub mod image;
+    #[path = "../programs/asm/instructions.rs"]
+    mod instructions;
     #[path = "../programs/asm/macros.rs"]
     mod macros;
     #[path = "../programs/vibe/places.rs"]
@@ -2194,6 +2198,142 @@ fn the_editor_guesses() {
     assert_eq!(inside("rect(1, abs(3), \"a)").unwrap(), "rect(x, y, largura, altura, cor)");
     assert_eq!(inside("rect(1, 2)"), None);
     assert_eq!(inside("nada("), None);
+}
+
+/// O que o Editor diz da última linha deste programa.
+fn explained(text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let included: Vec<String> = include_str!("../programs/exemplos/ajuda.s").lines().map(String::from).collect();
+    assembly::explain(assembly::Program { lines: &lines, included: &included }, lines.len() - 1).unwrap_or_default()
+}
+
+#[test]
+fn the_editor_explains_assembly() {
+    // Todas as instruções têm uma explicação, e nenhuma fica com buracos.
+    for (name, example, _) in assembly::instructions::INSTRUCTIONS {
+        let text = explained(&format!("{name} {example}"));
+        assert!(!text.is_empty() && !text.contains(['{', '}', '#', '[']), "{name} {example}: {text}");
+    }
+    // Os exemplos das ordens também se montam, e cada nome está cá uma vez.
+    for (names, example, _) in assembly::DIRECTIVES {
+        for name in names.split(' ') {
+            let text = explained(&format!("{name} {example}"));
+            assert!(!text.is_empty() && !text.contains(['{', '}']), "{name} {example}: {text}");
+        }
+    }
+    let known = |name: &str| assembly::DIRECTIVES.iter().any(|(names, ..)| names.split(' ').any(|other| other == name));
+    for (before, name, after) in [("", ".text", ""), ("", ".data", ".byte 1"), (".macro m", ".endm", ""), (".rept 2", ".endr", ""), (".if 1", ".endif", "")] {
+        assert!(known(name));
+        assert!(asm::assemble(&format!("main: ret\n{before}\n{name}\n{after}\n")).is_ok(), "{name}");
+    }
+
+    for (program, wanted) in [
+        ("conta: add x19, x19, #1  // soma", "x19 = x19 + 1"),
+        ("cmp x19, #5\nb.le conta", "se x19 <= 5, salta para conta"),
+        ("cmp x19, x2, lsl #3\nmov x0, #1\nblo 1f", "se x19 < x2 × 8 (sem sinal), salta para o 1 mais abaixo"),
+        // O registo já não tem o que se comparou, ou pode ter-se chegado aqui por outro lado.
+        ("cmp x0, #5\nmov w0, #1\nb.eq 1b", "se eram iguais, salta para o 1 mais acima"),
+        ("cmp x0, #5\n1: b.eq fim", "se eram iguais, salta para fim"),
+        ("cmp x0, #5\nbl outra\nb.eq fim", "se eram iguais, salta para fim"),
+        ("cmp x0, #5\nb.eq a\nb.gt fim", "se x0 > 5, salta para fim"),
+        ("subs x1, x1, #1\nb.ne volta", "se x1 != 0, salta para volta"),
+        ("adds x1, x1, x2\nb.cs volta", "se a soma não coube em x1, salta para volta"),
+        ("tst x1, #4\nb.ne fim", "se x1 e 4 tiverem bits em comum, salta para fim"),
+        ("fcmp d0, #0.0\ncset w0, ls", "w0 = 1 se d0 <= 0.0; senão, 0"),
+        ("cmp x0, #EVENT_LIFT\ncsel mexe, xzr, mexe, eq", "mexe = xzr se x0 == EVENT_LIFT; senão, mexe"),
+        ("mov x0, sp", "x0 = sp"),
+        ("mov x0, #(LARGURA - 80) / 2", "x0 = (LARGURA - 80) / 2"),
+        ("movk x0, #0x12, lsl #16", "muda só 16 bits de x0, a partir do bit 16, para 0x12"),
+        ("sub x0, x1, #LARGURA - 80", "x0 = x1 - (LARGURA - 80)"),
+        ("add x0, x1, w2, sxtw #2", "x0 = x1 + (w2 × 4)"),
+        ("and x0, x0, #0xff", "x0 = o byte de baixo de x0"),
+        ("lsl x0, x1, #3", "x0 = x1 × 8"),
+        ("udiv x5, x0, x4\nmsub x6, x5, x4, x0", "x6 = o resto de x0 ÷ x4"),
+        ("msub x6, x5, x4, x0", "x6 = x0 - x5 × x4"),
+        ("ldr x0, =mensagem\nmensagem: .ascii \"a\"\nldr x0, =mensagem", "x0 = o sítio onde está mensagem"),
+        ("ldr x0, =0xffffff", "x0 = 0xffffff"),
+        ("ldrb w0, [x1], #1", "w0 = o que está em x1 (1 byte), e depois soma 1 a x1"),
+        ("strb w6, [x2, #-1]!", "guarda w6 em x2 - 1 (1 byte), e x2 passa a ser esse sítio"),
+        ("ldr x0, [x1, x2, lsl #3]", "x0 = o que está em x1 + x2 × 8 (8 bytes)"),
+        ("cor .req w3\nstr cor, [sp, #16]", "guarda cor em sp + 16 (4 bytes)"),
+        ("stp x29, x30, [sp, #-16]!", "põe x29 e x30 na pilha"),
+        ("ldp x29, x30, [sp], #16", "tira x29 e x30 da pilha"),
+        ("mov x8, #SLEEP\nmov x0, #5\nsvc #0", "pede ao vibeOS sleep(milissegundos)"),
+        ("svc #0", "pede ao vibeOS a coisa que tem o número que está em x8"),
+        ("// Põe a bola no meio. Não mexe\n// em mais nada.\nmeio: ret\nbl meio", "chama meio: Põe a bola no meio"),
+        ("bl longe", "chama longe, que volta para aqui no fim"),
+        ("espera 16", "espera: fica parado estes milésimos de segundo"),
+        ("bola_x .req x19", "bola_x passa a ser outro nome para x19"),
+        (".equ tamanho, . - mensagem", "tamanho = quantos bytes vão de mensagem até aqui"),
+        (".equ CHAO, ALTURA - 40", "CHAO passa a querer dizer ALTURA - 40"),
+        (".include \"ajuda.s\"", "junta aqui o ficheiro ajuda.s"),
+        ("// add x0, x0, #1", ""),
+        // A meio de escrever não se inventa nada.
+        ("add x0, ", ""),
+        ("ldr", ""),
+        ("nada x0", ""),
+    ] {
+        assert_eq!(explained(program), wanted, "{program}");
+    }
+    // Nos programas que vêm com o vibeOS explica-se tudo.
+    let ola = include_str!("../programs/exemplos/ola.s");
+    let raquete = include_str!("../programs/exemplos/raquete.s");
+    for text in [ola, raquete, include_str!("../programs/exemplos/bola.s")] {
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        let included: Vec<String> = include_str!("../programs/exemplos/ajuda.s").lines().map(String::from).collect();
+        for (at, line) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap().trim();
+            let is_silent = assembly::explain(assembly::Program { lines: &lines, included: &included }, at).is_none();
+            assert_eq!(is_silent, code.is_empty() || code.ends_with(':') && !code.contains(' '), "{line}");
+        }
+    }
+}
+
+#[test]
+fn the_editor_guesses_assembly() {
+    let included: Vec<String> = include_str!("../programs/exemplos/ajuda.s").lines().map(String::from).collect();
+    let words = |text: &str| {
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        let (at, column) = (lines.len() - 1, lines[lines.len() - 1].chars().count());
+        let found = assembly::suggest(assembly::Program { lines: &lines, included: &included }, at, column);
+        found.into_iter().map(|found| found.word + &found.usage).collect::<Vec<_>>()
+    };
+    let names = |text: &str| words(text).iter().map(|word| word.split("  ").next().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(words("volta: cb"), ["cbz  x0, nome   se x0 for 0, salta para nome", "cbnz  x0, nome   se x0 não for 0, salta para nome"]);
+    // As mais usadas primeiro.
+    assert_eq!(names("ld")[..3], ["ldr", "ldp", "ldrb"]);
+    assert_eq!(names("b.l"), ["b.lt", "b.le", "b.lo", "b.ls"]);
+    assert_eq!(names("cset x0, l"), ["lt", "le", "lo", "ls"]);
+    assert_eq!(words(".asc"), [".ascii  \"Olá\"   põe este texto na memória", ".asciz  \"Olá\"   põe este texto na memória, com um zero no fim"]);
+    assert_eq!(words("esp"), ["espera  fica parado estes milésimos de segundo"]);
+    assert_eq!(words("mov x8, #SLE"), ["SLEEP  sleep(milissegundos)"]);
+    let program = "bola_x .req x19\n.equ bola_r, 9\n// Mexe a bola.\nbola_anda: ret\n";
+    assert_eq!(words(&format!("{program}add x0, bo")), ["bola_anda  Mexe a bola", "bola_r  = 9", "bola_x  = x19"]);
+    // Para saltar, só servem sítios.
+    assert_eq!(names(&format!("{program}bl bo")), ["bola_anda"]);
+    // Nada em comentários, em textos, em números nem no que já está inteiro.
+    for quiet in ["// ld", ".ascii \"ld", "mov x0, #0b", "mov", "x", "add x0, x", ""] {
+        assert_eq!(names(&format!("\n{quiet}")), [""; 0], "{quiet}");
+    }
+
+    let find = |text: &str, line: usize, column: usize| {
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        match assembly::definition(&lines, line, column) {
+            Some(completion::Definition::Here(line, column)) => format!("{line}:{column}"),
+            Some(completion::Definition::Elsewhere(name, files)) => format!("{name} {files:?}"),
+            None => String::new(),
+        }
+    };
+    let text = ".include \"ajuda.s\"\npontos .req x25\n .equ TOPO, 4\n1: add pontos, pontos, #TOPO\nb 1b\nb fim\nb 1f\n1: espera 16\nfim: ret";
+    assert_eq!(find(text, 3, 10), "1:0");
+    assert_eq!(find(text, 3, 26), "2:6");
+    assert_eq!(find(text, 4, 3), "3:0");
+    assert_eq!(find(text, 6, 3), "7:0");
+    assert_eq!(find(text, 5, 4), "8:0");
+    assert_eq!(find(text, 7, 5), "espera [\"ajuda.s\"]");
+    assert_eq!(assembly::built_in("SLEEP").unwrap(), "SLEEP já vem feito: sleep(milissegundos)");
+    assert_eq!(assembly::built_in("add").unwrap(), "add x0, x1, #4: x0 = x1 + 4");
+    assert_eq!(assembly::built_in("nada"), None);
 }
 
 /// Corre um programa em JavaScript. `every` é de quantos em quantos objetos se deita o lixo fora.

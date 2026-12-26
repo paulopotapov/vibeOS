@@ -13,6 +13,7 @@ mod calendar;
 mod canvas;
 mod clipboard;
 mod clock;
+mod assembly;
 mod completion;
 mod cpus;
 mod crc;
