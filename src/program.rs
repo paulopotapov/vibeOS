@@ -103,7 +103,7 @@ pub struct Program {
     pub directory: String,
     pub window: Option<ManuallyDrop<Window>>,
     /// Quem trata da rede repara que o programa acabou e fecha-as.
-    pub connections: [Option<ManuallyDrop<Line>>; 8],
+    pub connections: [Option<ManuallyDrop<Line>>; 24],
     pub server: Option<ManuallyDrop<Server>>,
     /// O que pode fazer sem perguntar.
     pub rights: Rights,
@@ -205,7 +205,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         arguments: String::from(arguments),
         directory: String::from(directory),
         window: None,
-        connections: [const { None }; 8],
+        connections: [const { None }; 24],
         server: None,
         rights,
         history: History::EMPTY,

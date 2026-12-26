@@ -409,6 +409,12 @@ where
         Ok(())
     }
 
+    /// O que está por baixo.
+    #[allow(dead_code)] // Só o kernel mexe nele.
+    pub fn stream(&mut self) -> &mut S {
+        &mut self.stream
+    }
+
     /// Diz que não vai mais nada deste lado.
     pub fn say_goodbye(&mut self) {
         if !self.broken {
@@ -423,12 +429,20 @@ where
 {
     type Error = Error<S::Error>;
 
+    fn is_pending(error: &Self::Error) -> bool {
+        matches!(error, Error::Stream(error) if S::is_pending(error))
+    }
+
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Self::Error> {
         while self.at == self.ready.len() && !self.finished && !data.is_empty() {
             if self.broken {
                 return Err(Error::Broken);
             }
             if let Err(error) = self.next() {
+                // Só ainda não chegou: o que já veio fica guardado.
+                if Self::is_pending(&error) {
+                    return Err(error);
+                }
                 self.broken = true;
                 if error == Error::Broken {
                     self.complain(20);

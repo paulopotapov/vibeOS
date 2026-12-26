@@ -5,10 +5,10 @@ use alloc::collections::VecDeque;
 use core::cell::{Cell, RefCell};
 
 use super::css::moves::Told;
-use super::dom::{self, Manner, Wish, World};
-use super::http::Share;
+use super::dom::{self, Wish, World};
 use super::js::machine::Machine;
 use super::js::value::{Answer, Ref, Value as Thing};
+use super::transfers;
 use super::*;
 
 /// A pilha que tem de sobrar para o que se faz fora dos programas da página.
@@ -27,7 +27,8 @@ pub struct Script {
     due: Option<u64>,
     /// O que ainda falta para a página estar pronta, por ordem.
     tasks: VecDeque<Task>,
-    asks: VecDeque<Ask>,
+    /// Os pedidos de dados.
+    pub hub: transfers::Hub,
     is_complete: bool,
     /// O que os programas já sabem do que a pessoa fez.
     seen: (i32, i32, i32),
@@ -40,16 +41,6 @@ enum Task {
     Import { name: String, from: String, promise: Ref },
     /// Chegou a folha de estilo que este nó pedia.
     Sheet(usize),
-}
-
-/// Um pedido de dados a um site.
-struct Ask {
-    id: f64,
-    method: String,
-    address: String,
-    headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
-    manner: Manner,
 }
 
 /// Para onde um programa quer ir. Quem não conta como passo novo toma o lugar da página.
@@ -168,7 +159,7 @@ pub fn place_of(address: &str) -> Option<Place> {
 }
 
 /// De quem é o que uma página guarda. As páginas do disco não partilham nada com ninguém.
-fn origin(place: &Place) -> String {
+pub fn origin(place: &Place) -> String {
     match place {
         Place::Web(url) => {
             let whole = url.show();
@@ -412,7 +403,16 @@ impl Browser {
                 match wish {
                     Wish::Run(node) => script.tasks.push_back(Task::Program(node)),
                     Wish::Import { name, from, promise } => script.tasks.push_back(Task::Import { name, from, promise }),
-                    Wish::Ask { id, method, address, headers, body, manner } => script.asks.push_back(Ask { id, method, address, headers, body, manner }),
+                    Wish::Ask(job) => {
+                        if let Some(script) = &mut self.page.script {
+                            script.hub.add(job);
+                        }
+                    }
+                    Wish::Wire { id, data } => {
+                        if let Some(script) = &mut self.page.script {
+                            script.hub.wire(id, data);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -445,7 +445,7 @@ impl Browser {
         self.page.hall = dom::world(&mut machine).hall.clone();
         self.lend(dom::world(&mut machine));
         let seen = (self.window.width, self.window.height, self.page.scroll);
-        self.page.script = Some(Script { machine, bridge, due: None, tasks: VecDeque::new(), asks: VecDeque::new(), is_complete: false, seen }.into());
+        self.page.script = Some(Script { machine, bridge, due: None, tasks: VecDeque::new(), hub: Default::default(), is_complete: false, seen }.into());
         let tasks = self.script(|machine, bridge| {
             let list = dom::ask(machine, bridge, "scripts", &[])?;
             let all = machine.items(&list)?;
@@ -475,9 +475,11 @@ impl Browser {
         let count = script.tasks.len();
         // A página continua a ter de saber que já está pronta.
         script.tasks.retain(|task| matches!(task, Task::Stage(_)));
-        let asks = core::mem::take(&mut script.asks);
-        let had_any = count != script.tasks.len() || !asks.is_empty();
-        asks.into_iter().for_each(|ask| self.refuse(ask.id, "aborted"));
+        let gone = script.hub.stop();
+        let had_any = count != script.tasks.len() || !gone.is_empty();
+        for id in gone {
+            self.script(|machine, bridge| dom::ask(machine, bridge, "ended_answer", &[id.into(), "aborted".into()]));
+        }
         had_any
     }
 
@@ -485,17 +487,17 @@ impl Browser {
     pub fn spare_time(&self) -> u64 {
         const LONG: u64 = 60_000;
         let Some(script) = &self.page.script else { return LONG };
-        if !script.tasks.is_empty() || !script.asks.is_empty() || !script.is_complete {
+        if !script.tasks.is_empty() || !script.is_complete {
             return 0;
         }
-        script.due.map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG))
+        script.due.map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG)).min(self.transfer_nap())
     }
 
     /// Se os programas da página ainda têm que fazer, e quando toca o próximo temporizador.
     /// Nada, se ela não os tiver.
     pub fn pace(&self) -> Option<(bool, Option<u64>)> {
         let script = self.page.script.as_ref()?;
-        Some((!script.tasks.is_empty() || !script.asks.is_empty(), script.due))
+        Some((!script.tasks.is_empty() || script.hub.is_busy(), script.due))
     }
 
     /// Destes nós, os que fazem alguma coisa quando se carrega neles.
@@ -511,6 +513,8 @@ impl Browser {
 
     /// Faz um bocadinho do que há para fazer. Falso se não havia nada.
     pub fn work(&mut self) -> bool {
+        // Os pedidos vão primeiro: há páginas com um temporizador sempre a tocar.
+        let had_news = self.pump();
         let Some(script) = &mut self.page.script else { return false };
         let began = system::time();
         if script.due.is_some_and(|due| due <= began) {
@@ -522,13 +526,11 @@ impl Browser {
         }
         if let Some(task) = script.tasks.pop_front() {
             self.perform(task);
-        } else if let Some(ask) = script.asks.pop_front() {
-            self.serve(ask);
         } else if !script.is_complete && self.page.waiting.is_empty() {
             script.is_complete = true;
             self.script(|machine, bridge| dom::ask(machine, bridge, "stage", &["complete".into()]));
         } else {
-            return false;
+            return had_news;
         }
         true
     }
@@ -685,97 +687,6 @@ impl Browser {
                 script.machine.modules[index].needs[at] = Some(found);
             }
         }
-    }
-
-    // Os pedidos de dados.
-
-    fn refuse(&mut self, id: f64, reason: &str) {
-        self.script(|machine, bridge| dom::ask(machine, bridge, "answered", &[id.into(), Thing::Null, Thing::Null, Thing::Null, Thing::Null, reason.into()]));
-    }
-
-    fn serve(&mut self, ask: Ask) {
-        let is_simple = ask.manner != Manner::Open;
-        let url = match (place_of(&ask.address), &self.page.place) {
-            (Some(Place::Web(url)), _) => url,
-            // Uma página do disco ouve o que lá está, e só mexe no que estiver ao pé dela.
-            (Some(Place::File(path)), Place::File(page)) if ask.manner == Manner::Sound => {
-                let is_near = page.rsplit_once('/').is_some_and(|(folder, _)| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/') && !rest.contains("/..")));
-                let Ok(body) = system::read_file(&path) else { return self.refuse(ask.id, "not found") };
-                return self.answer(ask.id, 200, &[], body, &ask.address, is_near);
-            }
-            _ => return self.refuse(ask.id, "unknown address"),
-        };
-        let own = match &self.page.place {
-            Place::Web(page) if page.secure && !url.secure => return self.refuse(ask.id, "insecure address in a secure page"),
-            Place::Web(_) => origin(&self.page.place),
-            _ => String::from("null"),
-        };
-        let is_own = |url: &Url| origin(&Place::Web(url.clone())) == own;
-        let is_same = is_own(&url);
-        let is_quiet = matches!(&ask.method[..], "GET" | "HEAD");
-        let mut headers: Vec<(String, String)> = ask.headers.iter().filter(|(name, _)| !is_reserved(name)).cloned().collect();
-        let special: Vec<String> = headers.iter().filter(|(name, value)| !is_usual(name, value)).map(|(name, _)| name.to_ascii_lowercase()).collect();
-        if !is_same || !is_quiet {
-            headers.push((String::from("Origin"), own.clone()));
-        }
-        // A outro site pergunta-se primeiro se deixa, se for um pedido fora do normal.
-        if !is_same && !is_simple && (!special.is_empty() || !matches!(&ask.method[..], "GET" | "HEAD" | "POST")) {
-            let mut question = Vec::from([(String::from("Origin"), own.clone()), (String::from("Access-Control-Request-Method"), ask.method.clone())]);
-            if !special.is_empty() {
-                question.push((String::from("Access-Control-Request-Headers"), special.join(",")));
-            }
-            let request = http::Request { method: "OPTIONS", headers: question, cookies: Share::Never, ..Default::default() };
-            let allows = |response: &Response, name: &str, wanted: &str| {
-                response.header(name).is_some_and(|all| all.split(',').any(|one| one.trim() == "*" || one.trim().eq_ignore_ascii_case(wanted)))
-            };
-            let is_allowed = self.request(url.clone(), request, Errand::Program).is_ok_and(|(_, response)| {
-                allows(&response, "access-control-allow-origin", &own)
-                    && (ask.method == "POST" || allows(&response, "access-control-allow-methods", &ask.method))
-                    && special.iter().all(|name| allows(&response, "access-control-allow-headers", name))
-            });
-            if !is_allowed {
-                return self.refuse(ask.id, "blocked by CORS");
-            }
-        }
-        let request = http::Request { method: &ask.method, headers, body: ask.body.as_deref().unwrap_or(&[]), cookies: if is_same { Share::Home } else { Share::Never } };
-        let (url, response) = match self.request(url, request, if is_quiet { Errand::Shy } else { Errand::Program }) {
-            Ok(answer) => answer,
-            // A pessoa quer fazer alguma coisa: o pedido repete-se a seguir.
-            Err(http::Error::Network(GAVE_UP)) if is_quiet => {
-                if let Some(script) = &mut self.page.script {
-                    script.asks.push_front(ask);
-                }
-                return;
-            }
-            Err(error) => {
-                self.closed |= matches!(error, http::Error::Network(CLOSED));
-                return self.refuse(ask.id, explain(error));
-            }
-        };
-        let is_same = is_own(&url);
-        let is_open = is_same || response.header("access-control-allow-origin").is_some_and(|allowed| allowed == "*" || allowed == own);
-        if !is_open && !is_simple {
-            return self.refuse(ask.id, "blocked by CORS");
-        }
-        let exposed = response.header("access-control-expose-headers").unwrap_or("").to_ascii_lowercase();
-        let is_shown = |name: &str| {
-            let name = name.to_ascii_lowercase();
-            let is_plain = matches!(&name[..], "content-type" | "content-length" | "content-language" | "cache-control" | "expires" | "last-modified" | "pragma");
-            !name.starts_with("set-cookie") && (is_same || is_open && (is_plain || exposed.split(',').any(|one| one.trim() == name || one.trim() == "*")))
-        };
-        let headers: Vec<(&str, &str)> = response.headers.iter().filter(|(name, _)| is_shown(name)).map(|(name, value)| (&name[..], &value[..])).collect();
-        let body = if is_open || ask.manner == Manner::Sound { response.body } else { Vec::new() };
-        self.answer(ask.id, response.status, &headers, body, &url.show(), is_open);
-    }
-
-    /// Entrega o que se pediu. `is_open` diz se a página lhe pode mexer.
-    fn answer(&mut self, id: f64, status: u16, headers: &[(&str, &str)], body: Vec<u8>, address: &str, is_open: bool) {
-        self.script(|machine, bridge| {
-            let pairs: Vec<Thing> = headers.iter().map(|(name, value)| machine.list(Vec::from([(*name).into(), (*value).into()])).into()).collect();
-            let headers = machine.list(pairs).into();
-            let body = machine.bytes(body).into();
-            dom::ask(machine, bridge, "answered", &[id.into(), f64::from(status).into(), headers, body, address.into(), Thing::Null, is_open.into()])
-        });
     }
 
     // O que a pessoa faz.
@@ -959,24 +870,5 @@ impl Browser {
             }
             Ok(())
         });
-    }
-}
-
-/// Os cabeçalhos em que os programas das páginas não mandam.
-fn is_reserved(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let fixed = ["host", "connection", "content-length", "transfer-encoding", "cookie", "origin", "referer", "date", "expect", "keep-alive", "te", "trailer", "upgrade", "via", "accept-encoding", "user-agent"];
-    fixed.contains(&&name[..]) || ["sec-", "proxy-", "access-control-"].iter().any(|start| name.starts_with(start))
-}
-
-/// Estes qualquer formulário podia mandar, e por isso não é preciso perguntar.
-fn is_usual(name: &str, value: &str) -> bool {
-    match &name.to_ascii_lowercase()[..] {
-        "accept" | "accept-language" | "content-language" => true,
-        "content-type" => {
-            let kind = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-            matches!(&kind[..], "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
-        }
-        _ => false,
     }
 }

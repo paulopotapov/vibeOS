@@ -399,66 +399,6 @@
     },
   };
 
-  // Só o bastante para quem lê uma resposta aos bocados.
-  class ReadableStream {
-    #pieces = [];
-    #end = null;
-    #wake = [];
-    #source;
-    #control = {
-      desiredSize: 1,
-      enqueue: (piece) => { this.#pieces.push(piece); this.#rouse(); },
-      close: () => { this.#end ??= {}; this.#rouse(); },
-      error: (reason) => { this.#end ??= { reason, isBad: true }; this.#rouse(); },
-    };
-    locked = false;
-    constructor(source = {}) {
-      this.#source = source;
-      Promise.resolve(source.start?.(this.#control)).catch(this.#control.error);
-    }
-    #rouse() { for (const wake of this.#wake.splice(0)) wake(); }
-    async #read() {
-      while (!this.#pieces.length && !this.#end) {
-        const { promise, resolve } = Promise.withResolvers();
-        this.#wake.push(resolve);
-        this.#source.pull?.(this.#control);
-        await promise;
-      }
-      if (this.#pieces.length) return { value: this.#pieces.shift(), done: false };
-      if (this.#end.isBad) throw this.#end.reason;
-      return { value: undefined, done: true };
-    }
-    getReader() {
-      if (this.locked) throw new TypeError("ReadableStream is locked");
-      this.locked = true;
-      return { read: () => this.#read(), releaseLock: () => { this.locked = false; }, cancel: (reason) => this.cancel(reason), closed: Promise.resolve() };
-    }
-    async cancel(reason) {
-      this.#end ??= {};
-      this.#pieces.length = 0;
-      this.#rouse();
-      await this.#source.cancel?.(reason);
-    }
-    pipeThrough({ readable, writable }) {
-      this.pipeTo(writable);
-      return readable;
-    }
-    async pipeTo(target) {
-      const writer = target.getWriter();
-      for await (const piece of this) await writer.write(piece);
-      await writer.close();
-    }
-    async *[Symbol.asyncIterator]() {
-      for (let next; !(next = await this.#read()).done; ) yield next.value;
-    }
-  }
-  const streamOf = (read) => new ReadableStream({
-    async start(control) {
-      control.enqueue(await read());
-      control.close();
-    },
-  });
-
   // ---- Pedir coisas.
 
   class AbortSignal extends EventTarget {
@@ -564,88 +504,166 @@
 
   const asked = new Map();
   let lastAsk = 0;
-  // O navegador responde por aqui. Sem `status`, correu mal, e `reason` diz porquê.
-  d.answered = (id, status, headers, body, address, reason, isOpen) => {
-    const { resolve, reject } = asked.get(id);
+  // O navegador conta por aqui o que vai chegando: o cabeçalho, os bocados e o fim.
+  d.answered = (id, status, headers, address, kind) => asked.get(id)?.head({ status, headers, address, kind });
+  d.arrived = (id, bytes) => asked.get(id)?.data(bytes);
+  d.ended_answer = (id, reason) => {
+    const one = asked.get(id);
     asked.delete(id);
-    if (status) resolve({ status, headers, body, address, isOpen });
-    else reject(new TypeError(`Failed to fetch${reason ? ` (${reason})` : ""}`));
+    one?.end(reason);
   };
-  const request = async (method, address, headers, body, mode) => {
-    // Estes já cá estão.
+  const give = (id) => {
+    if (asked.delete(id)) d.transmit(id, null);
+  };
+  // Põe um pedido a caminho. Responde quando chega o cabeçalho; o corpo vem na corrente.
+  const exchange = (method, address, headers, content, mode, { credentials = "same-origin", redirect = "follow", signal } = {}) => new Promise((resolve, reject) => {
+    const id = ++lastAsk;
+    let control;
+    const stream = new ReadableStream({ start(made) { control = made; }, cancel() { give(id); } });
+    const stop = () => {
+      give(id);
+      reject(signal.reason);
+      control.error(signal.reason);
+    };
+    asked.set(id, {
+      head: (answer) => resolve({ ...answer, stream, id }),
+      data: (bytes) => control.enqueue(bytes),
+      end(reason) {
+        signal?.removeEventListener("abort", stop);
+        if (reason === null) return control.close();
+        const error = new TypeError(`Failed to fetch (${reason})`);
+        reject(error);
+        control.error(error);
+      },
+    });
+    signal?.addEventListener("abort", stop, { once: true });
+    d.ask(id, method, address, [...headers], content, mode, credentials, redirect);
+  });
+  // O mesmo, a contar com os que já cá estão e com o que vai no corpo.
+  const request = async (method, address, headers, body, mode, options) => {
+    const here = (bytes, kind) => ({ status: 200, headers: [["content-type", kind], ["content-length", String(bytes.length)]], address, kind: "basic", stream: streamOf(() => bytes.slice()) });
     if (address.startsWith("data:")) {
       const [, kind, isPacked, text] = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(address) ?? [];
       if (text === undefined) throw new TypeError("Failed to fetch");
-      const bytes = isPacked ? Uint8Array.from(atob(unplus(text.replace(/\+/g, "%2B"))), (letter) => letter.charCodeAt(0)) : d.encode(unplus(text.replace(/\+/g, "%2B")));
-      return { status: 200, headers: [["content-type", kind || "text/plain;charset=US-ASCII"]], body: bytes, address, isOpen: true };
+      const plain = unplus(text.replace(/\+/g, "%2B"));
+      return here(isPacked ? Uint8Array.from(atob(plain), (letter) => letter.charCodeAt(0)) : d.encode(plain), kind || "text/plain;charset=US-ASCII");
     }
     if (address.startsWith("blob:")) {
       const blob = blobs.get(address);
       if (!blob) throw new TypeError("Failed to fetch");
-      return { status: 200, headers: [["content-type", blob.type], ["content-length", String(blob.size)]], body: bytesOf(blob), address, isOpen: true };
+      return here(bytesOf(blob), blob.type);
     }
     const [content, kind] = pack(body);
     if (kind && !headers.has("content-type")) headers.set("content-type", kind);
-    const { promise, resolve, reject } = Promise.withResolvers();
-    asked.set(++lastAsk, { resolve, reject });
-    d.ask(lastAsk, method, address, [...headers], content, mode);
-    return promise;
+    return exchange(method, address, headers, content, mode, options);
+  };
+  const drain = async (stream) => {
+    const pieces = [];
+    for await (const piece of stream) pieces.push(piece);
+    return pieces.length === 1 ? d.bytes(pieces[0]) : bytesOf(new Blob(pieces));
+  };
+  // Para quem quer a resposta toda de uma vez (o som).
+  const download = async (method, address, headers, body, mode) => {
+    const answer = await request(method, address, headers, body, mode);
+    return { ...answer, body: await drain(answer.stream), isOpen: answer.kind === "basic" || answer.kind === "cors" };
+  };
+
+  // Um `multipart/form-data` de volta às suas partes.
+  const unpart = (bytes, wall) => {
+    const all = new FormData();
+    const text = d.decode(bytes, "latin1");
+    const proper = (part) => d.decode(Uint8Array.from(part, (letter) => letter.charCodeAt(0)), "utf-8");
+    for (const part of text.split(`--${wall}`).slice(1, -1)) {
+      const at = part.indexOf("\r\n\r\n");
+      if (at < 0) continue;
+      const head = proper(part.slice(0, at));
+      const content = part.slice(at + 4, -2);
+      const [, name = ""] = /\bname="([^"]*)"/i.exec(head) ?? [];
+      const [, file] = /\bfilename="([^"]*)"/i.exec(head) ?? [];
+      const [, type = ""] = /^content-type:\s*(.*)$/im.exec(head) ?? [];
+      if (file === undefined) all.append(name, proper(content));
+      else all.append(name, new File([Uint8Array.from(content, (letter) => letter.charCodeAt(0))], file, { type }));
+    }
+    return all;
   };
 
   // O que têm em comum um pedido e uma resposta.
   const bodied = (Class) => hide(Class.prototype, {
     async bytes() {
       const mine = own(this);
-      if (mine.isUsed) throw new TypeError("body stream already read");
+      if (this.bodyUsed || mine.body instanceof ReadableStream && mine.body.locked) throw new TypeError("body stream already read");
       mine.isUsed = mine.body !== null;
-      if (!(mine.body instanceof ReadableStream)) {
-        const [body] = pack(mine.body);
-        return body === null ? new Uint8Array(0) : d.bytes(body) ?? d.encode(body);
-      }
-      const pieces = [];
-      for await (const piece of mine.body) pieces.push(piece);
-      return bytesOf(new Blob(pieces));
+      if (mine.body instanceof ReadableStream) return drain(mine.body);
+      if (mine.stream) return drain(mine.stream);
+      const [body] = pack(mine.body);
+      return body === null ? new Uint8Array(0) : d.bytes(body) ?? d.encode(body);
     },
-    get bodyUsed() { return !!own(this).isUsed; },
+    get bodyUsed() {
+      const mine = own(this);
+      const stream = mine.body instanceof ReadableStream ? mine.body : mine.stream;
+      return !!mine.isUsed || !!stream && isRead(stream);
+    },
     get body() {
       const mine = own(this);
       if (mine.body === null || mine.body instanceof ReadableStream) return mine.body;
-      return (mine.stream ??= streamOf(() => this.bytes()));
+      return (mine.stream ??= streamOf(async () => {
+        const [body] = pack(mine.body);
+        return d.bytes(body) ?? d.encode(body);
+      }));
     },
     async arrayBuffer() { return (await this.bytes()).slice().buffer; },
     async text() { return d.decode(await this.bytes(), "utf-8").replace(/^\ufeff/, ""); },
     async json() { return JSON.parse(await this.text()); },
     async blob() { return new Blob([await this.bytes()], { type: this.headers.get("content-type") ?? "" }); },
     async formData() {
+      const kind = this.headers.get("content-type") ?? "";
+      const [, wall] = /^multipart\/form-data;.*\bboundary="?([^";]+)"?/i.exec(kind) ?? [];
+      if (wall) return unpart(await this.bytes(), wall);
+      if (!/^application\/x-www-form-urlencoded/i.test(kind)) throw new TypeError("Could not parse content as FormData.");
       const all = new FormData();
       for (const [name, value] of new URLSearchParams(await this.text())) all.append(name, value);
       return all;
     },
   });
+  // Um corpo para mais um: uma corrente parte-se em duas iguais.
+  const share = (thing) => {
+    if (thing.bodyUsed) throw new TypeError("Body is already used");
+    const mine = own(thing);
+    if (!(mine.body instanceof ReadableStream)) return mine.body;
+    const [kept, other] = mine.body.tee();
+    mine.body = kept;
+    return other;
+  };
   class Request {
     constructor(from, options = {}) {
       const old = from instanceof Request ? from : {};
       this.url = old.url ?? absolute(from);
       if (this.url === null) throw new TypeError(`Failed to parse URL from ${from}`);
-      this.method = String(options.method ?? old.method ?? "GET").toUpperCase();
+      this.method = String(options.method ?? old.method ?? "GET");
+      if (/^(delete|get|head|options|post|put)$/i.test(this.method)) this.method = this.method.toUpperCase();
       this.headers = new Headers(options.headers ?? old.headers);
       this.signal = options.signal ?? old.signal ?? new AbortSignal();
       const usual = { mode: "cors", credentials: "same-origin", cache: "default", redirect: "follow", referrer: "about:client", integrity: "", keepalive: false };
       for (const name in usual) this[name] = options[name] ?? old[name] ?? usual[name];
       own(this).body = options.body ?? (from instanceof Request ? own(from).body : null);
       if (own(this).body !== null && ["GET", "HEAD"].includes(this.method)) throw new TypeError("Request with GET/HEAD method cannot have body.");
+      const [content, kind] = own(this).body instanceof ReadableStream ? [] : pack(own(this).body);
+      // O corpo fica já embrulhado, para a fronteira das partes ser a que o cabeçalho diz.
+      if (own(this).body instanceof FormData) own(this).body = content;
+      if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind);
     }
-    clone() { return new Request(this); }
+    clone() { return new Request(this.url, { ...this, headers: this.headers, body: share(this) }); }
   }
   bodied(Request);
   const PHRASES = {
-    200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+    101: "Switching Protocols", 200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
     405: "Method Not Allowed", 409: "Conflict", 410: "Gone", 422: "Unprocessable Entity", 429: "Too Many Requests", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable",
   };
   class Response {
     constructor(body = null, { status = 200, statusText = "", headers } = {}) {
       assign(this, { status, statusText, headers: new Headers(headers), url: "", type: "default", redirected: false });
-      const kind = body instanceof ReadableStream ? null : pack(body)[1];
+      const [content, kind] = body instanceof ReadableStream ? [] : pack(body);
+      if (body instanceof FormData) body = content;
       if (kind && !this.headers.has("content-type")) this.headers.set("content-type", kind);
       own(this).body = body;
     }
@@ -658,23 +676,23 @@
     static redirect(link, status = 302) { return new Response(null, { status, headers: { location: absolute(link) } }); }
     get ok() { return this.status >= 200 && this.status < 300; }
     clone() {
-      if (this.bodyUsed) throw new TypeError("Response body is already used");
       const { url, type, redirected } = this;
-      return assign(new Response(own(this).body, this), { url, type, redirected });
+      return assign(new Response(share(this), this), { url, type, redirected });
     }
   }
   bodied(Response);
   const fetch = async (from, options) => {
     const wanted = new Request(from, options);
-    const { signal, url } = wanted;
+    const { signal, url, method, mode, credentials, redirect } = wanted;
     signal.throwIfAborted();
-    const { promise: stopped, reject } = Promise.withResolvers();
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     const body = own(wanted).body instanceof ReadableStream ? await wanted.bytes() : own(wanted).body;
-    const answer = await Promise.race([request(wanted.method, url, wanted.headers, body, wanted.mode), stopped]);
-    const { status, headers, address } = answer;
-    const made = new Response([204, 205, 304].includes(status) ? null : answer.body, { status, statusText: PHRASES[status] ?? "", headers });
-    return assign(made, { url: address, type: [location.origin, "null"].includes(URL.parse(address)?.origin) ? "basic" : "cors", redirected: address !== url.split("#")[0] });
+    const answer = await request(method, url, wanted.headers, body, mode, { credentials, redirect, signal });
+    const { status, headers, address, kind, stream } = answer;
+    const isEmpty = !status || method === "HEAD" || [204, 205, 304].includes(status);
+    // Sem corpo para ler, o resto do pedido não interessa a ninguém.
+    const made = new Response(isEmpty ? null : stream, { status, statusText: PHRASES[status] ?? "", headers });
+    const isPlace = address !== url.split("#")[0];
+    return assign(made, { url: address, type: kind, redirected: isPlace });
   };
 
   class XMLHttpRequestEventTarget extends EventTarget {}
@@ -686,6 +704,7 @@
     #answer = null;
     #kind;
     #turn = 0;
+    #stopper = null;
     upload = new XMLHttpRequestEventTarget();
     readyState = 0;
     status = 0;
@@ -701,6 +720,7 @@
     #check() { if (this.readyState !== 1) throw failure("InvalidStateError", "The object's state must be OPENED."); }
     open(method, address) {
       this.#turn++;
+      this.#stopper?.abort();
       this.#method = String(method).toUpperCase();
       this.#address = absolute(address);
       if (this.#address === null) throw failure("SyntaxError", "Invalid URL");
@@ -717,28 +737,42 @@
     async send(body = null) {
       this.#check();
       const turn = this.#turn;
+      const stopper = (this.#stopper = new AbortController());
       send(this, new ProgressEvent("loadstart"));
       if (this.timeout > 0) later(() => { if (turn === this.#turn && this.readyState !== 4) this.#fail("timeout"); }, this.timeout);
-      let answer;
+      const pieces = [];
+      let loaded = 0;
+      let size;
       try {
-        answer = await request(this.#method, this.#address, this.#headers, ["GET", "HEAD"].includes(this.#method) ? null : body, "cors");
+        const answer = await request(this.#method, this.#address, this.#headers, ["GET", "HEAD"].includes(this.#method) ? null : body, "cors",
+          { credentials: this.withCredentials ? "include" : "same-origin", signal: stopper.signal });
+        if (turn !== this.#turn) return;
+        const headers = new Headers(answer.headers);
+        this.#answer = { headers, pieces, body: null };
+        assign(this, { status: answer.status, statusText: PHRASES[answer.status] ?? "", responseURL: answer.address });
+        const total = headers.has("content-encoding") ? 0 : Number(headers.get("content-length") ?? 0);
+        size = () => ({ loaded, total, lengthComputable: total > 0 });
+        this.#move(2);
+        for await (const piece of answer.stream) {
+          if (turn !== this.#turn) return;
+          pieces.push(piece);
+          loaded += piece.length;
+          this.#answer.body = null;
+          this.#move(3);
+          send(this, new ProgressEvent("progress", size()));
+        }
       } catch {
         if (turn === this.#turn) this.#fail("error");
         return;
       }
       if (turn !== this.#turn) return;
-      this.#answer = { headers: new Headers(answer.headers), body: answer.body };
-      assign(this, { status: answer.status, statusText: PHRASES[answer.status] ?? "", responseURL: answer.address });
-      const size = { loaded: answer.body.length, total: answer.body.length, lengthComputable: true };
-      this.#move(2);
-      this.#move(3);
-      send(this, new ProgressEvent("progress", size));
       this.#move(4);
-      send(this, new ProgressEvent("load", size));
-      send(this, new ProgressEvent("loadend", size));
+      send(this, new ProgressEvent("load", size()));
+      send(this, new ProgressEvent("loadend", size()));
     }
     #fail(type) {
       this.#turn++;
+      this.#stopper?.abort();
       this.#answer = null;
       this.status = 0;
       this.#move(4);
@@ -751,15 +785,25 @@
     }
     getResponseHeader(name) { return this.#answer?.headers.get(name) ?? null; }
     getAllResponseHeaders() { return this.#answer ? [...this.#answer.headers].map(([name, value]) => `${name}: ${value}\r\n`).join("") : ""; }
-    get responseText() { return this.#answer ? d.decode(this.#answer.body, "utf-8").replace(/^\ufeff/, "") : ""; }
+    // Os bocados juntam-se só quando alguém os quer ver.
+    #all() {
+      const answer = this.#answer;
+      if (!answer.body) {
+        answer.body = answer.pieces.length === 1 ? answer.pieces[0] : bytesOf(new Blob(answer.pieces));
+        answer.pieces.length = 0;
+        answer.pieces.push(answer.body);
+      }
+      return answer.body;
+    }
+    get responseText() { return this.#answer ? d.decode(this.#all(), "utf-8").replace(/^\ufeff/, "") : ""; }
     get responseXML() { return this.#answer ? new DOMParser().parseFromString(this.responseText) : null; }
     get response() {
       if (!this.responseType || this.responseType === "text") return this.responseText;
       if (this.readyState !== 4 || !this.#answer) return null;
       switch (this.responseType) {
         case "json": try { return JSON.parse(this.responseText); } catch { return null; }
-        case "arraybuffer": return this.#answer.body.slice().buffer;
-        case "blob": return new Blob([this.#answer.body], { type: this.#kind ?? this.getResponseHeader("content-type") ?? "" });
+        case "arraybuffer": return this.#all().slice().buffer;
+        case "blob": return new Blob([this.#all()], { type: this.#kind ?? this.getResponseHeader("content-type") ?? "" });
         default: return this.responseXML;
       }
     }

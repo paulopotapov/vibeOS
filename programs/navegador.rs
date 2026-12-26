@@ -98,6 +98,10 @@ mod reader;
 mod reels;
 #[path = "navegador/scripts.rs"]
 mod scripts;
+#[path = "navegador/transfers.rs"]
+mod transfers;
+#[path = "navegador/decode.rs"]
+mod decode;
 #[path = "navegador/selector.rs"]
 mod selector;
 #[path = "navegador/sheets.rs"]
@@ -502,8 +506,8 @@ struct Watched<'a, 'b> {
     shown: u64,
 }
 
-/// Quantas ligações ficam abertas à espera de mais pedidos. Um programa pode ter oito.
-const CONNECTIONS: usize = 4;
+/// Quantas ligações ficam abertas à espera de mais pedidos. Um programa pode ter vinte e quatro.
+const CONNECTIONS: usize = 6;
 
 /// Desistiram a meio.
 const GAVE_UP: i64 = abi::INTERRUPTED;
@@ -1220,11 +1224,22 @@ impl Browser {
         self.request(url, request, errand)
     }
 
-    fn request(&mut self, url: Url, request: http::Request<'_>, errand: Errand) -> Result<(Url, Response), http::Error<i64>> {
+    fn request(&mut self, url: Url, mut request: http::Request<'_>, errand: Errand) -> Result<(Url, Response), http::Error<i64>> {
+        self.session.cookies.date = system::date();
+        self.session.cookies.top = transfers::site_of(if let (Place::Web(here), false) = (&self.page.place, errand == Errand::Page) { here } else { &url });
+        let is_get = request.method == "GET";
+        if let Some(response) = self.session.cached(&url).filter(|_| is_get) {
+            return Ok((url, response));
+        }
+        request.headers.push((String::from("Accept-Encoding"), String::from(decode::ACCEPTED)));
+        if errand == Errand::Page && transfers::is_trusted(&url) {
+            let navigation = [("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"), ("Sec-Fetch-User", "?1")];
+            request.headers.extend(navigation.map(|(name, value)| (String::from(name), String::from(value))));
+        }
         let window = RefCell::new(&mut self.window);
         let impatience = if errand == Errand::Shy { 2 } else { 1 };
         self.session.now = system::time();
-        request.send(url, &mut self.session, |url, old| {
+        let (url, mut response) = request.send(url, &mut self.session, |url, old| {
             let connection = match old {
                 Some(old) => old.with_impatience(impatience),
                 None => Connection::open_impatiently(&url.host, url.port, url.secure, impatience)?,
@@ -1232,7 +1247,14 @@ impl Browser {
             let mut watched = Watched { errand, connection, window: &window, received: 0, shown: system::time() };
             watched.look()?;
             Ok(watched)
-        })
+        })?;
+        if let Some(decoder) = response.header("content-encoding").and_then(decode::Decoder::for_encoding).filter(|_| !response.body.is_empty()) {
+            response.body = decoder.whole(&response.body).ok_or(http::Error::BadAnswer)?;
+        }
+        if is_get {
+            self.session.remember(&url, &response);
+        }
+        Ok((url, response))
     }
 
     fn load(&mut self, mut url: Url, form: Option<&str>) -> Result<(Url, Response), http::Error<i64>> {

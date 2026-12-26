@@ -118,6 +118,12 @@ impl<'a> Reader<'a> {
         Some(symbol.into())
     }
 
+    /// Quantos bits já se leram.
+    #[allow(dead_code)] // Só para o que chega aos bocados.
+    pub fn consumed(&self) -> usize {
+        self.at * 8 - self.count as usize
+    }
+
     /// Salta o que falta do byte em que vai.
     pub fn finish_byte(&mut self) {
         self.take(self.count % 8);

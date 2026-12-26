@@ -30,7 +30,9 @@ const DOM: &str = concat!(
     include_str!("dom/fonts.js"),
     include_str!("dom/document.js"),
     include_str!("dom/motion.js"),
+    include_str!("dom/streams.js"),
     include_str!("dom/network.js"),
+    include_str!("dom/sockets.js"),
     include_str!("dom/audio.js"),
     include_str!("dom/window.js"),
 );
@@ -40,6 +42,21 @@ const NODE: u8 = 1;
 const MAX_STORED: usize = 1 << 20;
 
 /// Como se pede uma coisa que pode ser de outro site.
+/// Um pedido de dados a um site, como a página o fez.
+#[derive(Debug, PartialEq)]
+pub struct Job {
+    pub id: f64,
+    pub method: String,
+    pub address: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub manner: Manner,
+    /// 0 nunca vão cookies, 1 só para o próprio site, 2 sempre.
+    pub credentials: u8,
+    /// 0 segue-se, 1 é um erro, 2 diz-se à página.
+    pub redirect: u8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Manner {
     /// Só vem se o outro site deixar.
@@ -48,13 +65,19 @@ pub enum Manner {
     Blind,
     /// É para um leitor de som: ouve-se sempre, e a página sabe se lhe pode mexer.
     Sound,
+    /// Só o próprio site.
+    Same,
+    /// Um `WebSocket`.
+    Socket,
 }
 
 /// Coisas que um programa pede e só o navegador pode fazer, quando o programa parar.
 #[derive(Debug, PartialEq)]
 pub enum Wish {
     /// Pedir dados a um site. A resposta vai com o mesmo número.
-    Ask { id: f64, method: String, address: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, manner: Manner },
+    Ask(Job),
+    /// Bytes para mandar por um `WebSocket`, ou, sem eles, desistir do pedido.
+    Wire { id: f64, data: Option<Vec<u8>> },
     Open { address: String, is_new: bool },
     Submit { form: usize, pressed: Option<usize> },
     /// Correr um `<script>` que acabou de entrar na página.
@@ -676,7 +699,7 @@ const PLACES: library::Methods<'static> = &[
 ];
 
 const OUTSIDE: library::Methods<'static> = &[
-    ("ask", 6, |machine, call| {
+    ("ask", 8, |machine, call| {
         let (id, method, address) = (machine.number_argument(call, 0)?, text(machine, call, 1)?, text(machine, call, 2)?);
         let headers = machine.argument(call, 3);
         let mut pairs = Vec::new();
@@ -694,9 +717,28 @@ const OUTSIDE: library::Methods<'static> = &[
         let manner = match &machine.text_argument(call, 5)?.show()[..] {
             "no-cors" => Manner::Blind,
             "sound" => Manner::Sound,
+            "same-origin" => Manner::Same,
+            "websocket" => Manner::Socket,
             _ => Manner::Open,
         };
-        world(machine).wishes.push(Wish::Ask { id, method, address, headers: pairs, body, manner });
+        let credentials = match &machine.text_argument(call, 6)?.show()[..] {
+            "omit" => 0,
+            "include" => 2,
+            _ => 1,
+        };
+        let redirect = match &machine.text_argument(call, 7)?.show()[..] {
+            "error" => 1,
+            "manual" => 2,
+            _ => 0,
+        };
+        world(machine).wishes.push(Wish::Ask(Job { id, method, address, headers: pairs, body, manner, credentials, redirect }));
+        Ok(Value::Undefined)
+    }),
+    ("transmit", 2, |machine, call| {
+        let id = machine.number_argument(call, 0)?;
+        let data = machine.argument(call, 1);
+        let data = machine.read_bytes(&data);
+        world(machine).wishes.push(Wish::Wire { id, data });
         Ok(Value::Undefined)
     }),
     ("open", 2, |machine, call| {

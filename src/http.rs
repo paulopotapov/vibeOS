@@ -97,6 +97,11 @@ pub trait Stream {
     fn is_cut(_: &Self::Error) -> bool {
         false
     }
+
+    /// Este erro quer dizer só que ainda não há nada para ler?
+    fn is_pending(_: &Self::Error) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,7 +141,12 @@ impl Response {
 
 /// O que os sites pediram para lhes lembrarmos. Só dura enquanto isto existir.
 #[derive(Default)]
-pub struct Cookies(Vec<Cookie>);
+pub struct Cookies {
+    all: Vec<Cookie>,
+    /// Os segundos desde 1970, e o site da página que se está a ver. Quem usa isto é que os diz.
+    pub date: u64,
+    pub top: String,
+}
 
 struct Cookie {
     /// De que site é, e se também vale para o que está por baixo dele.
@@ -148,6 +158,12 @@ struct Cookie {
     hidden: bool,
     name: String,
     value: String,
+    /// Só vai a pedidos vindos de outro site se disser `SameSite=None`.
+    anywhere: bool,
+    /// Quando deixa de valer, em segundos desde 1970.
+    until: Option<u64>,
+    /// Os `Partitioned` ficam presos ao site em que se estava quando chegaram.
+    partition: Option<String>,
 }
 
 const MAX_COOKIES: usize = 300;
@@ -167,8 +183,11 @@ impl Cookies {
             hidden: false,
             name: name.trim().to_string(),
             value: value.trim().to_string(),
+            anywhere: false,
+            until: None,
+            partition: None,
         };
-        let mut gone = false;
+        let (mut age, mut expires, mut has_root) = (None, None, false);
         for part in parts {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             match &key.trim().to_ascii_lowercase()[..] {
@@ -180,49 +199,66 @@ impl Cookies {
                     }
                     (cookie.host, cookie.below) = (domain, true);
                 }
-                "path" if value.starts_with('/') => cookie.path = value.to_string(),
+                "path" if value.starts_with('/') => {
+                    cookie.path = value.to_string();
+                    has_root = value == "/";
+                }
                 "secure" => cookie.secure = true,
                 "httponly" => cookie.hidden = true,
-                "max-age" => gone = value.trim().parse::<i64>().is_ok_and(|age| age <= 0),
+                "samesite" => cookie.anywhere = value.trim().eq_ignore_ascii_case("none"),
+                "partitioned" => cookie.partition = Some(self.top.clone()),
+                "max-age" => age = value.trim().parse::<i64>().ok(),
+                "expires" => expires = date_of(value),
                 _ => {}
             }
         }
-        if cookie.secure && !url.secure || cookie.name.len() + cookie.value.len() > 4096 {
+        cookie.until = match age {
+            Some(age) => Some(if age <= 0 { 0 } else { self.date.saturating_add(age as u64) }),
+            None => expires,
+        };
+        // Os nomes com estes começos prometem de onde vieram, e tem de ser verdade.
+        let is_false = cookie.name.starts_with("__Secure-") && !cookie.secure
+            || cookie.name.starts_with("__Host-") && !(cookie.secure && !cookie.below && has_root)
+            || (cookie.anywhere || cookie.partition.is_some()) && !cookie.secure;
+        if is_false || cookie.secure && !url.secure || cookie.name.len() + cookie.value.len() > 4096 {
             return;
         }
-        let same = |old: &Cookie| (&old.name, &old.host, &old.path) == (&cookie.name, &cookie.host, &cookie.path);
-        if !from_server && (cookie.hidden || self.0.iter().any(|old| old.hidden && same(old))) {
+        let same = |old: &Cookie| (&old.name, &old.host, &old.path, &old.partition) == (&cookie.name, &cookie.host, &cookie.path, &cookie.partition);
+        if !from_server && (cookie.hidden || self.all.iter().any(|old| old.hidden && same(old))) {
             return;
         }
-        self.0.retain(|old| !same(old));
-        if !gone {
-            if self.0.len() == MAX_COOKIES {
-                self.0.remove(0);
+        self.all.retain(|old| !same(old));
+        if cookie.until.is_none_or(|until| until > self.date) {
+            if self.all.len() == MAX_COOKIES {
+                self.all.remove(0);
             }
-            self.0.push(cookie);
+            self.all.push(cookie);
         }
     }
 
     /// O que se manda a este site.
-    fn header(&self, url: &Url) -> String {
-        let all = self.pairs(url, true);
+    fn header(&self, url: &Url, cross_site: bool) -> String {
+        let all = self.pairs(url, true, cross_site);
         if all.is_empty() { String::new() } else { alloc::format!("Cookie: {all}\r\n") }
     }
 
     /// O que os programas de uma página deste site podem ver.
     #[allow(dead_code)] // Só o navegador os corre.
     pub fn shown(&self, url: &Url) -> String {
-        self.pairs(url, false)
+        self.pairs(url, false, false)
     }
 
-    fn pairs(&self, url: &Url, with_hidden: bool) -> String {
+    fn pairs(&self, url: &Url, with_hidden: bool, cross_site: bool) -> String {
         let path = url.path.split('?').next().unwrap_or("/");
         let good = |cookie: &&Cookie| {
             let inside = path.strip_prefix(&cookie.path[..]).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || cookie.path.ends_with('/'));
             let here = if cookie.below { is_below(&url.host, &cookie.host) } else { url.host == cookie.host };
             here && inside && (url.secure || !cookie.secure) && (with_hidden || !cookie.hidden)
+                && (!cross_site || cookie.anywhere)
+                && cookie.until.is_none_or(|until| until > self.date)
+                && cookie.partition.as_ref().is_none_or(|top| *top == self.top)
         };
-        let all: Vec<String> = self.0.iter().filter(good).map(|cookie| alloc::format!("{}={}", cookie.name, cookie.value)).collect();
+        let all: Vec<String> = self.all.iter().filter(good).map(|cookie| alloc::format!("{}={}", cookie.name, cookie.value)).collect();
         all.join("; ")
     }
 }
@@ -244,7 +280,13 @@ pub struct Session<C> {
     /// Quantas ligações podem ficar abertas.
     most: usize,
     idle: Vec<Idle<C>>,
+    /// O que os sites disseram que nunca muda, por endereço.
+    #[allow(dead_code)] // Só o navegador.
+    cache: Vec<(String, Response)>,
 }
+
+#[allow(dead_code)] // Só o navegador.
+const MAX_CACHE: usize = 24 << 20;
 
 /// Quanto tempo se confia numa ligação parada. Os servidores costumam desligar ao fim de
 /// pouco mais.
@@ -252,16 +294,43 @@ const IDLE_MS: u64 = 15_000;
 
 impl<C> Session<C> {
     pub fn new(most: usize) -> Self {
-        Self { cookies: Cookies::default(), now: 0, most, idle: Vec::new() }
+        Self { cookies: Cookies::default(), now: 0, most, idle: Vec::new(), cache: Vec::new() }
     }
 
-    fn take(&mut self, url: &Url) -> Option<C> {
+    #[allow(dead_code)] // Só o navegador.
+    /// Uma resposta que já se tinha e que não muda.
+    pub fn cached(&self, url: &Url) -> Option<Response> {
+        let address = url.show();
+        self.cache.iter().find(|(other, _)| *other == address).map(|(_, response)| response.clone())
+    }
+
+    #[allow(dead_code)] // Só o navegador.
+    pub fn remember(&mut self, url: &Url, response: &Response) {
+        let lasts = response.header("cache-control").is_some_and(|all| all.split(',').any(|one| one.trim().eq_ignore_ascii_case("immutable")));
+        // O que traz chaves ou depende de quem pede não se guarda.
+        let is_own = response.header("set-cookie").is_some() || response.header("vary").is_some_and(|vary| !vary.trim().eq_ignore_ascii_case("accept-encoding"));
+        if !lasts || is_own || response.status != 200 || response.body.len() > MAX_CACHE / 4 {
+            return;
+        }
+        let address = url.show();
+        self.cache.retain(|(other, _)| *other != address);
+        let mut size: usize = self.cache.iter().map(|(_, old)| old.body.len()).sum();
+        while size + response.body.len() > MAX_CACHE {
+            size -= self.cache.remove(0).1.body.len();
+        }
+        self.cache.push((address, response.clone()));
+    }
+
+    pub fn take(&mut self, url: &Url) -> Option<C> {
         self.idle.retain(|idle| self.now.saturating_sub(idle.since) < IDLE_MS);
         let fits = |idle: &Idle<C>| (idle.secure, &idle.host[..], idle.port) == (url.secure, &url.host[..], url.port);
         self.idle.iter().position(fits).map(|index| self.idle.remove(index).connection)
     }
 
-    fn keep(&mut self, url: &Url, connection: C) {
+    pub fn keep(&mut self, url: &Url, connection: C) {
+        if self.most == 0 {
+            return;
+        }
         if self.idle.len() == self.most {
             self.idle.remove(0);
         }
@@ -298,6 +367,8 @@ pub struct Request<'a> {
     pub headers: Vec<(String, String)>,
     pub body: &'a [u8],
     pub cookies: Share,
+    /// Vem de uma página de outro site: só vão os cookies que o aceitam.
+    pub cross_site: bool,
 }
 
 /// Com quem se partilham os cookies.
@@ -313,12 +384,13 @@ pub enum Share {
 
 impl Default for Request<'_> {
     fn default() -> Self {
-        Self { method: "GET", headers: Vec::new(), body: &[], cookies: Share::Always }
+        Self { method: "GET", headers: Vec::new(), body: &[], cookies: Share::Always, cross_site: false }
     }
 }
 
 impl Request<'_> {
-    fn write<C>(&self, url: &Url, session: &Session<C>) -> Vec<u8> {
+    /// Os bytes que vão para o servidor.
+    pub fn write<C>(&self, url: &Url, session: &Session<C>) -> Vec<u8> {
         let usual = url.port == if url.secure { 443 } else { 80 };
         let port = if usual { String::new() } else { alloc::format!(":{}", url.port) };
         let mut head = alloc::format!("{} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n", self.method, url.path, url.host);
@@ -334,7 +406,7 @@ impl Request<'_> {
             head.push_str(&alloc::format!("{name}: {value}\r\n"));
         }
         if self.cookies != Share::Never {
-            head.push_str(&session.cookies.header(url));
+            head.push_str(&session.cookies.header(url, self.cross_site));
         }
         if !self.body.is_empty() || !matches!(self.method, "GET" | "HEAD" | "OPTIONS") {
             head.push_str(&alloc::format!("Content-Length: {}\r\n", self.body.len()));
@@ -380,8 +452,7 @@ impl Request<'_> {
                         }
                     }
                     url = next;
-                    // Só o 307 e o 308 querem tudo outra vez.
-                    if response.status <= 303 && self.method != "HEAD" {
+                    if turns_to_get(response.status, self.method) {
                         (self.method, self.body) = ("GET", &[]);
                         self.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
                     }
@@ -609,4 +680,185 @@ fn punycode(name: &str, out: &mut String) -> Option<()> {
         code += 1;
     }
     Some(())
+}
+
+/// Depois deste redirecionamento o pedido passa a ser um `GET` sem nada lá dentro? O 303
+/// sempre; o 301 e o 302 só a um `POST`; o 307 e o 308 querem tudo outra vez.
+pub fn turns_to_get(status: u16, method: &str) -> bool {
+    status == 303 && method != "HEAD" || matches!(status, 301 | 302) && method == "POST"
+}
+
+/// "Wed, 21 Oct 2015 07:28:00 GMT" em segundos desde 1970.
+fn date_of(text: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let (mut day, mut month, mut year, mut time) = (None, None, None, 0u64);
+    for word in text.split([' ', '-', ',']).filter(|word| !word.is_empty()) {
+        if word.contains(':') {
+            time = word.split(':').fold(0, |all, part| all * 60 + part.parse::<u64>().unwrap_or(0).min(60));
+        } else if let Ok(number) = word.parse::<u64>() {
+            if day.is_none() && number <= 31 {
+                day = Some(number);
+            } else {
+                year = Some(match number { 0..=69 => number + 2000, 70..=99 => number + 1900, _ => number });
+            }
+        } else if let Some(at) = word.get(..3).and_then(|start| MONTHS.iter().position(|month| start.eq_ignore_ascii_case(month))) {
+            month = Some(at as u64 + 1);
+        }
+    }
+    let (day, month, year) = (day?, month?, year?.clamp(1601, 9999));
+    // Os dias desde 1970 contam-se com o ano a começar em março.
+    let year = year - u64::from(month <= 2);
+    let turn = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + turn;
+    Some(days.saturating_sub(719_468) * 86_400 + time)
+}
+
+#[allow(dead_code)] // Só o navegador.
+/// Uma resposta que vai chegando: dá-se-lhe o que vier, e ela separa o cabeçalho do corpo.
+#[derive(Default)]
+pub struct Incoming {
+    data: Vec<u8>,
+    state: Part,
+    is_head: bool,
+    pub response: Response,
+    /// Já se leu o cabeçalho todo.
+    pub has_head: bool,
+    pub is_done: bool,
+    /// Acabou de maneira que a ligação serve para outro pedido.
+    pub is_reusable: bool,
+}
+
+#[allow(dead_code)] // Só o navegador.
+#[derive(Default, Clone, Copy)]
+enum Part {
+    #[default]
+    Status,
+    Headers,
+    Body(usize),
+    Size,
+    Chunk(usize),
+    AfterChunk,
+    Trailer,
+    Rest,
+}
+
+#[allow(dead_code)] // Só o navegador.
+/// Veio algo que não se percebe.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Garbled;
+
+#[allow(dead_code)] // Só o navegador.
+impl Incoming {
+    pub fn new(is_head: bool) -> Self {
+        Self { is_head, ..Default::default() }
+    }
+
+    /// Junta o que chegou. O que for do corpo vai para `body`.
+    pub fn push(&mut self, data: &[u8], body: &mut Vec<u8>) -> Result<(), Garbled> {
+        self.data.extend_from_slice(data);
+        let mut at = 0;
+        while !self.is_done {
+            let rest = &self.data[at..];
+            if let Part::Body(left) | Part::Chunk(left) = self.state {
+                let part = rest.len().min(left);
+                body.extend_from_slice(&rest[..part]);
+                at += part;
+                match self.state {
+                    Part::Body(_) if part == left => self.finish(at),
+                    Part::Body(_) => self.state = Part::Body(left - part),
+                    _ if part == left => self.state = Part::AfterChunk,
+                    _ => self.state = Part::Chunk(left - part),
+                }
+                if part < left {
+                    break;
+                }
+                continue;
+            }
+            if matches!(self.state, Part::Rest) {
+                body.extend_from_slice(rest);
+                at = self.data.len();
+                break;
+            }
+            let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
+                if rest.len() > MAX_HEADERS {
+                    return Err(Garbled);
+                }
+                break;
+            };
+            let line = String::from_utf8_lossy(&rest[..end]).trim_end_matches('\r').to_string();
+            at += end + 1;
+            match self.state {
+                Part::Status => {
+                    let mut words = line.split_whitespace();
+                    let version = words.next().filter(|version| version.starts_with("HTTP/1.")).ok_or(Garbled)?;
+                    self.is_reusable = version == "HTTP/1.1";
+                    self.response.status = words.next().and_then(|status| status.parse().ok()).ok_or(Garbled)?;
+                    self.response.headers.clear();
+                    self.state = Part::Headers;
+                }
+                Part::Headers if !line.is_empty() => {
+                    if self.response.headers.len() > 500 || line.len() > MAX_HEADERS {
+                        return Err(Garbled);
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        self.response.headers.push((name.trim().to_string(), value.trim().to_string()));
+                    }
+                }
+                Part::Headers => self.begin_body(at)?,
+                Part::Size => {
+                    let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| Garbled)?;
+                    self.state = if size == 0 { Part::Trailer } else { Part::Chunk(size) };
+                }
+                Part::AfterChunk if line.is_empty() => self.state = Part::Size,
+                Part::AfterChunk => return Err(Garbled),
+                Part::Trailer if line.is_empty() => self.finish(at),
+                _ => {}
+            }
+        }
+        self.data.drain(..at);
+        Ok(())
+    }
+
+    fn finish(&mut self, at: usize) {
+        self.is_done = true;
+        self.is_reusable &= at == self.data.len();
+    }
+
+    fn begin_body(&mut self, at: usize) -> Result<(), Garbled> {
+        let status = self.response.status;
+        // Os 1xx são avisos, menos o que muda de conversa.
+        if status < 200 && status != 101 {
+            self.state = Part::Status;
+            return Ok(());
+        }
+        self.has_head = true;
+        let response = &self.response;
+        let says = |name: &str, what: &str| response.header(name).is_some_and(|value| value.to_ascii_lowercase().contains(what));
+        self.is_reusable &= !says("connection", "close");
+        if status == 101 {
+            self.state = Part::Rest;
+            self.is_reusable = false;
+        } else if self.is_head || matches!(status, 204 | 304) {
+            self.finish(at);
+        } else if says("transfer-encoding", "chunked") {
+            self.state = Part::Size;
+        } else if let Some(length) = response.header("content-length") {
+            match length.parse().map_err(|_| Garbled)? {
+                0 => self.finish(at),
+                length => self.state = Part::Body(length),
+            }
+        } else {
+            self.state = Part::Rest;
+            self.is_reusable = false;
+        }
+        Ok(())
+    }
+
+    /// Desligaram. Verdadeiro se era assim que a resposta acabava.
+    pub fn end(&mut self) -> bool {
+        self.is_reusable = false;
+        // Há quem desligue sem a linha vazia do fim.
+        self.is_done |= self.has_head && matches!(self.state, Part::Rest | Part::Trailer);
+        self.is_done
+    }
 }
