@@ -1651,7 +1651,8 @@ impl<'a> Layouter<'a> {
             if is_wide && !matches!(kid.content, Content::Picture(_)) {
                 room.own_width = Some(hold(width - margin[1] - margin[3], own, &own.width, Some(width), edges.across()));
             }
-            if let Some(basis) = whole_size(own, &own.basis, height, edges.down()).filter(|basis| *basis > 0) {
+            // Com a altura sabida, partir de nada (`flex: 1`) também é partir de algum lado.
+            if let Some(basis) = whole_size(own, &own.basis, height, edges.down()).filter(|basis| *basis > 0 || height.is_some()) {
                 let one = self.block(kid, &room, None);
                 let h = hold(basis.max(if own.overflow.1 == Overflow::Visible { one.h } else { 0 }), own, &own.height, height, edges.down());
                 let one = self.stretch(kid, one, h, &room);
@@ -1680,6 +1681,21 @@ impl<'a> Layouter<'a> {
             }
             all = grown;
             free -= given;
+        }
+        // Se não cabem, encolhem as que deslizam: são as que podem ficar menores do que têm.
+        let shrinks = |kid: &Shape| if kid.look.overflow.1 == Overflow::Visible { 0.0 } else { kid.look.shrink };
+        let weight: f32 = all.iter().map(|(kid, _, one, _)| shrinks(kid) * one.h as f32).sum();
+        if free < 0 && height.is_some() && weight > 0.0 {
+            let lack = -free as f32;
+            let mut shrunk = Vec::with_capacity(count);
+            for (kid, margin, one, room) in all {
+                let down = Edges::new(&kid.look, width).down();
+                let less = dots(lack * shrinks(kid) * one.h as f32 / weight);
+                let h = hold(one.h - less, &kid.look, &kid.look.height, height, down).max(down);
+                free += one.h - h;
+                shrunk.push((kid, margin, self.stretch(kid, one, h, &room), room));
+            }
+            all = shrunk;
         }
         let autos = all.iter().map(|(kid, ..)| [0, 2].iter().filter(|side| is_auto(&kid.look.margin[**side])).count() as i32).sum::<i32>();
         let auto = if autos > 0 && free > 0 { free / autos } else { 0 };
