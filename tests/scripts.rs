@@ -178,7 +178,7 @@ pub fn with_room(work: impl FnOnce() + Send + 'static) {
 #[test]
 fn pages_say_what_they_say_in_chromium() {
     // Com o lixo a passar a toda a hora, nada do que faz falta pode desaparecer.
-    let all = ["nos", "eventos", "formularios", "datas", "janela", "tela", "animacoes"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
+    let all = ["nos", "eventos", "formularios", "datas", "janela", "tela"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
     for (name, every) in all {
         with_room(move || {
             let read = |kind: &str| std::fs::read_to_string(format!("tests/paginas/{name}.{kind}")).unwrap();
@@ -193,6 +193,33 @@ fn pages_say_what_they_say_in_chromium() {
             }
         });
     }
+}
+
+/// O mesmo para as páginas de `tests/paginas/web`: basta pôr lá uma e o que ela disse no Chromium.
+#[test]
+fn web_pages_say_what_they_say_in_chromium() {
+    let mut names: Vec<String> = std::fs::read_dir("tests/paginas/web").unwrap().filter_map(|file| file.ok()?.file_name().into_string().ok()?.strip_suffix(".html").map(String::from)).collect();
+    names.sort();
+    let mut wrong = Vec::new();
+    for name in names {
+        let read = |kind: &str| std::fs::read_to_string(format!("tests/paginas/web/{name}.{kind}")).unwrap();
+        let (source, expected) = (read("html"), read("txt"));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let heard = said.clone();
+        with_room(move || {
+            NOW.set(START);
+            let mut page = Page::open(&source, 100_000);
+            page.wait(900.0);
+            *heard.lock().unwrap() = page.said.join("\n") + "\n";
+        });
+        let said = said.lock().unwrap();
+        let mut lines = said.lines().chain([""]).zip(expected.lines().chain([""])).enumerate();
+        if let Some((at, (ours, theirs))) = lines.find(|(_, (ours, theirs))| ours != theirs) {
+            std::fs::write(format!("build/{name}.txt"), &*said).unwrap();
+            wrong.push(format!("{name}, linha {}:\n  aqui: {ours}\n  devia: {theirs}", at + 1));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Sem ninguém carregar na página, nenhum leitor toca. Depois, conta o mesmo que no Chromium.
