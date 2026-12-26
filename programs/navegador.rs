@@ -108,6 +108,9 @@ mod saved;
 mod shapes;
 #[path = "navegador/speakers.rs"]
 mod speakers;
+#[path = "navegador/cipher.rs"]
+#[allow(dead_code)]
+mod cipher;
 #[path = "navegador/motion.rs"]
 mod motion;
 #[path = "navegador/studio.rs"]

@@ -20,7 +20,7 @@ use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::picture::Picture;
 use super::selector::{Now, Selector};
-use super::{motion, studio};
+use super::{cipher, motion, studio};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
@@ -31,6 +31,7 @@ const DOM: &str = concat!(
     include_str!("dom/document.js"),
     include_str!("dom/motion.js"),
     include_str!("dom/network.js"),
+    include_str!("dom/cipher.js"),
     include_str!("dom/audio.js"),
     include_str!("dom/window.js"),
 );
@@ -834,7 +835,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, brush::BRIDGE, studio::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, brush::BRIDGE, studio::BRIDGE, cipher::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {
