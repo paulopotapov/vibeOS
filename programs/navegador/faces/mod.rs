@@ -642,6 +642,11 @@ fn far((least, most): (f32, f32), wanted: f32) -> (u8, f32) {
 }
 
 impl Book {
+    /// Quantos ficheiros já chegaram.
+    pub fn arrived(&self) -> usize {
+        self.faces.len()
+    }
+
     /// O que as folhas de estilo apresentam agora.
     pub fn set(&mut self, kits: Vec<Kit>) {
         if kits != self.kits {

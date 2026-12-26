@@ -97,14 +97,14 @@ impl Page {
 
     /// Arruma a página numa janela deste tamanho.
     pub fn arrange(&mut self, view: View, [focus, hover, active]: Touch) {
-        let now = Now { focus, hover, active, values: Some(&self.values), time: system::time() };
+        let now = Now { focus, hover, active, values: Some(&self.values), time: system::time(), places: None };
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.settle();
     }
 
     /// Mexe o que se estiver a mexer. Falso se ficou tudo na mesma.
     pub fn step(&mut self, view: View, [focus, hover, active]: Touch) -> bool {
-        let now = Now { focus, hover, active, values: Some(&self.values), time: system::time() };
+        let now = Now { focus, hover, active, values: Some(&self.values), time: system::time(), places: None };
         let is_changed = page::step(&self.document, &self.sizes, &mut self.styles, now, view, &mut self.layout);
         if is_changed {
             self.settle();

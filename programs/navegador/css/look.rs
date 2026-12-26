@@ -592,7 +592,48 @@ impl Spread {
     }
 }
 
-pub type Names = Rc<BTreeMap<Rc<str>, Rc<str>>>;
+pub type Names = Rc<Vars>;
+
+/// As variáveis que valem num nó: as muitas de fora, partilhadas, e o que mudou desde então.
+/// Assim um nó que diz uma não copia as centenas do tema.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vars {
+    base: Rc<BTreeMap<Rc<str>, Rc<str>>>,
+    /// Nada é uma que deixou de valer.
+    over: BTreeMap<Rc<str>, Option<Rc<str>>>,
+}
+
+impl Vars {
+    pub fn new(all: BTreeMap<Rc<str>, Rc<str>>) -> Self {
+        Self { base: Rc::new(all), over: BTreeMap::new() }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Rc<str>> {
+        match self.over.get(name) {
+            Some(value) => value.as_ref(),
+            None => self.base.get(name),
+        }
+    }
+
+    pub fn set(&mut self, name: &str, value: Option<&str>) {
+        self.over.insert(name.into(), value.map(Rc::from));
+    }
+
+    /// Quando as novas já são muitas, passam a ser das partilhadas.
+    pub fn pack(&mut self) {
+        if self.over.len() <= 64.max(self.base.len() / 4) {
+            return;
+        }
+        let mut all = (*self.base).clone();
+        for (name, value) in core::mem::take(&mut self.over) {
+            match value {
+                Some(value) => _ = all.insert(name, value),
+                None => _ = all.remove(&name),
+            }
+        }
+        self.base = Rc::new(all);
+    }
+}
 
 /// O que passa para o que está dentro.
 /// Com que se pinta uma forma de um desenho.
