@@ -730,6 +730,8 @@ pub struct Letters {
     pub color: Color,
     /// A cor das letras, se não for a de `color`: o resto continua com a outra.
     pub ink: Option<Color>,
+    /// O `color-scheme` começa por `dark`: o `light-dark()` escolhe o escuro.
+    pub is_dark: bool,
     pub align: TextAlign,
     pub tall: Tall,
     /// Os espaços seguidos contam todos, as mudanças de linha também, e o texto dá a volta.
@@ -854,6 +856,7 @@ impl Letters {
             is_slanted: false,
             color,
             ink: None,
+            is_dark: false,
             align: TextAlign::Start,
             tall: Tall::Normal,
             keeps_spaces: false,
