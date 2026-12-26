@@ -1,9 +1,11 @@
 """Exercita o arranque, o terminal, o relógio e as tarefas do kernel na QEMU."""
 
 import re
+import struct
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from vm import MACHINES, PROMPT, VM, check
 
@@ -18,6 +20,16 @@ def number(pattern: str, text: str) -> int:
     found = re.search(pattern, text)
     check(f"numero em {pattern!r}", found, text)
     return int(found[1])
+
+
+def room(image: str) -> int:
+    """Quantos KiB sobram entre o fim do kernel e o fim dos 128 MiB da VM."""
+    data = Path(image).read_bytes()
+    first, = struct.unpack_from("<Q", data, 32)
+    size, count = struct.unpack_from("<HH", data, 54)
+    parts = (struct.unpack_from("<IIQQQQQ", data, first + at * size) for at in range(count))
+    end = max(start + wide for kind, _, _, start, _, _, wide in parts if kind == 1)
+    return (0x4800_0000 - end) // 1024
 
 
 def smoke(qemu: str, image: str, machine: str) -> None:
@@ -42,7 +54,7 @@ def smoke(qemu: str, image: str, machine: str) -> None:
         vm.send("echo nada\x03")
         check("Ctrl+C apaga a linha", "^C\n" in vm.until(PROMPT))
 
-        check("usa a RAM toda", 120_000 < number(r"usados de (\d+) KiB", vm.run("mem")) < 131_072)
+        check("usa a RAM toda", 0 <= room(image) - number(r"usados de (\d+) KiB", vm.run("mem")) < 1024)
 
         before = number(r"ticks: (\d+); outras IRQ: 0\n", vm.run("ticks"))
         start = time.monotonic()
