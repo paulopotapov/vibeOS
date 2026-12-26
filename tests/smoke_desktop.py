@@ -939,6 +939,26 @@ def helping_assembly(vm: Desktop) -> None:
     close(vm, "Editor")
 
 
+def many_at_once(vm: Desktop) -> None:
+    """Assembly que faz a mesma conta a vários números de uma vez."""
+    vm.save("varios.s", "main: movi v1.4s, #5\nadd v2.4s, v1.4s, v1.4s\nmov v2.s[1], wzr\nscvtf v3.2d, v3.2d\nfmov v3.2d, #2.5\nbrk #1\nret")
+    said = vm.run("varios.s")
+    check("mostra os vetores com a forma deles", all(part in said for part in ("v1.4s 4 × 5", "v2.4s 10 0 10 10", "v3.2d 2 × 2.5")), said)
+    vm.run("open exemplos/fogo.s")
+    eventually("abre o fogo.s", lambda: "Editor" in vm.run("tasks"))
+    x, y = opening(vm, "asm", lambda: vm.keys("ctrl-r"))
+    # O amarelo é o ponto mais quente antes de o azul começar.
+    hot = lambda top: vm.picture().count(0xFFFF00, (x, y + top, 432, 60))
+    eventually("o fogo arde em baixo", lambda: hot(240) > 100)
+    check("e não em cima", hot(0) == 0)
+    vm.drag((x + 100, y + 30), (x + 200, y + 30))
+    eventually("o rato acende-o", lambda: vm.picture().count(0x000000, (x, y, 432, 60)) < 432 * 60 - 200)
+    vm.keys("esc")
+    eventually("Escape apaga-o", lambda: "asm" not in vm.run("tasks"))
+    close(vm, "Terminal")
+    close(vm, "Editor")
+
+
 def walking_vibe(vm: Desktop) -> None:
     """O mesmo num programa em .vibe, com as variáveis à vista."""
     source = '''let notas = [12, 15, 9]
@@ -1087,6 +1107,7 @@ def main() -> None:
         walking(vm)
         walking_vibe(vm)
         helping_assembly(vm)
+        many_at_once(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

@@ -2,10 +2,11 @@
 
 use alloc::string::String;
 
-use super::instructions::INSTRUCTIONS;
+use super::instructions::{INSTRUCTIONS, VECTORS};
 use super::syntax::{Class, Expr, Index, Operand, Register, Shift};
+use super::vectors;
 
-type Result<T> = core::result::Result<T, String>;
+pub type Result<T> = core::result::Result<T, String>;
 
 /// O que dá uma conta: um número, ou o endereço de um sítio do programa.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,7 +50,7 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 fn unknown(name: &str) -> String {
-    let near = INSTRUCTIONS.iter().map(|(other, ..)| (distance(name, other), other)).min();
+    let near = INSTRUCTIONS.iter().chain(VECTORS).map(|(other, ..)| (distance(name, other), other)).min();
     match near {
         Some((away, other)) if away <= 1 || away == 2 && name.len() > 4 => alloc::format!("não conheço a instrução {name}. Querias {other}?"),
         _ => alloc::format!("não conheço a instrução {name}"),
@@ -79,7 +80,7 @@ pub fn bitmask(value: u64, bits: u32) -> Option<u32> {
 }
 
 /// Um número com vírgula dos poucos que cabem num `fmov`.
-fn small_float(value: f64) -> Option<u32> {
+pub fn small_float(value: f64) -> Option<u32> {
     let bits = value.to_bits();
     let exponent = (bits >> 52 & 0x7ff) as i64 - 1023;
     if bits & 0xffff_ffff_ffff != 0 || !(-3..=4).contains(&exponent) {
@@ -104,7 +105,7 @@ fn double(register: Register) -> u32 {
 /// Falta alguma coisa, ou está fora do sítio: quem chama mostra como se escreve.
 const SHAPE: &str = "";
 
-fn shape<T>() -> Result<T> {
+pub fn shape<T>() -> Result<T> {
     Err(SHAPE.into())
 }
 
@@ -125,7 +126,7 @@ fn general(registers: &[Register]) -> Result<()> {
 }
 
 fn floating(registers: &[Register]) -> Result<()> {
-    if registers.iter().any(|register| register.is_general()) {
+    if !registers.iter().all(|register| register.is_fraction()) {
         return shape();
     }
     if registers.iter().all(|register| register.class == registers[0].class) { Ok(()) } else { Err("os registos têm de ser todos d, ou todos s".into()) }
@@ -139,12 +140,14 @@ fn is(register: Register, class: Class) -> Result<()> {
 /// vírgula, e a operação.
 struct Access {
     size: u32,
+    /// Os `q` são grandes demais para o tamanho deles caber no sítio do costume.
+    scale: u32,
     vector: u32,
     operation: u32,
 }
 
 impl Encoder<'_> {
-    fn number(&self, expr: &Expr) -> Result<i64> {
+    pub fn number(&self, expr: &Expr) -> Result<i64> {
         let value = (self.value)(expr)?;
         if value.is_address {
             return Err("isto é um endereço e não cabe na instrução; usa adr x0, nome, ou ldr x0, =nome".into());
@@ -152,7 +155,7 @@ impl Encoder<'_> {
         Ok(value.number)
     }
 
-    fn within(&self, expr: &Expr, least: i64, most: i64) -> Result<u32> {
+    pub fn within(&self, expr: &Expr, least: i64, most: i64) -> Result<u32> {
         let number = self.number(expr)?;
         if (least..=most).contains(&number) { Ok(number as u32) } else { Err(alloc::format!("{number} não cabe: aqui só vai de {least} a {most}")) }
     }
@@ -391,8 +394,10 @@ impl Encoder<'_> {
         let (size, operation) = match (rest, t.class) {
             ("", Class::X) => (3, load),
             ("", Class::W) => (2, load),
-            ("", Class::D) => return Ok(Access { size: 3, vector: 1, operation: load }),
-            ("", Class::S) => return Ok(Access { size: 2, vector: 1, operation: load }),
+            ("", class) if !t.is_general() => {
+                let scale = [Class::B, Class::H, Class::S, Class::D, Class::Q].iter().position(|other| *other == class).unwrap_or(0) as u32;
+                return Ok(Access { size: scale % 4, scale, vector: 1, operation: load | scale / 4 * 2 });
+            }
             ("b", Class::W) => (0, load),
             ("h", Class::W) => (1, load),
             ("sb", Class::W) => (0, 3),
@@ -403,16 +408,16 @@ impl Encoder<'_> {
             ("b" | "h", _) => return Err(alloc::format!("{name} usa um registo w")),
             _ => return shape(),
         };
-        Ok(Access { size, vector: 0, operation })
+        Ok(Access { size, scale: size, vector: 0, operation })
     }
 
     fn transfer(&self, name: &str, t: Register, place: &Operand, after: Option<&Expr>) -> Result<u32> {
-        let Access { size, vector, operation } = Self::access(name, t)?;
+        let Access { size, scale, vector, operation } = Self::access(name, t)?;
         let kind = size << 30 | vector << 26 | operation << 22 | t.number;
         let (base, index, moves) = match place {
             Operand::Memory { base, index, moves } => (*base, index, *moves),
-            Operand::Number(place) if after.is_none() && size >= 2 && name.starts_with("ldr") => {
-                let opcode = if name == "ldrsw" { 0x9800_0000 } else { [0x1800_0000, 0x1c00_0000][vector as usize] | (size - 2) << 30 };
+            Operand::Number(place) if after.is_none() && scale >= 2 && name.starts_with("ldr") => {
+                let opcode = if name == "ldrsw" { 0x9800_0000 } else { [0x1800_0000, 0x1c00_0000][vector as usize] | (scale - 2) << 30 };
                 return Ok(opcode | self.distance(place, 4, 19)? << 5 | t.number);
             }
             _ => return shape(),
@@ -430,9 +435,9 @@ impl Encoder<'_> {
             (Index::None, None, false) => Ok(if is_exact { 0x3800_0000 } else { 0x3900_0000 } | kind),
             (Index::Number(index), None, false) => {
                 let number = self.number(index)?;
-                let (unit, most) = (1 << size, 0xfff << size);
+                let (unit, most) = (1 << scale, 0xfff << scale);
                 if !is_exact && number % unit == 0 && (0..=most).contains(&number) {
-                    return Ok(0x3900_0000 | kind | ((number >> size) as u32) << 10);
+                    return Ok(0x3900_0000 | kind | ((number >> scale) as u32) << 10);
                 }
                 if (-256..=255).contains(&number) {
                     return Ok(0x3800_0000 | kind | (number as u32 & 0x1ff) << 12);
@@ -441,10 +446,10 @@ impl Encoder<'_> {
             }
             (Index::Low(low), None, false) if !is_exact => {
                 let low = (self.value)(low)?.number & 0xfff;
-                if low & ((1 << size) - 1) != 0 {
+                if low & ((1 << scale) - 1) != 0 {
                     return Err("esse sítio não está alinhado; põe .balign 8 antes dele".into());
                 }
-                Ok(0x3900_0000 | kind | ((low >> size) as u32) << 10)
+                Ok(0x3900_0000 | kind | ((low >> scale) as u32) << 10)
             }
             (Index::Register(m, shift), None, false) if !is_exact => {
                 if m.is_stack || !m.is_general() {
@@ -464,9 +469,9 @@ impl Encoder<'_> {
                 }
                 let scaled = match amount {
                     None => 0,
-                    Some(amount) if amount == i64::from(size) => 1,
+                    Some(amount) if amount == i64::from(scale) => 1,
                     Some(0) => 0,
-                    Some(_) => return Err(alloc::format!("aqui só se pode deslocar 0 ou {size}, que é o tamanho do que se lê")),
+                    Some(_) => return Err(alloc::format!("aqui só se pode deslocar 0 ou {scale}, que é o tamanho do que se lê")),
                 };
                 Ok(0x3820_0800 | kind | m.number << 16 | option << 13 | scaled << 12)
             }
@@ -490,6 +495,8 @@ impl Encoder<'_> {
             (_, Class::W) => (0, 2),
             (_, Class::D) => (1 << 30 | 1 << 26, 3),
             (_, Class::S) => (1 << 26, 2),
+            (_, Class::Q) => (2 << 30 | 1 << 26, 4),
+            _ => return shape(),
         };
         if load == 1 && a.number == b.number {
             return Err("os dois registos têm de ser diferentes".into());
@@ -576,7 +583,7 @@ impl Encoder<'_> {
                 };
                 0x1e20_4000 | kind(*d) | operation << 15 | n.number << 5 | d.number
             }
-            ("fcvt", [R(d), R(n)]) if !d.is_general() && !n.is_general() && d.class != n.class => {
+            ("fcvt", [R(d), R(n)]) if d.is_fraction() && n.is_fraction() && d.class != n.class => {
                 0x1e22_4000 | kind(*n) | double(*d) << 15 | n.number << 5 | d.number
             }
             ("fmadd" | "fmsub" | "fnmadd" | "fnmsub", [R(d), R(n), R(m), R(a)]) => {
@@ -630,10 +637,10 @@ impl Encoder<'_> {
                 let small = small_float(value).ok_or_else(|| alloc::format!("{value} não cabe no fmov; guarda-o com .double e lê-o com ldr d0, nome"))?;
                 0x1e20_1000 | kind(*d) | small << 13 | d.number
             }
-            ("scvtf" | "ucvtf", [R(d), R(n)]) if !d.is_general() && n.is_general() && !n.is_stack => {
+            ("scvtf" | "ucvtf", [R(d), R(n)]) if d.is_fraction() && n.is_general() && !n.is_stack => {
                 0x1e22_0000 | u32::from(name == "ucvtf") << 16 | wide(*n) << 31 | kind(*d) | n.number << 5 | d.number
             }
-            (_, [R(d), R(n)]) if name.starts_with("fcvt") && d.is_general() && !d.is_stack && !n.is_general() => {
+            (_, [R(d), R(n)]) if name.starts_with("fcvt") && d.is_general() && !d.is_stack && n.is_fraction() => {
                 let round = match name.as_bytes().get(4) {
                     Some(b'n') => 0x20,
                     Some(b'p') => 0x28,
@@ -708,6 +715,9 @@ impl Encoder<'_> {
             if let (Some(reason), true) = (names.filter_map(|expr| (self.value)(expr).err()).next(), INSTRUCTIONS.iter().any(|(other, ..)| *other == name)) {
                 return reason;
             }
+            if let Some(example) = vectors::example(name).filter(|_| vectors::is_vector(operands)) {
+                return alloc::format!("não percebo o que está a seguir a {name}; com vetores escreve-se assim: {example}");
+            }
             match INSTRUCTIONS.iter().find(|(other, ..)| *other == name) {
                 Some((_, "", _)) => alloc::format!("{name} escreve-se sozinho"),
                 Some((_, example, _)) => alloc::format!("não percebo o que está a seguir a {name}; escreve-se assim: {name} {example}"),
@@ -719,6 +729,9 @@ impl Encoder<'_> {
 
     fn instruction(&self, name: &str, operands: &[Operand]) -> Result<u32> {
         use Operand::{Number, Register as R, Shift as By};
+        if vectors::is_vector(operands) {
+            return self.vector(name, operands);
+        }
         // Um deslocamento no fim é do registo que está antes dele.
         let (operands, shift) = match operands {
             [before @ .., By(shift)] => (before, Some(shift)),
@@ -756,6 +769,10 @@ impl Encoder<'_> {
             ("tst", [R(n), last]) => self.logic(3, false, zero(n), *n, last, shift)?,
             ("mvn", [R(d), last @ R(_)]) => self.logic(1, true, *d, zero(d), last, shift)?,
             ("mov", [R(d), from]) => self.mov(*d, from)?,
+            ("movi", [R(d), Number(value)]) if d.class == Class::D => {
+                let mask = self.mask(value)?;
+                0x2f00_e400 | (mask >> 5) << 16 | (mask & 31) << 5 | d.number
+            }
             ("movn" | "movz" | "movk", [R(d), Number(value)]) => {
                 general(&[*d])?;
                 let base = match name {

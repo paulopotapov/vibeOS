@@ -90,7 +90,7 @@ pub fn draw(canvas: &mut Canvas, glyphs: &mut Glyphs, stopped: Option<&Arc<Stopp
         let value = cut(&register.value, room - start);
         let end = canvas.text(glyphs, area.x + GAP + start as i32 * LETTER, y + 1, &value, Style::new(16, ink)) + LETTER;
         let left = ((area.right() - GAP - end) / LETTER).max(0) as usize;
-        let alias = aliases.iter().rev().find(|(other, _)| *other == register.name).map_or("", |(_, alias)| alias);
+        let alias = aliases.iter().rev().find(|(other, _)| register.name.split('.').next() == Some(other)).map_or("", |(_, alias)| alias);
         let note = [alias, register.meaning.as_str()].join(if alias.is_empty() { "" } else { " " });
         canvas.text(glyphs, end, y + 1, &cut(&note, left), Style::new(16, theme::DIM));
         y += LINE;

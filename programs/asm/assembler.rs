@@ -388,7 +388,11 @@ impl Assembler<'_> {
                 }
             }
         }
-        let size = if matches!(register.class, Class::X | Class::D) { 8 } else { 4 };
+        let size = match register.class {
+            Class::X | Class::D => 8,
+            Class::W | Class::S => 4,
+            _ => return Err("assim só se enchem registos x, w, d ou s".into()),
+        };
         // Um nome vale sempre o mesmo; `1f` e `.` dependem do sítio.
         let same = |other: &Constant| other.size == size && other.value == *value && matches!(value, Expr::Name(_) | Expr::Number(_));
         let index = match self.pool[self.settled..].iter().position(same) {
@@ -595,15 +599,22 @@ impl Assembler<'_> {
                 return Ok(at + 1);
             }
             ".unreq" => {
-                self.known.aliases.remove(&rest.to_ascii_lowercase()).ok_or_else(|| missing(rest))?;
+                let name = rest.to_ascii_lowercase();
+                if self.known.vectors.remove(&name).is_none() {
+                    self.known.aliases.remove(&name).ok_or_else(|| missing(rest))?;
+                }
                 return Ok(at + 1);
             }
             _ if rest.starts_with(".req") => {
                 let register = rest[4..].trim();
-                let register = self.known.register(register).ok_or_else(|| alloc::format!("{register} não é um registo"))?;
                 if Register::named(head.word).is_some() || self.names.contains_key(head.word) {
                     return Err(alloc::format!("já há outro {}", head.word).into());
                 }
+                if let Some(number) = self.known.vector(register) {
+                    self.known.vectors.insert(word, number);
+                    return Ok(at + 1);
+                }
+                let register = self.known.register(register).ok_or_else(|| alloc::format!("{register} não é um registo"))?;
                 self.known.aliases.insert(word, register);
                 return Ok(at + 1);
             }

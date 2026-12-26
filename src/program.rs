@@ -322,7 +322,7 @@ impl Program {
 
     /// Que linha é esta, e como está tudo ao chegar lá. O Editor mostra-o ao lado dela.
     fn show_registers(&self, frame: &Frame) {
-        let registers = registers::list(&frame.x, stack_pointer());
+        let registers = registers::all(&frame.x, stack_pointer(), &frame.vectors);
         let Some((watch, line)) = self.watch.as_ref().and_then(|watch| Some((watch, watch.profile.line_of(frame.elr)?))) else {
             return terminal::write_str(&registers::table(&registers));
         };
@@ -337,7 +337,7 @@ impl Program {
         const JUMP: u64 = 0x20;
         let Some(watch) = self.watch.as_ref().filter(|_| !self.loaded.is_empty()) else { return false };
         let profile = &watch.profile;
-        terminal::write_str(&registers::table(&registers::list(&frame.x, stack_pointer())));
+        terminal::write_str(&registers::table(&registers::all(&frame.x, stack_pointer(), &frame.vectors)));
         // Quem saltou para longe já lá não está, mas um bl deixa em x30 de onde veio.
         let line = if kind == JUMP { profile.line_of(frame.x[30].wrapping_sub(4)) } else { profile.line_of(frame.elr) };
         let Some(line) = line else {
@@ -464,8 +464,7 @@ impl Program {
         let Some(watch) = &self.watch else { return };
         let profile = &watch.profile;
         let Some(line) = profile.line_at(frame.elr) else { return };
-        let mut now = registers::list(&frame.x, stack_pointer());
-        now.extend(registers::fractions(&frame.vectors));
+        let now = registers::all(&frame.x, stack_pointer(), &frame.vectors);
         let before = self.walk.before.take();
         let is_new = |register: &(String, String)| before.as_ref().is_some_and(|(_, before)| !before.contains(register));
         if let Some((from, before)) = &before {

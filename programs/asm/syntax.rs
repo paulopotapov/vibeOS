@@ -146,8 +146,11 @@ pub enum Expr {
 pub enum Class {
     X,
     W,
+    Q,
     D,
     S,
+    H,
+    B,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,6 +179,9 @@ impl Register {
             b'w' => (Class::W, 30),
             b'd' => (Class::D, 31),
             b's' => (Class::S, 31),
+            b'q' => (Class::Q, 31),
+            b'h' => (Class::H, 31),
+            b'b' => (Class::B, 31),
             _ => return None,
         };
         let digits = &name[1..];
@@ -188,9 +194,60 @@ impl Register {
         matches!(self.class, Class::X | Class::W)
     }
 
+    /// Dos que levam números com vírgula.
+    pub fn is_fraction(self) -> bool {
+        matches!(self.class, Class::D | Class::S)
+    }
+
     pub fn is_zero(self) -> bool {
         self.is_general() && self.number == 31 && !self.is_stack
     }
+}
+
+/// Um registo visto como uma fila de números: `v0.4s` são quatro de 32 bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vector {
+    pub number: u32,
+    /// Cada número tem 8 bits, deslocados disto para a esquerda.
+    pub size: u32,
+    /// O registo todo, e não só a metade de baixo.
+    pub is_full: bool,
+}
+
+const SHAPES: [[&str; 2]; 4] = [["8b", "16b"], ["4h", "8h"], ["2s", "4s"], ["1d", "2d"]];
+
+impl Vector {
+    pub fn shape(self) -> &'static str {
+        SHAPES[self.size as usize][usize::from(self.is_full)]
+    }
+
+    /// Com números do dobro do tamanho, num registo cheio.
+    pub fn double(self) -> Self {
+        Self { size: (self.size + 1).min(3), is_full: true, ..self }
+    }
+}
+
+/// Um dos números de um registo: `v0.s[1]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lane {
+    pub number: u32,
+    pub size: u32,
+    pub index: Expr,
+}
+
+/// Registos seguidos, `{v0.4s, v1.4s}`, ou um número de cada um, `{v0.s, v1.s}[2]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct List {
+    /// O primeiro.
+    pub shape: Vector,
+    pub count: u32,
+    pub lane: Option<Expr>,
+}
+
+/// O que está depois do ponto em `v0.4s` ou `v0.s`.
+enum Part {
+    Shape(Vector),
+    Size(u32, u32),
 }
 
 /// Deslocar ou esticar um registo, e quanto se disse.
@@ -214,6 +271,9 @@ pub enum Index {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
     Register(Register),
+    Vector(Vector),
+    Lane(Lane),
+    List(List),
     Shift(Shift),
     Number(Expr),
     Float(f64),
@@ -229,6 +289,8 @@ pub enum Operand {
 pub struct Known {
     /// Os registos com nome próprio, de `.req`.
     pub aliases: BTreeMap<String, Register>,
+    /// Os que são de um `v`, que se usam com a forma atrás: `cores.4s`.
+    pub vectors: BTreeMap<String, u32>,
     /// Quantas vezes já se deu um valor a cada nome de `.set`: quem o usa fica com o de agora.
     pub versions: BTreeMap<String, u32>,
 }
@@ -236,6 +298,23 @@ pub struct Known {
 impl Known {
     pub fn register(&self, name: &str) -> Option<Register> {
         Register::named(name).or_else(|| self.aliases.get(&name.to_ascii_lowercase()).copied())
+    }
+
+    /// `v0`, ou outro nome que se lhe tenha dado.
+    pub fn vector(&self, name: &str) -> Option<u32> {
+        let name = name.to_ascii_lowercase();
+        let digits = name.strip_prefix('v').filter(|digits| digits.len() == 1 || !digits.starts_with('0'));
+        digits.and_then(|digits| digits.parse().ok()).filter(|number| *number < 32).or_else(|| self.vectors.get(&name).copied())
+    }
+
+    fn part(&self, word: &str) -> Option<Part> {
+        let (name, end) = word.rsplit_once('.')?;
+        let (number, end) = (self.vector(name)?, end.to_ascii_lowercase());
+        if let Some(size) = ["b", "h", "s", "d"].iter().position(|size| *size == end) {
+            return Some(Part::Size(number, size as u32));
+        }
+        let find = |(size, pair): (usize, &[&str; 2])| Some(Vector { number, size: size as u32, is_full: pair.iter().position(|shape| *shape == end)? == 1 });
+        SHAPES.iter().enumerate().find_map(find).map(Part::Shape)
     }
 
     /// Como se guarda um nome, para não se confundir com o valor que ele tiver depois.
@@ -412,9 +491,66 @@ impl<'a> Reader<'a> {
         Ok(Operand::Memory { base, index, moves })
     }
 
+    fn part(&mut self) -> Option<Part> {
+        let Some(Token::Word(word)) = self.peek() else { return None };
+        let part = self.known.part(word)?;
+        self.at += 1;
+        Some(part)
+    }
+
+    /// O que está entre [ ] a seguir a um registo: qual dos números dele.
+    fn index(&mut self) -> Result<Expr> {
+        self.expect("[")?;
+        self.accept("#");
+        let index = self.expression()?;
+        self.expect("]")?;
+        Ok(index)
+    }
+
+    /// Já se leu a chaveta.
+    fn list(&mut self) -> Result<Operand> {
+        const HINT: &str = "entre { } vão registos seguidos, como {v0.4s, v1.4s}";
+        let mut first: Option<(Vector, bool)> = None;
+        let mut count = 0;
+        let mut is_range = false;
+        loop {
+            let (found, has_lane) = match self.part().ok_or(HINT)? {
+                Part::Shape(shape) => (shape, false),
+                Part::Size(number, size) => (Vector { number, size, is_full: true }, true),
+            };
+            let (start, is_lane) = *first.get_or_insert((found, has_lane));
+            let place = (found.number + 32 - start.number) % 32;
+            if (found.size, found.is_full, has_lane) != (start.size, start.is_full, is_lane) || if is_range { place == 0 || place > 3 } else { place != count } {
+                return Err(HINT.into());
+            }
+            count = place + 1;
+            if is_range || !self.accept(",") {
+                if is_range || !self.accept("-") {
+                    break;
+                }
+                if count != 1 {
+                    return Err(HINT.into());
+                }
+                is_range = true;
+            }
+        }
+        self.expect("}")?;
+        let (shape, is_lane) = first.filter(|_| count <= 4).ok_or(HINT)?;
+        let lane = if is_lane { Some(self.index()?) } else { None };
+        Ok(Operand::List(List { shape, count, lane }))
+    }
+
     fn operand(&mut self) -> Result<Operand> {
         if self.accept("[") {
             return self.memory();
+        }
+        if self.accept("{") {
+            return self.list();
+        }
+        match self.part() {
+            Some(Part::Shape(vector)) => return Ok(Operand::Vector(vector)),
+            Some(Part::Size(number, size)) => return Ok(Operand::Lane(Lane { number, size, index: self.index()? })),
+            None => {}
         }
         if self.accept("=") {
             return self.expression().map(Operand::Literal);

@@ -139,6 +139,8 @@ mod asm {
     pub mod places;
     #[path = "../programs/asm/syntax.rs"]
     mod syntax;
+    #[path = "../programs/asm/vectors.rs"]
+    mod vectors;
     use crate::abi;
 
     pub fn assemble(source: &str) -> Result<assembler::Assembled, assembler::Mistake> {
@@ -1905,7 +1907,7 @@ fn notes_have_programs_that_work() {
     let note = include_str!("../programs/exemplos/aprender-assembly.md");
     let codes: Vec<_> = note.split("```asm\n").skip(1).map(|code| code.split_once("```").unwrap().0).collect();
     assert_eq!(codes.len(), 5);
-    for code in codes.into_iter().chain([include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s"), include_str!("../programs/exemplos/raquete.s")]) {
+    for code in codes.into_iter().chain([include_str!("../programs/exemplos/ola.s"), include_str!("../programs/exemplos/bola.s"), include_str!("../programs/exemplos/raquete.s"), include_str!("../programs/exemplos/fogo.s")]) {
         if let Err(mistake) = asm::assemble(code) {
             panic!("linha {}: {}\n{code}", mistake.line, mistake.text);
         }
@@ -2113,6 +2115,23 @@ fn what_registers_mean() {
     let mut vectors = [0u128; 32];
     (vectors[0], vectors[9]) = (u128::from(1.5f64.to_bits()), u128::from(0.25f32.to_bits()));
     assert_eq!(registers::fractions(&vectors), [("d0".into(), "1.5".into()), ("s9".into(), "0.25".into())]);
+    // Os vetores mostram-se com a forma em que fazem mais sentido.
+    let shown = |bytes: &[u8]| {
+        let mut vector = [0; 16];
+        vector[..bytes.len()].copy_from_slice(bytes);
+        registers::fractions(&[u128::from_le_bytes(vector)]).into_iter().map(|(name, value)| name + " " + &value).collect::<String>()
+    };
+    let bytes = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+    let floats = |values: &[f32]| bytes(&values.iter().map(|value| value.to_bits()).collect::<Vec<_>>());
+    assert_eq!(shown(&floats(&[1.5, -2.0, 0.0, 100.25])), "v0.4s 1.5 -2 0 100.25");
+    assert_eq!(shown(&floats(&[0.5; 4])), "v0.4s 4 × 0.5");
+    assert_eq!(shown(&floats(&[0.5, 3.0])), "v0.2s 0.5 3");
+    assert_eq!(shown(&bytes(&[1, 2, u32::MAX, 0])), "v0.4s 1 2 -1 0");
+    assert_eq!(shown(&bytes(&[u32::MAX; 4])), "v0.4s 4 × -1");
+    assert_eq!(shown(&bytes(&[10])), "s0 10");
+    assert_eq!(shown(&[2.5f64.to_le_bytes(), (-1.0f64).to_le_bytes()].concat()), "v0.2d 2.5 -1");
+    assert_eq!(shown(&[1i16, 2, 3, 4, 5, 6, 7, -8].iter().flat_map(|lane| lane.to_le_bytes()).collect::<Vec<_>>()), "v0.8h 1 2 3 4 5 6 7 -8");
+    assert_eq!(shown(&bytes(&[0xff10_131c; 4])), "v0.4s 4 × ff10131c");
     let lines = ["bola .req x19  // a bola", "pontos .req x25// quantos", "mov bola, #1", ""].map(String::from);
     assert_eq!(registers::aliases(&lines), [("x19", "bola"), ("x25", "pontos")]);
     assert_eq!(step::compared(0b0110 << 28), ("ZC", "igual"));
@@ -2214,6 +2233,12 @@ fn the_editor_explains_assembly() {
         let text = explained(&format!("{name} {example}"));
         assert!(!text.is_empty() && !text.contains(['{', '}', '#', '[']), "{name} {example}: {text}");
     }
+    // E as dos vetores, que também se montam todas como está no exemplo.
+    for (name, example, _) in assembly::instructions::VECTORS {
+        let text = explained(&format!("{name} {example}"));
+        assert!(!text.is_empty() && !["{", "}", "#", ".4s", ".16b"].iter().any(|part| text.contains(part)), "{name} {example}: {text}");
+        assert!(asm::assemble(&format!("main: {name} {example}\n")).is_ok(), "{name} {example}");
+    }
     // Os exemplos das ordens também se montam, e cada nome está cá uma vez.
     for (names, example, _) in assembly::DIRECTIVES {
         for name in names.split(' ') {
@@ -2268,6 +2293,14 @@ fn the_editor_explains_assembly() {
         (".equ CHAO, ALTURA - 40", "CHAO passa a querer dizer ALTURA - 40"),
         (".include \"ajuda.s\"", "junta aqui o ficheiro ajuda.s"),
         ("// add x0, x0, #1", ""),
+        ("add v0.4s, v1.4s, v2.4s", "4 de uma vez: v0 = v1 + v2"),
+        ("cores .req v3\nfmla cores.2d, v1.2d, v2.d[1]", "2 de uma vez: cores = cores + v1 × v2[1]"),
+        ("smull2 v0.4s, v1.8h, v2.8h", "4 de uma vez: v0 = v1 × v2, com o dobro do tamanho, com sinal, com a metade de cima do registo"),
+        ("addv s0, v1.4s", "s0 = a soma de todos os números de v1"),
+        ("ld4 {v0.16b-v3.16b}, [x1], #64", "separa por v0 a v3 o que está em x1, um número para cada registo à vez, e depois soma 64 a x1"),
+        ("st1 {v0.s}[2], [x1]", "guarda v0, lugar 2 em x1"),
+        ("ldr q0, [x1, #16]", "q0 = o que está em x1 + 16 (16 bytes)"),
+        ("mov v0.s[1], w3", "v0[1] = w3"),
         // A meio de escrever não se inventa nada.
         ("add x0, ", ""),
         ("ldr", ""),
@@ -2278,7 +2311,7 @@ fn the_editor_explains_assembly() {
     // Nos programas que vêm com o vibeOS explica-se tudo.
     let ola = include_str!("../programs/exemplos/ola.s");
     let raquete = include_str!("../programs/exemplos/raquete.s");
-    for text in [ola, raquete, include_str!("../programs/exemplos/bola.s")] {
+    for text in [ola, raquete, include_str!("../programs/exemplos/bola.s"), include_str!("../programs/exemplos/fogo.s")] {
         let lines: Vec<String> = text.lines().map(String::from).collect();
         let included: Vec<String> = include_str!("../programs/exemplos/ajuda.s").lines().map(String::from).collect();
         for (at, line) in lines.iter().enumerate() {

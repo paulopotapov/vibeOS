@@ -20,6 +20,8 @@ mod macros;
 mod places;
 #[path = "../programs/asm/syntax.rs"]
 mod syntax;
+#[path = "../programs/asm/vectors.rs"]
+mod vectors;
 
 use std::io::Read;
 

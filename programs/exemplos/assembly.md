@@ -30,6 +30,7 @@ O programa começa em `_start`, em `main` ou, se não houver nenhum, na primeira
 - `sp`: a pilha. Tem de ser sempre múltiplo de 16.
 - `xzr`: lê-se sempre zero.
 - `d0` a `d31`: números com vírgula. `s0` é igual, com metade do tamanho.
+- `v0` a `v31`: os mesmos `d`, mas inteiros, com 128 bits. Levam vários números e fazem-lhes a mesma conta de uma vez. O ponto diz quantos são e de que tamanho: `v0.4s` são 4 de 32 bits, `v0.16b` são 16 bytes, `v0.8h` são 8 de 16 bits, `v0.2d` são 2 de 64. `v0.s[1]` é só o segundo. Para ler e guardar um inteiro chama-se `q0`.
 
 Numa função tua faz como toda a gente: o que lhe dão vem em `x0`, `x1`..., a resposta sai em `x0`, pode estragar até ao `x18`, e do `x19` ao `x30` deixa como estava. Um pedido ao vibeOS só muda o `x0`.
 
@@ -37,6 +38,18 @@ Numa função tua faz como toda a gente: o que lhe dão vem em `x0`, `x1`..., a 
             ...
             ldp x19, x30, [sp], #16     // e repõe-os
             ret
+
+## Várias contas de uma vez
+
+    ldr q0, [x0]                    // 4 números de 32 bits
+    ldr q1, [x1]
+    add v2.4s, v0.4s, v1.4s         // 4 somas
+    fmul v3.4s, v3.4s, v4.s[0]      // com vírgula, e todos vezes o mesmo número
+    uqadd v5.16b, v5.16b, v6.16b    // 16 somas de bytes que não passam de 255
+    addv s7, v2.4s                  // soma os 4 e fica com um só
+    st4 {v0.16b-v3.16b}, [x2], #64  // guarda um byte de cada registo à vez
+
+O Editor completa estas instruções e explica-as como às outras. `fogo.s` é um fogo com 130 mil pontos feito assim.
 
 ## Pedir coisas ao vibeOS
 
@@ -110,5 +123,3 @@ Uma macro é um nome para várias linhas. Os valores que lhe dás entram onde es
 Se houver um erro lá dentro, fica a vermelho a linha onde a usaste, e a mensagem diz de que linha da macro vem.
 
 `ajuda.s` tem macros para o mais comum: `escreve`, `janela`, `forma`, `texto`, `numero`, `evento`, `toca`... `raquete.s` é um jogo feito com elas.
-
-Faltam os registos `v` e `q` (várias contas ao mesmo tempo).

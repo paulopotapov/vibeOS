@@ -16,7 +16,7 @@ use crate::abi;
 use crate::completion::{Definition, Suggestion, MOST};
 use constants::CONSTANTS;
 pub use explain::{explain, Program};
-use instructions::INSTRUCTIONS;
+use instructions::{INSTRUCTIONS, VECTORS};
 use lines::{is_word, Line};
 
 /// As que se usam mais aparecem primeiro.
@@ -78,6 +78,12 @@ const CONDITIONS: [(&str, &str); 17] = [
     ("cs", "o mesmo que hs"),
     ("al", "sempre"),
 ];
+
+/// Uma instrução, com o exemplo e a explicação dela. As dos registos `v` só se não houver outra
+/// com o mesmo nome.
+fn instruction(name: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    INSTRUCTIONS.iter().chain(VECTORS).find(|(other, ..)| *other == name)
+}
 
 /// Se o Editor deve ajudar com Assembly neste ficheiro.
 pub fn is_assembly(name: &str) -> bool {
@@ -153,7 +159,7 @@ pub fn suggest(program: Program<'_>, at: usize, column: usize) -> Vec<Suggestion
             return found;
         }
         // Uma instrução já inteira não precisa de sugestões por cima do que vem a seguir.
-        if start.len() < 2 || INSTRUCTIONS.iter().any(|(name, ..)| *name == start) {
+        if start.len() < 2 || instruction(&start).is_some() {
             return Vec::new();
         }
         for (names, example, _) in DIRECTIVES {
@@ -164,8 +170,7 @@ pub fn suggest(program: Program<'_>, at: usize, column: usize) -> Vec<Suggestion
         for name in near.iter().filter(|line| line.name == ".macro").filter_map(named) {
             add(name, &mut || explain::remark(program, name, true));
         }
-        let find = |name: &str| INSTRUCTIONS.iter().find(|(other, ..)| *other == name);
-        for (name, example, _) in COMMON.iter().filter_map(|name| find(name)).chain(INSTRUCTIONS) {
+        for (name, example, _) in COMMON.iter().filter_map(|name| instruction(name)).chain(INSTRUCTIONS).chain(VECTORS) {
             add(name, &mut || Some(join(example, explain::example(name, example))));
         }
         return found;
@@ -245,7 +250,6 @@ fn column_of(line: &str, name: &str) -> usize {
 
 /// O que se diz de um nome que não foi escrito em ficheiro nenhum.
 pub fn built_in(name: &str) -> Option<String> {
-    let instruction = INSTRUCTIONS.iter().find(|(other, ..)| *other == name);
-    let explained = instruction.and_then(|(_, example, _)| Some(alloc::format!("{name} {example}: {}", explain::example(name, example)?)));
+    let explained = instruction(name).and_then(|(_, example, _)| Some(alloc::format!("{name} {example}: {}", explain::example(name, example)?)));
     explained.or_else(|| Some(alloc::format!("{name} já vem feito: {}", about(name)?)))
 }

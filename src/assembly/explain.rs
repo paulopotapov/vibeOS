@@ -4,9 +4,9 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::instructions::INSTRUCTIONS;
+use super::instructions::VECTORS;
 use super::lines::{self, Line};
-use super::{about, DIRECTIVES};
+use super::{about, instruction, DIRECTIVES};
 
 /// Até quantas linhas para trás se procura a comparação ou o pedido de que esta linha fala.
 const REACH: usize = 12;
@@ -44,12 +44,31 @@ pub fn explain(program: Program<'_>, at: usize) -> Option<String> {
         let place = target(operands.first()?);
         return Some(alloc::format!("se {}, salta para {place}", condition(kind, compared(program, at).as_ref())));
     }
-    let Some((_, _, meaning)) = INSTRUCTIONS.iter().find(|(name, ..)| *name == line.name) else {
+    if operands.iter().any(|operand| lines::plain(operand).is_some()) {
+        return vectors(program, at, line.name, &operands);
+    }
+    let Some((_, _, meaning)) = instruction(line.name) else {
         let remark = remark(program, line.name, true)?;
         return Some(alloc::format!("{}: {remark}", line.name));
     };
     let operands = merged(line.name, operands);
     special(program, at, line.name, &operands).or_else(|| fill(program, at, line.name, meaning, &operands))
+}
+
+/// Uma instrução que mexe em vários números ao mesmo tempo.
+fn vectors(program: Program<'_>, at: usize, name: &str, operands: &[String]) -> Option<String> {
+    let find = |name: &str| VECTORS.iter().find(|(other, ..)| *other == name);
+    let (meaning, end) = match (find(name), name.strip_suffix('2').and_then(find)) {
+        (Some((_, _, meaning)), _) => (meaning, ""),
+        (_, Some((_, _, meaning))) => (meaning, ", com a metade de cima do registo"),
+        _ => return None,
+    };
+    // Quando uns esticam e outros encolhem, só se fazem tantas contas quantos cabem em todos.
+    let count = operands.iter().filter_map(|operand| lines::vector(operand)).map(|(_, count)| count).min();
+    let plain: Vec<String> = operands.iter().map(|operand| lines::plain(operand).unwrap_or_else(|| operand.clone())).collect();
+    let text = fill(program, at, name, meaning.trim_start_matches('*'), &plain)?;
+    let start = count.filter(|count| meaning.starts_with('*') && *count > 1).map_or_else(String::new, |count| alloc::format!("{count} de uma vez: "));
+    Some(alloc::format!("{start}{text}{end}"))
 }
 
 /// O que uma instrução faz com o exemplo dela, para quem ainda a está a escolher.
@@ -181,9 +200,16 @@ fn size(program: Program<'_>, name: &str, operands: &[String]) -> &'static str {
         let line = Line::read(line);
         line.alias().filter(|_| line.name == register).map(ToString::to_string)
     });
-    match real.as_deref().unwrap_or(register).as_bytes().first() {
-        Some(b'w' | b's') => "4 bytes",
-        Some(b'x' | b'd' | b'f' | b'l') => "8 bytes",
+    let register = real.as_deref().unwrap_or(register);
+    if matches!(register, "fp" | "lr" | "xzr") {
+        return "8 bytes";
+    }
+    match register.split_at_checked(1).filter(|(_, number)| *number == "zr" || number.parse::<u32>().is_ok()).map(|(kind, _)| kind) {
+        Some("b") => "1 byte",
+        Some("h") => "2 bytes",
+        Some("w" | "s") => "4 bytes",
+        Some("x" | "d") => "8 bytes",
+        Some("q") => "16 bytes",
         _ => "4 ou 8 bytes",
     }
 }
@@ -264,7 +290,7 @@ fn compared(program: Program<'_>, at: usize) -> Option<Compared> {
             ("adcs" | "sbcs" | "ccmp" | "ccmn" | "fccmp" | "msr", _) => return None,
             (name, _) if line.condition().is_some() || name.starts_with("st") || name.starts_with("cb") || name.starts_with("tb") || name.is_empty() => continue,
             // Uma macro pode fazer qualquer coisa.
-            (name, _) if !INSTRUCTIONS.iter().any(|(other, ..)| *other == name) => return None,
+            (name, _) if instruction(name).is_none() => return None,
             (_, operands) => {
                 changed.extend(operands.iter().take(2).cloned());
                 continue;

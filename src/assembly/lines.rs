@@ -70,8 +70,8 @@ pub fn split(text: &str) -> Vec<String> {
     for (at, letter) in text.char_indices() {
         match letter {
             '"' => inside = !inside,
-            '[' | '(' if !inside => depth += 1,
-            ']' | ')' if !inside => depth -= 1,
+            '[' | '(' | '{' if !inside => depth += 1,
+            ']' | ')' | '}' if !inside => depth -= 1,
             ',' if !inside && depth == 0 && !text[..at].ends_with('\'') => {
                 parts.push(text[start..at].trim().to_string());
                 start = at + 1;
@@ -84,6 +84,39 @@ pub fn split(text: &str) -> Vec<String> {
         parts.push(last.to_string());
     }
     parts
+}
+
+/// `v0.4s` ou `cores.4s`: o nome do registo e quantos números tem.
+pub fn vector(operand: &str) -> Option<(&str, u32)> {
+    let (name, shape) = operand.rsplit_once('.')?;
+    let count = shape.strip_suffix(['b', 'h', 's', 'd'])?.parse().ok()?;
+    (!name.is_empty() && name.chars().all(is_word)).then_some((name, count))
+}
+
+/// `v0.s[1]`: o nome do registo e o lugar do número.
+fn lane(operand: &str) -> Option<(&str, &str)> {
+    let (name, index) = operand.strip_suffix(']')?.split_once('[')?;
+    let name = name.trim_end().strip_suffix(['b', 'h', 's', 'd'])?.strip_suffix('.')?;
+    Some((name, index.trim_start_matches('#').trim()))
+}
+
+/// Os registos `v` de que se fala, sem a forma: não ajuda a perceber a frase.
+pub fn plain(operand: &str) -> Option<String> {
+    if let Some((name, _)) = vector(operand) {
+        return Some(name.to_string());
+    }
+    if let Some((name, index)) = lane(operand) {
+        return Some(alloc::format!("{name}[{index}]"));
+    }
+    let (inside, end) = operand.strip_prefix('{')?.rsplit_once('}')?;
+    let name = |part: &str| part.trim().rsplit_once('.').map_or(part, |(name, _)| name).trim().to_string();
+    let names: Vec<String> = split(inside).iter().map(|part| part.split('-').map(name).collect::<Vec<_>>().join(" a ")).collect();
+    let (last, others) = names.split_last()?;
+    let names = if others.is_empty() { last.clone() } else { alloc::format!("{} e {last}", others.join(", ")) };
+    Some(match end.trim().trim_start_matches('[').trim_end_matches(']') {
+        "" => names,
+        index => alloc::format!("{names}, lugar {index}"),
+    })
 }
 
 /// Um número escrito à letra, com ou sem # à frente.

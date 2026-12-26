@@ -23,6 +23,8 @@ mod macros;
 mod places;
 #[path = "asm/syntax.rs"]
 mod syntax;
+#[path = "asm/vectors.rs"]
+mod vectors;
 
 use alloc::string::String;
 use alloc::vec::Vec;
