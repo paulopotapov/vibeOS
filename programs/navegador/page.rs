@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use super::bend::{self, Bend};
 use super::boxes;
-use super::css::look::{Backdrop, Case, Gradient, Look, Shadow, TextAlign};
+use super::css::look::{Case, Edge, Layer, Look, Shadow, TextAlign};
 use super::css::{Change, Looks, Styles, View};
 use super::faces::Set;
 use super::html::Document;
@@ -56,20 +56,32 @@ impl Area {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
     pub paper: u32,
-    pub gradient: Option<Gradient>,
+    /// Até onde vai essa cor.
+    pub paper_edge: Edge,
+    /// O que está por cima da cor. A primeira tapa as outras.
+    pub layers: Vec<Layer>,
+    /// Quanto se vê delas, de 0 a 1.
+    pub alpha: f32,
+    /// Até onde as conta: as da página inteira contam-se pela altura do que lá está escrito.
+    pub tall: Option<i32>,
     /// Cima, direita, baixo, esquerda.
     pub border: [i32; 4],
+    pub padding: [i32; 4],
     pub edge: [u32; 4],
     pub radius: i32,
     /// Um bit por cada canto que fica direito.
     pub square: u8,
     pub shadow: Option<Shadow>,
-    pub backdrop: Option<Backdrop>,
 }
 
 impl Panel {
     pub fn plain(paper: u32) -> Self {
-        Panel { paper, gradient: None, border: [0; 4], edge: [0; 4], radius: 0, square: 0, shadow: None, backdrop: None }
+        Panel { paper, paper_edge: Edge::Border, layers: Vec::new(), alpha: 1.0, tall: None, border: [0; 4], padding: [0; 4], edge: [0; 4], radius: 0, square: 0, shadow: None }
+    }
+
+    /// As letras é que levam este fundo.
+    pub fn is_for_letters(&self) -> bool {
+        self.paper_edge == Edge::Text
     }
 }
 
@@ -91,10 +103,22 @@ pub struct Dress {
     pub is_full: bool,
 }
 
+/// De onde vem a cor de um texto.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Dip {
+    /// É a cor dele.
+    #[default]
+    Own,
+    /// Não se vê, a não ser que uma caixa à volta lhe dê o fundo dela.
+    Clear,
+    /// Do fundo de uma caixa deste tamanho, com o canto dela a contar do canto do texto.
+    From(Rc<Panel>, Area),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// Um texto, com as letras que a página trouxe se não forem as do vibeOS.
-    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Option<Set> },
+    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Option<Set>, dip: Dip },
     /// Um retângulo de uma cor.
     Fill(u32),
     /// O fundo de uma caixa.

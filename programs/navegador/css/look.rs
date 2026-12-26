@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use super::super::faces::{Hand, Set};
 use super::super::page;
+use super::gradient::Gradient;
 use super::moves::Motion;
 use super::turn::{self, Matrix, Step};
 use super::values::{self, color, function, length, parts, plain, words, Color, Length, Units, CLEAR};
@@ -193,22 +194,34 @@ pub struct Shadow {
     pub color: Color,
 }
 
-/// Uma cor que se vai tornando noutra.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gradient {
-    pub from: Color,
-    pub to: Color,
-    /// Da esquerda para a direita, em vez de cima para baixo.
-    pub is_across: bool,
+/// O que se pinta no fundo de uma caixa, por cima da cor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Art {
+    /// Uma imagem: a folha de estilo que a pediu, e o que lá está escrito.
+    Link { from: Rc<str>, link: Rc<str> },
+    Gradient(Rc<Gradient>),
 }
 
-/// Uma imagem no fundo de uma caixa.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Backdrop {
-    /// A folha de estilo que a pediu, e o que lá está escrito.
-    pub from: Rc<str>,
-    pub link: Rc<str>,
-    pub way: Spread,
+/// Até onde vai uma coisa numa caixa.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Border,
+    Padding,
+    Content,
+    /// Só onde estão as letras.
+    Text,
+}
+
+impl Edge {
+    fn read(word: &str) -> Option<Self> {
+        Some(match word {
+            "border-box" => Edge::Border,
+            "padding-box" => Edge::Padding,
+            "content-box" => Edge::Content,
+            "text" => Edge::Text,
+            _ => return None,
+        })
+    }
 }
 
 /// Como uma imagem se espalha pelo fundo.
@@ -220,13 +233,227 @@ pub struct Spread {
     /// Onde encosta, na largura e na altura.
     pub at: [Length; 2],
     pub repeats: [bool; 2],
+    /// Onde começa, e até onde se vê.
+    pub origin: Edge,
+    pub clip: Edge,
+    /// Fica no mesmo sítio da janela quando a página desliza.
+    pub is_fixed: bool,
+}
+
+/// Uma das coisas que estão no fundo de uma caixa.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub art: Art,
+    pub way: Spread,
+}
+
+/// Tudo o que as folhas de estilo dizem do fundo, menos a cor. Cada lista pode ter menos do que
+/// as imagens, e nesse caso começa outra vez.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Backs {
+    arts: Vec<Option<Art>>,
+    at: Vec<[Length; 2]>,
+    sizes: Vec<(Fit, [Length; 2])>,
+    repeats: Vec<[bool; 2]>,
+    origins: Vec<Edge>,
+    clips: Vec<Edge>,
+    fixed: Vec<bool>,
+}
+
+impl Backs {
+    /// O que `background` deixa quando só diz a cor.
+    fn plain() -> Self {
+        let usual = Spread::USUAL;
+        Backs {
+            arts: [None].into(),
+            at: [usual.at].into(),
+            sizes: [(usual.fit, usual.size)].into(),
+            repeats: [usual.repeats].into(),
+            origins: [usual.origin].into(),
+            clips: [usual.clip].into(),
+            fixed: [false].into(),
+        }
+    }
+
+    /// Por ordem: a primeira é a que fica por cima.
+    pub fn layers(&self) -> Vec<Layer> {
+        fn turn<T: Clone>(all: &[T], at: usize, usual: T) -> T {
+            if all.is_empty() { usual } else { all[at % all.len()].clone() }
+        }
+        let one = |(at, art): (usize, &Option<Art>)| {
+            let usual = Spread::USUAL;
+            let (fit, size) = turn(&self.sizes, at, (usual.fit, usual.size));
+            let way = Spread {
+                fit,
+                size,
+                at: turn(&self.at, at, usual.at),
+                repeats: turn(&self.repeats, at, usual.repeats),
+                origin: turn(&self.origins, at, usual.origin),
+                clip: turn(&self.clips, at, usual.clip),
+                is_fixed: turn(&self.fixed, at, false),
+            };
+            Some(Layer { art: art.clone()?, way })
+        };
+        self.arts.iter().enumerate().filter_map(one).collect()
+    }
+
+    /// Até onde vai a cor do fundo: o mesmo que a imagem de baixo.
+    pub fn clip(&self) -> Edge {
+        match self.arts.len().max(1) {
+            _ if self.clips.is_empty() => Edge::Border,
+            count => self.clips[(count - 1) % self.clips.len()],
+        }
+    }
+
+    /// Este, mas com os sítios e os tamanhos a `part` do caminho entre outros dois.
+    pub fn moved(&self, from: &Self, to: &Self, part: f32) -> Self {
+        fn mix<T: Clone>(from: &[T], to: &[T], usual: &T, mix: impl Fn(&T, &T) -> T) -> Vec<T> {
+            let of = |all: &[T], at: usize| if all.is_empty() { usual.clone() } else { all[at % all.len()].clone() };
+            (0..from.len().max(to.len())).map(|at| mix(&of(from, at), &of(to, at))).collect()
+        }
+        let usual = Spread::USUAL;
+        let both = |a: &[Length; 2], b: &[Length; 2]| [0, 1].map(|side| a[side].between(&b[side], part));
+        let sizes = |a: &(Fit, [Length; 2]), b: &(Fit, [Length; 2])| (if part < 0.5 { a.0 } else { b.0 }, both(&a.1, &b.1));
+        Backs { at: mix(&from.at, &to.at, &usual.at, both), sizes: mix(&from.sizes, &to.sizes, &(usual.fit, usual.size), sizes), ..self.clone() }
+    }
+
+    /// Tudo o que `background` pode dizer, e a cor.
+    fn read(value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<(Self, Color)> {
+        let (mut own, mut paper) = (Backs::default(), CLEAR);
+        let layers = parts(value, b',');
+        let count = layers.len();
+        for (number, layer) in layers.into_iter().enumerate() {
+            // A barra pode vir colada às medidas.
+            let layer = split_bar(layer);
+            let usual = Spread::USUAL;
+            let (mut at, mut size, mut repeats, mut boxes) = (Vec::new(), None::<Vec<&str>>, Vec::new(), Vec::new());
+            let (mut picture, mut is_fixed) = (None, false);
+            for word in words(&layer) {
+                if word == "/" {
+                    size = Some(Vec::new());
+                } else if let Some(one) = art(word, units, base, current) {
+                    if picture.replace(one).is_some() {
+                        return None;
+                    }
+                } else if let Some(dye) = color(word, current) {
+                    if number + 1 != count {
+                        return None;
+                    }
+                    paper = dye;
+                } else if Spread::repeats(word).is_some() {
+                    repeats.push(word);
+                } else if let Some(edge) = Edge::read(word) {
+                    boxes.push(edge);
+                } else if matches!(word, "scroll" | "local" | "fixed") {
+                    is_fixed = word == "fixed";
+                } else {
+                    size.as_mut().filter(|size| size.len() < 2).unwrap_or(&mut at).push(word);
+                }
+            }
+            own.arts.push(picture.flatten());
+            own.at.push(if at.is_empty() { usual.at } else { Spread::place(&at.join(" "), units)? });
+            own.sizes.push(match size {
+                Some(size) => Spread::sizes(&size.join(" "), units)?,
+                None => (usual.fit, usual.size),
+            });
+            own.repeats.push(if repeats.is_empty() { usual.repeats } else { Spread::repeats(&repeats.join(" "))? });
+            own.origins.push(boxes.iter().copied().find(|edge| *edge != Edge::Text).unwrap_or(usual.origin));
+            own.clips.push(boxes.last().copied().unwrap_or(usual.clip));
+            own.fixed.push(is_fixed);
+        }
+        Some((own, paper))
+    }
+
+    /// Uma das partes de `background`, sozinha.
+    fn set(&mut self, name: &str, value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<()> {
+        fn each<T>(value: &str, read: impl FnMut(&str) -> Option<T>) -> Option<Vec<T>> {
+            parts(value, b',').into_iter().map(read).collect::<Option<Vec<_>>>().filter(|all| !all.is_empty())
+        }
+        match name {
+            "background-image" => self.arts = each(value, |one| art(one, units, base, current))?,
+            "background-position" => self.at = each(value, |one| Spread::place(one, units))?,
+            "background-position-x" | "background-position-y" => {
+                let axis = usize::from(name.ends_with('y'));
+                let sides = ["left", "right", "top", "bottom"];
+                let read = |one: &str| {
+                    // Cada nome destes tem os seus dois lados.
+                    let is_other = words(one).iter().any(|word| sides.iter().position(|side| side == word).is_some_and(|at| at / 2 != axis));
+                    let text = if axis == 1 && !words(one).iter().any(|word| sides.contains(word)) { format!("center {one}") } else { one.to_string() };
+                    Some(Spread::place(&text, units).filter(|_| !is_other)?[axis].clone())
+                };
+                let new = each(value, read)?;
+                let old = core::mem::take(&mut self.at);
+                self.at = (0..new.len().max(old.len())).map(|at| {
+                    let mut one = if old.is_empty() { Spread::USUAL.at } else { old[at % old.len()].clone() };
+                    one[axis] = new[at % new.len()].clone();
+                    one
+                }).collect();
+            }
+            "background-size" => self.sizes = each(value, |one| Spread::sizes(one, units))?,
+            "background-repeat" => self.repeats = each(value, Spread::repeats)?,
+            "background-origin" => self.origins = each(value, |one| Edge::read(one).filter(|edge| *edge != Edge::Text))?,
+            "background-clip" => self.clips = each(value, Edge::read)?,
+            "background-attachment" => self.fixed = each(value, |one| matches!(one, "scroll" | "local" | "fixed").then_some(one == "fixed"))?,
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+/// Uma imagem ou um degradê. `Some(None)` é `none`.
+fn art(text: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<Option<Art>> {
+    if text == "none" {
+        return Some(None);
+    }
+    if let Some(link) = url(text) {
+        return Some(Some(Art::Link { from: base.clone(), link: link.into() }));
+    }
+    match function(text)? {
+        // De várias, a primeira serve.
+        ("image-set" | "-webkit-image-set", inside) => {
+            let first = *words(parts(inside, b',').first()?).first()?;
+            match quoted(first) {
+                Some(link) => Some(Some(Art::Link { from: base.clone(), link: link.as_str().into() })),
+                None => art(first, units, base, current),
+            }
+        }
+        _ => Gradient::read(text, current, units).map(|gradient| Some(Art::Gradient(Rc::new(gradient)))),
+    }
+}
+
+/// Põe espaços à volta da barra que separa o sítio do tamanho, se ela estiver fora de parênteses.
+fn split_bar(text: &str) -> String {
+    let (mut out, mut depth, mut quote) = (String::with_capacity(text.len() + 2), 0, None);
+    for letter in text.chars() {
+        match letter {
+            '"' | '\'' if quote.is_none() => quote = Some(letter),
+            _ if quote == Some(letter) => quote = None,
+            '(' if quote.is_none() => depth += 1,
+            ')' if quote.is_none() => depth -= 1,
+            '/' if quote.is_none() && depth == 0 => {
+                out.push_str(" / ");
+                continue;
+            }
+            _ => {}
+        }
+        out.push(letter);
+    }
+    out
 }
 
 impl Spread {
-    const USUAL: Self = Spread { fit: Fit::Fill, size: [Length::Auto, Length::Auto], at: [Length::ZERO, Length::ZERO], repeats: [true; 2] };
+    pub const USUAL: Self = Spread {
+        fit: Fit::Fill,
+        size: [Length::Auto, Length::Auto],
+        at: [Length::ZERO, Length::ZERO],
+        repeats: [true; 2],
+        origin: Edge::Padding,
+        clip: Edge::Border,
+        is_fixed: false,
+    };
 
     /// Uma palavra de `background-position`, `background-size` ou `background-repeat`.
-    fn place(value: &str, units: &Units) -> Option<[Length; 2]> {
+    pub fn place(value: &str, units: &Units) -> Option<[Length; 2]> {
         let half = Length::Sum(0.0, 0.5);
         let (mut at, mut next) = ([half.clone(), half], 0);
         let mut last = None;
@@ -261,18 +488,24 @@ impl Spread {
             "contain" => return Some((Fit::Contain, [Length::Auto, Length::Auto])),
             _ => {}
         }
-        let all = words(value).into_iter().map(|word| length(word, units)).collect::<Option<Vec<_>>>()?;
+        let read = |word| length(word, units).filter(|length| matches!(length, Length::Auto | Length::Sum(..) | Length::Pick(..)));
+        let all = words(value).into_iter().map(read).collect::<Option<Vec<_>>>().filter(|all| all.len() < 3)?;
         Some((Fit::Fill, [all.first()?.clone(), all.get(1).cloned().unwrap_or(Length::Auto)]))
     }
 
-    fn repeats(word: &str) -> Option<[bool; 2]> {
-        Some(match word {
-            "repeat" | "round" | "space" => [true; 2],
-            "no-repeat" => [false; 2],
-            "repeat-x" => [true, false],
-            "repeat-y" => [false, true],
-            _ => return None,
-        })
+    fn repeats(text: &str) -> Option<[bool; 2]> {
+        let one = |word: &str| match word {
+            "repeat" | "round" | "space" => Some(true),
+            "no-repeat" => Some(false),
+            _ => None,
+        };
+        match words(text)[..] {
+            ["repeat-x"] => Some([true, false]),
+            ["repeat-y"] => Some([false, true]),
+            [both] => Some([one(both)?; 2]),
+            [across, down] => Some([one(across)?, one(down)?]),
+            _ => None,
+        }
     }
 }
 
@@ -418,6 +651,8 @@ pub struct Letters {
     pub weight: u16,
     pub is_slanted: bool,
     pub color: Color,
+    /// A cor das letras, se não for a de `color`: o resto continua com a outra.
+    pub ink: Option<Color>,
     pub align: TextAlign,
     pub tall: Tall,
     /// Os espaços seguidos contam todos, as mudanças de linha também, e o texto dá a volta.
@@ -462,10 +697,8 @@ pub struct Look {
     /// O que uma sombra por dentro põe por cima do fundo todo.
     pub tinge: Color,
     pub paper: Color,
-    pub gradient: Option<Gradient>,
-    pub backdrop: Option<Backdrop>,
-    /// Guardado à parte, que pode vir antes da imagem.
-    pub spread_out: Spread,
+    /// Nada se a página não disser nada do fundo, além da cor.
+    pub backs: Option<Rc<Backs>>,
     pub shadow: Option<Shadow>,
     pub outline: f32,
     /// Largura e altura: a pedida, a menor e a maior.
@@ -519,12 +752,18 @@ pub struct Look {
 }
 
 impl Letters {
+    /// A cor com que se escreve.
+    pub fn ink(&self) -> Color {
+        self.ink.unwrap_or(self.color)
+    }
+
     pub fn new(size: f32, color: Color) -> Self {
         Letters {
             size,
             weight: 400,
             is_slanted: false,
             color,
+            ink: None,
             align: TextAlign::Start,
             tall: Tall::Normal,
             keeps_spaces: false,
@@ -612,9 +851,7 @@ impl Look {
             radius: [NONE; 4],
             tinge: CLEAR,
             paper: CLEAR,
-            gradient: None,
-            backdrop: None,
-            spread_out: Spread::USUAL,
+            backs: None,
             shadow: None,
             outline: 0.0,
             width: [AUTO; 3],
@@ -690,6 +927,16 @@ impl Look {
     /// A página mexeu-lhe com `transform` ou parecidos.
     pub fn is_turned(&self) -> bool {
         !self.turns.is_empty() || self.moves.iter().any(Option::is_some)
+    }
+
+    /// O que se pinta por cima da cor do fundo. A primeira fica por cima.
+    pub fn layers(&self) -> Vec<Layer> {
+        self.backs.as_ref().map_or(Vec::new(), |backs| backs.layers())
+    }
+
+    /// Até onde vai a cor do fundo.
+    pub fn paper_edge(&self) -> Edge {
+        self.backs.as_ref().map_or(Edge::Border, |backs| backs.clip())
     }
 
     /// A cor que o fundo tem mesmo.
@@ -898,40 +1145,6 @@ fn quoted(text: &str) -> Option<String> {
     Some(out)
 }
 
-fn gradient(name: &str, inside: &str, current: Color) -> Option<Gradient> {
-    let mut stops = parts(inside, b',');
-    let first = *stops.first()?;
-    let read = |stop: &str| words(stop).into_iter().find_map(|word| color(word, current));
-    let mut is_across = false;
-    let mut is_back = false;
-    if name.contains("linear") && read(first).is_none() {
-        stops.remove(0);
-        let turn = first.strip_suffix("deg").and_then(|angle| angle.parse::<f32>().ok()).or_else(|| first.strip_suffix("turn")?.parse::<f32>().ok().map(|turn| turn * 360.0));
-        match turn {
-            Some(angle) => {
-                let angle = ((angle % 360.0) + 360.0) % 360.0;
-                is_across = (45.0..=135.0).contains(&angle) || (225.0..=315.0).contains(&angle);
-                is_back = !(46.0..=225.0).contains(&angle);
-            }
-            None => {
-                is_across = first.contains("right") || first.contains("left");
-                is_back = first.contains("left") || !is_across && first.contains("top");
-            }
-        }
-    } else if name.contains("radial") && read(first).is_none() {
-        stops.remove(0);
-    }
-    let colors: Vec<Color> = stops.into_iter().filter_map(read).collect();
-    let (from, to) = (*colors.first()?, *colors.last()?);
-    // As que vão do centro para fora não se fazem: fica a cor do meio delas.
-    if !name.contains("linear") {
-        let middle = values::mix(from, to, 0.5);
-        return Some(Gradient { from: middle, to: middle, is_across: false });
-    }
-    let (from, to) = if is_back { (to, from) } else { (from, to) };
-    Some(Gradient { from, to, is_across })
-}
-
 /// O endereço de `url(...)`.
 pub fn url(text: &str) -> Option<&str> {
     let inside = text.strip_prefix("url(")?.strip_suffix(')')?.trim();
@@ -963,6 +1176,7 @@ impl Look {
         let dye = |text: &str| color(text, current);
         match name {
             "color" => self.letters.color = color(value, current)?,
+            "-webkit-text-fill-color" => self.letters.ink = if value.eq_ignore_ascii_case("currentcolor") { None } else { Some(dye(value)?) },
             "font-size" => {}
             "font-weight" => {
                 self.letters.weight = match value {
@@ -1175,54 +1389,20 @@ impl Look {
                 self.radius = [first.clone(), second.clone(), all.get(2).unwrap_or(first).clone(), all.get(3).unwrap_or(second).clone()];
             }
             "background" => {
-                (self.paper, self.gradient, self.backdrop) = (CLEAR, None, None);
+                let (backs, paper) = Backs::read(value, units, base, current)?;
+                self.paper = paper;
+                self.backs = (backs != Backs::plain()).then(|| Rc::new(backs));
                 self.is_dressed = true;
-                self.spread_out = Spread::USUAL;
-                for layer in parts(value, b',') {
-                    let (mut at, mut size) = (Vec::new(), None);
-                    for word in words(layer) {
-                        if word == "/" {
-                            size = Some(Vec::new());
-                        } else if let Some(paper) = dye(word) {
-                            self.paper = paper;
-                        } else if let Some(repeats) = Spread::repeats(word) {
-                            self.spread_out.repeats = repeats;
-                        } else if word.starts_with("url(") || word.contains("gradient(") || word == "none" {
-                            self.set("background-image", word, units, base);
-                        } else if !matches!(word, "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text") {
-                            size.as_mut().unwrap_or(&mut at).push(word);
-                        }
-                    }
-                    if let Some(at) = Spread::place(&at.join(" "), units).filter(|_| !at.is_empty()) {
-                        self.spread_out.at = at;
-                    }
-                    if let Some((fit, size)) = size.and_then(|size| Spread::sizes(&size.join(" "), units)) {
-                        (self.spread_out.fit, self.spread_out.size) = (fit, size);
-                    }
-                }
             }
-            "background-position" => self.spread_out.at = Spread::place(parts(value, b',').first()?, units)?,
-            "background-position-x" => self.spread_out.at[0] = Spread::place(value, units)?[0].clone(),
-            "background-position-y" => self.spread_out.at[1] = if matches!(value, "top" | "bottom" | "center") { Spread::place(value, units)?[1].clone() } else { measure(value)? },
-            "background-size" => (self.spread_out.fit, self.spread_out.size) = Spread::sizes(parts(value, b',').first()?, units)?,
-            "background-repeat" => self.spread_out.repeats = Spread::repeats(words(value).first()?)?,
+            "background-image" | "background-position" | "background-position-x" | "background-position-y" | "background-size" | "background-repeat"
+            | "background-origin" | "background-clip" | "background-attachment" | "-webkit-background-clip" | "-webkit-background-size" | "-webkit-background-origin" => {
+                let mut backs = self.backs.as_deref().cloned().unwrap_or_default();
+                backs.set(name.trim_start_matches("-webkit-"), value, units, base, current)?;
+                self.backs = Some(Rc::new(backs));
+                self.is_dressed |= name == "background-image";
+            }
             "background-color" => {
                 self.paper = dye(value)?;
-                self.is_dressed = true;
-            }
-            "background-image" => {
-                self.gradient = None;
-                for layer in parts(value, b',') {
-                    if let Some(link) = url(layer) {
-                        self.backdrop.get_or_insert_with(|| Backdrop { from: base.clone(), link: link.into(), way: Spread::USUAL });
-                    } else if let Some((name, inside)) = function(layer).filter(|(name, _)| name.ends_with("gradient")) {
-                        self.gradient = self.gradient.or_else(|| gradient(name, inside, current));
-                    } else if layer == "none" {
-                        self.backdrop = None;
-                    } else {
-                        return None;
-                    }
-                }
                 self.is_dressed = true;
             }
             "box-shadow" | "-webkit-box-shadow" => {
@@ -1478,6 +1658,7 @@ impl Look {
         let (to, from) = (&mut self.letters, &other.letters);
         match name {
             "color" => to.color = from.color,
+            "-webkit-text-fill-color" => to.ink = from.ink,
             "font-size" => to.size = from.size,
             "font-weight" => to.weight = from.weight,
             "font-style" => to.is_slanted = from.is_slanted,
@@ -1513,10 +1694,22 @@ impl Look {
             "border-style" => self.is_drawn = other.is_drawn,
             "border-color" => self.edge = other.edge,
             "border-radius" => self.radius = other.radius.clone(),
-            "background" => (self.paper, self.gradient, self.backdrop, self.spread_out) = (other.paper, other.gradient, other.backdrop.clone(), other.spread_out.clone()),
-            "background-size" | "background-position" | "background-repeat" => self.spread_out = other.spread_out.clone(),
+            "background" => (self.paper, self.backs) = (other.paper, other.backs.clone()),
+            "background-size" | "background-position" | "background-repeat" | "background-origin" | "background-clip" | "-webkit-background-clip" | "background-attachment" | "background-image" => {
+                let mut backs = self.backs.as_deref().cloned().unwrap_or_default();
+                let from = other.backs.as_deref().cloned().unwrap_or_default();
+                match name.trim_start_matches("-webkit-background-").trim_start_matches("background-") {
+                    "size" => backs.sizes = from.sizes,
+                    "position" => backs.at = from.at,
+                    "repeat" => backs.repeats = from.repeats,
+                    "origin" => backs.origins = from.origins,
+                    "clip" => backs.clips = from.clips,
+                    "attachment" => backs.fixed = from.fixed,
+                    _ => backs.arts = from.arts,
+                }
+                self.backs = (backs != Backs::default()).then(|| Rc::new(backs));
+            }
             "background-color" => self.paper = other.paper,
-            "background-image" => (self.gradient, self.backdrop) = (other.gradient, other.backdrop.clone()),
             "box-shadow" => (self.shadow, self.tinge) = (other.shadow, other.tinge),
             "width" => self.width[0] = other.width[0].clone(),
             "min-width" => self.width[1] = other.width[1].clone(),

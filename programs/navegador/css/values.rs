@@ -460,11 +460,8 @@ fn color_at(text: &str, current: Color, depth: usize) -> Option<Color> {
             let whole = |at: usize| part(at, 100.0).map(|share| (share / 100.0).clamp(0.0, 1.0));
             let (hue, full, light) = (angle(0)?, whole(1)?, whole(2)?);
             let turn = hue - 360.0 * maths::floor(f64::from(hue / 360.0)) as f32;
-            let one = |shift: f32| {
-                let at = (shift + turn / 30.0) % 12.0;
-                255.0 * (light - full * light.min(1.0 - light) * (at - 3.0).min(9.0 - at).clamp(-1.0, 1.0))
-            };
-            dye(one(0.0), one(8.0), one(4.0), alpha)
+            let [red, green, blue] = from_hsl(turn / 360.0, full, light);
+            dye(255.0 * red, 255.0 * green, 255.0 * blue, alpha)
         }
         "oklch" => {
             let (light, much, hue) = (part(0, 1.0)?, part(1, 0.4)?, f64::from(angle(2)?) * core::f64::consts::PI / 180.0);
@@ -475,21 +472,58 @@ fn color_at(text: &str, current: Color, depth: usize) -> Option<Color> {
     })
 }
 
+/// Os três números de uma cor escrita em Oklab ou em Oklch, mesmo que o ecrã não a saiba mostrar.
+pub fn in_oklab(text: &str) -> Option<[f32; 3]> {
+    let (name, inside) = function(text)?;
+    let words = words(inside);
+    let part = |at: usize, most: f32| {
+        let word = words.get(at)?;
+        if *word == "none" { Some(0.0) } else { word.strip_suffix('%').map_or_else(|| word.parse().ok(), |part| Some(part.parse::<f32>().ok()? / 100.0 * most)) }
+    };
+    match name {
+        "oklab" => Some([part(0, 1.0)?, part(1, 0.4)?, part(2, 0.4)?]),
+        "oklch" => {
+            let (much, angle) = (part(1, 0.4)?, f64::from(words.get(2)?.trim_end_matches("deg").parse::<f32>().ok()?) * core::f64::consts::PI / 180.0);
+            Some([part(0, 1.0)?, much * maths::cos(angle) as f32, much * maths::sin(angle) as f32])
+        }
+        _ => None,
+    }
+}
+
 fn oklab(light: f32, a: f32, b: f32, alpha: f32) -> Color {
+    let [red, green, blue] = from_oklab(light, a, b);
+    dye(255.0 * red, 255.0 * green, 255.0 * blue, alpha)
+}
+
+/// De quanta luz sai de um ponto para o número que o ecrã quer, os dois de 0 a 1.
+pub fn curved(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * maths::pow(f64::from(x), 1.0 / 2.4) as f32 - 0.055 }
+}
+
+/// O contrário.
+pub fn uncurved(x: f32) -> f32 {
+    if x <= 0.040_45 { x / 12.92 } else { maths::pow(f64::from((x + 0.055) / 1.055), 2.4) as f32 }
+}
+
+/// Vermelho, verde e azul, de 0 a 1. A matiz vem em voltas.
+pub fn from_hsl(turn: f32, full: f32, light: f32) -> [f32; 3] {
+    [0.0, 8.0, 4.0].map(|shift| {
+        let at = (shift + turn * 12.0) % 12.0;
+        light - full * light.min(1.0 - light) * (at - 3.0).min(9.0 - at).clamp(-1.0, 1.0)
+    })
+}
+
+pub fn from_oklab(light: f32, a: f32, b: f32) -> [f32; 3] {
     let cube = |x: f32| x * x * x;
     let l = cube(light + 0.396_337_78 * a + 0.215_803_76 * b);
     let m = cube(light - 0.105_561_346 * a - 0.063_854_17 * b);
     let s = cube(light - 0.089_484_18 * a - 1.291_485_5 * b);
-    let show = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        255.0 * if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * maths::pow(f64::from(x), 1.0 / 2.4) as f32 - 0.055 }
-    };
-    dye(
-        show(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
-        show(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
-        show(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
-        alpha,
-    )
+    [
+        curved(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
+        curved(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
+        curved(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
+    ]
 }
 
 /// `share` de uma cor e o resto da outra.

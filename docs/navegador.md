@@ -113,6 +113,7 @@ abrir /exemplos/cafe.html
 
 - Os desenhos e os ícones aparecem, dentro e fora dos botões.
 - Os menus que se abrem com o rato por cima abrem-se, e os botões mudam de cor. O rato fica uma mão em cima do que dá para carregar.
+- As cores que se vão tornando noutras aparecem como o site as fez: a direito, em roda ou em leque, com as cores que ele quiser, no fundo, nas bordas e até nas letras. `/exemplos/cores.html` é uma página feita só assim, sem nenhuma imagem.
 - O que se mexe, mexe-se: cores que mudam devagar, caixas que entram a deslizar, coisas que rodam ou crescem. Quando está tudo parado, o computador descansa.
 - Em cima de uma ligação, vê-se ao fundo para onde ela vai, antes de carregares.
 - Uma página que não peça cor nenhuma aparece simples, com as letras e as cores do vibeOS.

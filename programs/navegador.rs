@@ -41,6 +41,10 @@ mod layout;
 mod line;
 #[path = "navegador/easel.rs"]
 mod easel;
+#[path = "navegador/gradient.rs"]
+mod gradient;
+#[path = "navegador/grounds.rs"]
+mod grounds;
 #[path = "navegador/faces/mod.rs"]
 mod faces;
 #[path = "../src/font.rs"]

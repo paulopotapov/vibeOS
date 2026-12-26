@@ -2,14 +2,12 @@
 
 use super::bend::Sheet;
 use super::css::dots;
-use super::css::look::{Fit, Shadow, TextAlign};
+use super::css::look::{Shadow, TextAlign};
 use super::faces::Set;
-use super::page::{Area, Dress, Panel};
+use super::page::{Area, Dip, Dress, Panel};
 use super::*;
 
 const WHITE: u32 = 0xffffff;
-/// As mais pequenas juntam-se umas às outras antes de se repetirem pelo fundo.
-const TILE: i32 = 64;
 
 pub struct Painter<'a> {
     pub window: &'a Window,
@@ -88,8 +86,13 @@ impl Painter<'_> {
                 window.clip(clip.x, clip.y, clip.w, clip.h);
             }
             match &item.kind {
-                Kind::Text { text, size, bold, color, struck, under, set } => {
+                Kind::Text { text, size, bold, color, struck, under, set, dip } => {
                     self.behind(index, item, y, text);
+                    if let Dip::From(panel, area) = dip {
+                        let area = Area { x: item.x + area.x, y: y + area.y, ..*area };
+                        self.dipped(panel, area, clip, (item.x, y, item.w, *size), |color| self.text(set.as_ref(), (item.x, y), *size, color, *bold, text));
+                        continue;
+                    }
                     self.text(set.as_ref(), (item.x, y), *size, *color, *bold, text);
                     if *under {
                         // Sem folhas de estilo, o risco das ligações é mais claro do que elas.
@@ -198,7 +201,7 @@ impl Painter<'_> {
     }
 
     /// Uma cor que pode deixar ver o que está por trás.
-    fn tint(&self, (x, y): (i32, i32), (w, h): (i32, i32), color: u32) {
+    pub fn tint(&self, (x, y): (i32, i32), (w, h): (i32, i32), color: u32) {
         match color >> 24 {
             0 => {}
             255 => self.window.fill(x, y, w, h, plain(color)),
@@ -207,28 +210,13 @@ impl Painter<'_> {
     }
 
     fn panel(&self, panel: &Panel, (x, y): (i32, i32), (w, h): (i32, i32), clip: Area) {
-        let window = self.window;
         // Os cantos nunca passam de metade do lado.
         let corners = (panel.radius.min(w.min(h) / 2).max(0), panel.square);
         if let Some(shadow) = &panel.shadow {
             self.shadow(shadow, (x, y), (w, h), corners);
         }
-        if panel.paper >> 24 != 0 {
-            match corners.0 {
-                0 => self.tint((x, y), (w, h), panel.paper),
-                _ => window.panel((x, y), (w, h), corners, 0, panel.paper, None),
-            }
-        }
-        if panel.backdrop.is_some() {
-            self.backdrop(panel, (x, y), (w, h), clip);
-        }
-        if let Some(gradient) = &panel.gradient {
-            let (from, to) = (gradient.from, gradient.to);
-            // Só há uma transparência para o fundo todo.
-            let alpha = (from >> 24).midpoint(to >> 24);
-            if alpha > 0 {
-                window.panel((x, y), (w, h), corners, 0, alpha << 24 | plain(from), Some((plain(to), gradient.is_across)));
-            }
+        if !panel.is_for_letters() {
+            self.ground(panel, Area { x, y, w, h }, corners, clip);
         }
         self.border(panel, (x, y), (w, h), corners, clip);
     }
@@ -320,7 +308,7 @@ impl Painter<'_> {
     /// página ainda está a chegar. Cada lado é a volta toda, cortada pelas diagonais. Se o fundo
     /// tapa tudo, pinta-se cheia e põe-se o meio por cima, e cada lado pode ter a sua grossura.
     fn round_border(&self, panel: &Panel, own: Area, corners: (i32, u8), clip: Area) {
-        let is_solid = panel.paper >> 24 == 255 && panel.gradient.is_none() && panel.backdrop.is_none();
+        let is_solid = panel.paper >> 24 == 255 && panel.layers.is_empty();
         let side = |side: usize, area: Area| {
             let (size, color, seen) = (panel.border[side], panel.edge[side], area.meet(clip));
             if size > 0 && color >> 24 != 0 && seen.w > 0 && seen.h > 0 {
@@ -358,63 +346,6 @@ impl Painter<'_> {
                     self.window.clip(seen.x, seen.y, seen.w, seen.h);
                     self.window.panel((inner.x, inner.y), (inner.w, inner.h), (round.clamp(0, inner.w.min(inner.h) / 2), 0), 0, panel.paper, None);
                 }
-            }
-        }
-        self.window.clip(clip.x, clip.y, clip.w, clip.h);
-    }
-
-    /// A imagem do fundo de uma caixa, talvez repetida.
-    fn backdrop(&self, panel: &Panel, (x, y): (i32, i32), (w, h): (i32, i32), clip: Area) {
-        let Some((backdrop, picture)) = panel.backdrop.as_ref().and_then(|one| Some((one, self.page.backdrops.get(&self.page.backdrop_address(one)?)?.as_ref()?))) else { return };
-        let way = &backdrop.way;
-        let (real_w, real_h) = picture.size();
-        let fitted = |scale: f32| ((real_w as f32 * scale) as i32, (real_h as f32 * scale) as i32);
-        let (by_w, by_h) = (w as f32 / real_w as f32, h as f32 / real_h as f32);
-        let (wide, tall) = match way.fit {
-            Fit::Cover => fitted(by_w.max(by_h) + 0.001),
-            Fit::Contain => fitted(by_w.min(by_h)),
-            _ => match (css::measure(&way.size[0], Some(w)), css::measure(&way.size[1], Some(h))) {
-                (Some(wide), Some(tall)) => (wide, tall),
-                (Some(wide), None) => fitted(wide as f32 / real_w as f32),
-                (None, Some(tall)) => fitted(tall as f32 / real_h as f32),
-                (None, None) => (real_w, real_h),
-            },
-        };
-        let (wide, tall) = (wide.clamp(1, 4000), tall.clamp(1, 4000));
-        let at = |axis: usize, room: i32| css::measure(&way.at[axis], Some(room)).unwrap_or(0);
-        let (mut left, mut top) = (at(0, w - wide), at(1, h - tall));
-        let repeats = way.repeats;
-        let own = Area { x, y, w, h }.meet(clip);
-        if own.w <= 0 || own.h <= 0 {
-            return;
-        }
-        // Só se prepara o que se vê, e as que se repetem preparam-se já com várias juntas.
-        let (mut many_w, mut many_h) = (wide, tall);
-        if repeats[0] {
-            left = left.rem_euclid(wide) - wide;
-            many_w = wide * (TILE / wide).max(1);
-        }
-        if repeats[1] {
-            top = top.rem_euclid(tall) - tall;
-            many_h = tall * (TILE / tall).max(1);
-        }
-        let shown = self.page.shown_backdrop(picture, (wide, tall), (many_w, many_h));
-        self.window.clip(own.x, own.y, own.w, own.h);
-        let mut row = y + top;
-        while row < own.y + own.h {
-            let mut column = x + left;
-            while column < own.x + own.w && row + many_h > own.y {
-                if column + many_w > own.x {
-                    self.rows(&shown, (column, row), own);
-                }
-                column += many_w;
-                if !repeats[0] {
-                    break;
-                }
-            }
-            row += many_h;
-            if !repeats[1] {
-                break;
             }
         }
         self.window.clip(clip.x, clip.y, clip.w, clip.h);

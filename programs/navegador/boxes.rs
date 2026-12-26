@@ -310,7 +310,7 @@ fn words(text: &str, look: &Rc<Look>, node: usize, link: Option<usize>, parts: &
 
 /// A página deu-lhe um aspeto que não depende do nome que tem.
 fn is_drawn_by_page(look: &Look) -> bool {
-    look.backdrop.is_some() || look.width[0].of(Some(100.0)).is_some()
+    !look.layers().is_empty() || look.width[0].of(Some(100.0)).is_some()
 }
 
 /// Uma caixa vai no meio do texto ou numa linha só dela.

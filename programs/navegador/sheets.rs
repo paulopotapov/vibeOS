@@ -1,6 +1,7 @@
 //! O que uma página vai buscar para se vestir: as folhas de estilo e as imagens dos fundos.
 
-use super::css::look::{Backdrop, Fit};
+use super::css::look::{Art, Fit};
+use super::grounds::Kept;
 use super::css::{self, Sheet, View};
 use super::easel::Easel;
 use super::faces::{self, Face};
@@ -21,7 +22,7 @@ const MAX_READY_DOTS: usize = 3 << 20;
 type Key = (usize, i32, i32);
 
 #[derive(Default)]
-pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>);
+pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>, pub RefCell<Vec<Kept>>);
 
 impl Ready {
     /// Esta imagem vai deixar de existir, e o endereço dela pode ser de outra a seguir.
@@ -171,41 +172,49 @@ impl Page {
     }
 
     /// O endereço da imagem de um fundo.
-    pub fn backdrop_address(&self, backdrop: &Backdrop) -> Option<String> {
-        let place = match Place::known(&backdrop.from) {
-            Some(sheet) => sheet.join(&backdrop.link),
-            None => self.join(&backdrop.link),
+    pub fn backdrop_address(&self, from: &str, link: &str) -> Option<String> {
+        let place = match Place::known(from) {
+            Some(sheet) => sheet.join(link),
+            None => self.join(link),
         };
-        place.filter(|_| is_readable(&backdrop.link)).map(|place| place.show())
+        place.filter(|_| is_readable(link)).map(|place| place.show())
+    }
+
+    /// Os endereços das imagens que estão no fundo disto.
+    pub fn backdrops_of<'a>(&'a self, item: &'a Item) -> impl Iterator<Item = String> + 'a {
+        let panel = match &item.kind {
+            Kind::Panel(panel) => Some(&**panel),
+            Kind::Field(dress) => dress.panel.as_ref(),
+            Kind::Text { dip: page::Dip::From(panel, _), .. } => Some(&**panel),
+            _ => None,
+        };
+        panel.into_iter().flat_map(|panel| &panel.layers).filter_map(|layer| match &layer.art {
+            Art::Link { from, link } => self.backdrop_address(from, link),
+            Art::Gradient(_) => None,
+        })
     }
 
     /// Põe na lista os fundos novos.
     fn seek_backdrops(&mut self) {
-        let panels = self.layout.items.iter().filter_map(|item| match &item.kind {
-            Kind::Panel(panel) => Some(&**panel),
-            Kind::Field(dress) => dress.panel.as_ref(),
-            _ => None,
-        });
-        let mut found: Vec<String> = panels.filter_map(|panel| self.backdrop_address(panel.backdrop.as_ref()?)).collect();
+        let mut found: Vec<String> = self.layout.items.iter().flat_map(|item| self.backdrops_of(item)).collect();
         found.sort_unstable();
         found.dedup();
         found.retain(|address| !self.backdrops.contains_key(address) && !self.waiting_backdrops.contains(address));
         self.waiting_backdrops.extend(found);
     }
 
-    /// Um fundo no tamanho em que se vê, repetido as vezes que for preciso.
-    pub fn shown_backdrop(&self, picture: &Rc<Image>, (w, h): (i32, i32), (many_w, many_h): (i32, i32)) -> Rc<Shown> {
+    /// A imagem de um fundo no tamanho em que se vê.
+    pub fn shown_backdrop(&self, picture: &Rc<Image>, (w, h): (i32, i32)) -> Rc<Shown> {
         let key = (Rc::as_ptr(picture) as usize, w, h);
         let mut ready = self.ready.0.borrow_mut();
         if let Some(shown) = ready.get(&key) {
             return shown.clone();
         }
-        let one = match &**picture {
+        let pixels = match &**picture {
             Image::Dots(picture) => picture.part((0, 0, picture.width as i32, picture.height as i32), w as usize, h as usize),
             Image::Drawing(drawing) => drawing.draw((w, h)),
         };
-        let pixels = if (many_w, many_h) == (w, h) { one } else { (0..many_h).flat_map(|y| (0..many_w).map(move |x| (x, y))).map(|(x, y)| one[(y % h * w + x % w) as usize]).collect() };
-        let shown = Rc::new(Shown::new(many_w, pixels));
+        let shown = Rc::new(Shown::new(w, pixels));
         if ready.values().map(|shown| shown.pixels.len()).sum::<usize>() > MAX_READY_DOTS {
             ready.clear();
         }

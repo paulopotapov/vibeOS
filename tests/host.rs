@@ -22,6 +22,9 @@ mod boxes;
 mod brush;
 #[path = "../programs/navegador/easel.rs"]
 mod easel;
+#[path = "../programs/navegador/gradient.rs"]
+mod gradient;
+mod gradients;
 #[path = "../programs/navegador/faces/mod.rs"]
 mod faces;
 #[path = "faces.rs"]

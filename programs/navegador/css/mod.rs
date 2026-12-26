@@ -8,6 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+pub mod gradient;
 pub mod look;
 pub mod moves;
 pub mod turn;
@@ -39,7 +40,7 @@ pub struct View {
 }
 
 impl View {
-    fn units(&self, em: f32, root: f32) -> Units {
+    pub fn units(&self, em: f32, root: f32) -> Units {
         Units { em, root, view: (self.width as f32, self.height as f32), zoom: self.size as f32 / 16.0 }
     }
 }
@@ -1141,7 +1142,7 @@ impl Styles {
 fn is_passed(name: &str) -> bool {
     matches!(
         name,
-        "color" | "font" | "font-size" | "font-weight" | "font-style" | "font-family" | "letter-spacing" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
+        "color" | "-webkit-text-fill-color" | "font" | "font-size" | "font-weight" | "font-style" | "font-family" | "letter-spacing" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
             | "word-break" | "visibility" | "list-style" | "list-style-type" | "border-collapse" | "border-spacing"
     )
 }

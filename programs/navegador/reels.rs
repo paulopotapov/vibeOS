@@ -61,8 +61,7 @@ impl Page {
             let layout = &self.layout;
             let is_here = |item: &Item| match &item.kind {
                 Kind::Picture(node) => moving.nodes.contains(node),
-                Kind::Panel(panel) => moving.backdrop.is_some() && panel.backdrop.as_ref().and_then(|backdrop| self.backdrop_address(backdrop)) == moving.backdrop,
-                _ => false,
+                _ => moving.backdrop.as_ref().is_some_and(|address| self.backdrops_of(item).any(|other| other == *address)),
             };
             let area = |item: &Item| layout.seen(Area { x: item.x, y: item.y, w: item.w, h: item.h }, bend::NEAR, item.bend, 0);
             let is_seen = |area: &Area| area.w > 0 && area.h > 0 && area.y < bottom && area.y + area.h > top;

@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::look::{is_pen, Ink, Look};
+use super::look::{is_pen, Backs, Ink, Look};
 use super::turn::{self, Step};
 use super::values::{mix, parts, words, Color, Length};
 
@@ -254,9 +254,9 @@ impl Motion {
 }
 
 /// O que sabe passar aos poucos de um valor para o outro.
-const ALL: [&str; 28] = [
+const ALL: [&str; 29] = [
     "color", "background-color", "border-color", "border-width", "border-radius", "box-shadow", "opacity", "transform", "translate", "rotate", "scale", "width", "height",
-    "min-width", "max-width", "min-height", "max-height", "margin", "padding", "inset", "font-size", "line-height", "gap", "pen", "visibility", "flex", "font-weight", "background-position",
+    "min-width", "max-width", "min-height", "max-height", "margin", "padding", "inset", "font-size", "line-height", "gap", "pen", "visibility", "flex", "font-weight", "background-position", "background-size",
 ];
 
 /// Os nomes daqui a que corresponde uma propriedade: um lado só conta como os quatro.
@@ -266,9 +266,9 @@ pub fn groups(name: &str) -> &'static [&'static str] {
     }
     match name {
         "all" => &ALL,
-        "background" => &["background-color", "background-image", "background-position"],
+        "background" => &["background-color", "background-image", "background-position", "background-size"],
         "background-image" => &["background-image"],
-        "background-size" => &["background-position"],
+        "background-position-x" | "background-position-y" => &["background-position"],
         "border" => &["border-color", "border-width"],
         "top" | "right" | "bottom" | "left" => &["inset"],
         "outline" | "font" | "-webkit-transform" => if name == "font" { &["font-size", "line-height", "font-weight"] } else { &["transform"] },
@@ -395,15 +395,11 @@ impl Look {
                 }
                 self.letters.pen = Rc::new(pen);
             }
-            "background-position" => {
-                let (a, b) = (&from.spread_out, &to.spread_out);
-                let mut own = if part < 0.5 { a.clone() } else { b.clone() };
-                own.at = [0, 1].map(|side| a.at[side].between(&b.at[side], part));
-                own.size = [0, 1].map(|side| a.size[side].between(&b.size[side], part));
-                if let Some(backdrop) = &mut self.backdrop {
-                    backdrop.way = own.clone();
-                }
-                self.spread_out = own;
+            "background-position" | "background-size" => {
+                let usual = Backs::default();
+                let (a, b) = (from.backs.as_deref().unwrap_or(&usual), to.backs.as_deref().unwrap_or(&usual));
+                let own = self.backs.as_deref().unwrap_or(&usual).moved(a, b, part);
+                self.backs = Some(Rc::new(own));
             }
             _ => self.copy(group, if part < 0.5 { from } else { to }),
         }

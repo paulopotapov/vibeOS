@@ -307,6 +307,25 @@ def run(qemu: str, image: str, folder: str) -> None:
         time.sleep(0.6)
         check("e já não sai de lá", vm.picture().at(x + 310, y + 46 + 20) == 0x107b6a)
 
+        # Cinquenta degradês, que têm de ficar como no Chromium. Só se perdoam os arredondamentos,
+        # e os sítios onde a cor muda de repente.
+        samples = pathlib.Path(__file__).parent / "paginas" / "degrades"
+        PAGES["/degrades"] = ("text/html", (samples / "degrades.html").read_text())
+        PAGES["/degrades.png"] = ("image/png", (samples / "degrades.png").read_bytes())
+        PAGES["/chromium"] = ("text/html", "<style>* { margin: 0 }</style><img src=degrades.png>")
+        area = (x, y + 46, 896, 404)
+        went("os degradês que o Chromium pintou", "/degrades.png", lambda: address(f"{home}/chromium"))
+        eventually("que são uma imagem", lambda: vm.picture().at(x + 12, y + 46 + 12) != 0xffffff)
+        time.sleep(0.5)
+        theirs = vm.picture().part(area)
+        went("e os mesmos, pintados aqui", "/degrades", lambda: address(f"{home}/degrades"))
+
+        def is_alike() -> bool:
+            away = [abs(ours - other) for ours, other in zip(vm.picture().part(area), theirs)]
+            return max(away) > 0 and sum(one > 24 for one in away) < 200 and sum(one > 3 for one in away) < 4000
+
+        eventually("são iguais", is_alike)
+
         # As folhas de estilo, uma dentro da outra, e o que elas pedem.
         PAGES["/vestida"] = ("text/html", "<link rel=stylesheet href=/estilos/uma.css><header>cimo</header><main>meio</main><aside></aside>")
         PAGES["/estilos/uma.css"] = ("text/css", "@import 'outra.css'; main { height: 3000px } aside { position: fixed; left: 0; bottom: 0; width: 60px; height: 40px }")
