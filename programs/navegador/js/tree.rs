@@ -162,6 +162,32 @@ pub struct Function {
     /// De onde até onde vai no programa.
     pub source: (usize, usize),
     pub line: u32,
+    /// Só se percebeu por alto: o corpo lê-se outra vez quando a chamarem.
+    pub lazy: Option<Rc<Lazy>>,
+}
+
+/// O que se guarda de uma função que só se compila quando for chamada.
+pub struct Lazy {
+    /// Onde se começa a ler outra vez: nas setas é o princípio delas, nas outras o `(`.
+    pub at: usize,
+    pub at_line: u32,
+    pub end: usize,
+    pub end_line: u32,
+    pub is_arrow: bool,
+    pub outer_strict: bool,
+    pub sort: Sort,
+    pub is_async: bool,
+    pub is_generator: bool,
+    pub is_strict: bool,
+    pub name: Key,
+    pub source: (usize, usize),
+    pub line: u32,
+    pub params: u32,
+    pub length: u32,
+    /// Os nomes de fora que usa.
+    pub free: Vec<Key>,
+    /// As que ficam lá dentro, por ordem, para as saltar ao ler outra vez.
+    pub inner: Vec<Rc<Lazy>>,
 }
 
 pub struct Line {

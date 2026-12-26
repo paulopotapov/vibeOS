@@ -1,15 +1,18 @@
 //! Transforma um programa já percebido em instruções.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
-use super::code::{Capture, Code, Constant, Exported, Failure, Op, Source};
+use super::code::{Capture, Code, Constant, Exported, Failure, Op, Pending, Source};
 use super::names::{self, Key, Names};
+use super::parser;
 use super::text::Text;
-use super::tree::{self, Case, Class, Declared, Each, Export, Expr, Kind, Line, Member, Name, Pattern, Program, Property, Role, Scope, Slot, Sort, Statement};
+use super::tree::{self, Case, Class, Declared, Each, Export, Expr, Kind, Lazy, Line, Member, Name, Pattern, Program, Property, Role, Scope, Slot, Sort, Statement};
 use super::value::{CONFIGURABLE, ENUMERABLE, WRITABLE};
 
 #[derive(Clone, Copy)]
@@ -21,6 +24,8 @@ struct Local {
     is_cell: bool,
     /// Já tem valor de certeza.
     is_ready: bool,
+    /// A que tinha o mesmo nome e ficou tapada.
+    hides: Option<u32>,
 }
 
 /// O que há à volta de uma instrução, para quando se salta para fora.
@@ -45,6 +50,9 @@ struct Function<'a> {
     /// De que espécie é cada variável que veio de fora.
     kinds: Vec<Kind>,
     locals: Vec<Local>,
+    /// Onde está a última variável de cada nome, e cada uma das que vêm de fora.
+    places: BTreeMap<Key, u32>,
+    outer: BTreeMap<Key, u32>,
     next: u32,
     most: u32,
     around: Vec<Around<'a>>,
@@ -60,6 +68,29 @@ struct Function<'a> {
     is_generator: bool,
 }
 
+impl Function<'_> {
+    fn add(&mut self, mut local: Local) {
+        local.hides = self.places.insert(local.key, self.locals.len() as u32);
+        self.locals.push(local);
+    }
+
+    fn local(&self, key: Key) -> Option<&Local> {
+        self.places.get(&key).map(|at| &self.locals[*at as usize])
+    }
+
+    /// Ficam só as `count` primeiras.
+    fn keep(&mut self, count: usize) {
+        while self.locals.len() > count {
+            if let Some(local) = self.locals.pop() {
+                match local.hides {
+                    Some(before) => self.places.insert(local.key, before),
+                    None => self.places.remove(&local.key),
+                };
+            }
+        }
+    }
+}
+
 enum Place {
     Local(Local),
     Outside(u32, Kind),
@@ -72,14 +103,33 @@ pub struct Compiler<'a> {
     all: Vec<Function<'a>>,
     /// As variáveis dos `with` à volta.
     withs: Vec<Key>,
+    /// As variáveis de fora da função que se vai compilar, quando foi deixada para depois.
+    preset: Option<(Vec<Capture>, Vec<Kind>)>,
 }
 
 /// Uma coisa que não se consegue fazer: a mensagem.
 type Done<T = ()> = Result<T, String>;
 
+/// Compila agora uma função que se tinha deixado para depois.
+pub fn compile_lazy(stub: &Code, names: &mut Names, is_module: bool) -> Done<Rc<Code>> {
+    let Some(pending) = &stub.lazy else { return Err("Not lazy".into()) };
+    let mut function = parser::parse_lazy(&stub.source.text, names, &pending.info, is_module).map_err(|mistake| mistake.text)?;
+    if pending.itself {
+        if let Some(function) = Rc::get_mut(&mut function) {
+            function.scope.names.push(Declared { key: pending.info.name, kind: Kind::Itself, captured: true });
+        }
+    }
+    // As variáveis de fora já se sabem: têm de ficar pela mesma ordem.
+    let preset = Some((stub.captures.clone(), pending.kinds.clone()));
+    let mut compiler = Compiler { names, source: stub.source.clone(), all: Vec::new(), withs: Vec::new(), preset };
+    let mut code = compiler.function(&function)?;
+    (code.name, code.range, code.is_class) = (stub.name, stub.range, stub.is_class);
+    Ok(Rc::new(code))
+}
+
 /// O programa inteiro. Com `is_module`, o que se importa e exporta fica em variáveis.
 pub fn compile(program: &Program, source: Source, names: &mut Names, is_module: bool) -> Done<Rc<Code>> {
-    let mut compiler = Compiler { names, source: Rc::new(source), all: Vec::new(), withs: Vec::new() };
+    let mut compiler = Compiler { names, source: Rc::new(source), all: Vec::new(), withs: Vec::new(), preset: None };
     let function = &program.function;
     compiler.begin(function);
     let (mut imports, mut exports) = (Vec::new(), Vec::new());
@@ -134,14 +184,18 @@ impl<'a> Compiler<'a> {
     }
 
     fn begin(&mut self, function: &tree::Function) {
+        let (captures, kinds) = self.preset.take().unwrap_or_default();
+        let outer = captures.iter().enumerate().map(|(at, capture)| (capture.key, at as u32)).collect();
         self.all.push(Function {
             ops: Vec::new(),
             constants: Vec::new(),
             functions: Vec::new(),
             templates: Vec::new(),
-            captures: Vec::new(),
-            kinds: Vec::new(),
+            captures,
+            kinds,
             locals: Vec::new(),
+            places: BTreeMap::new(),
+            outer,
             next: 0,
             most: 0,
             around: Vec::new(),
@@ -160,31 +214,18 @@ impl<'a> Compiler<'a> {
         self.emit(Op::Undefined);
         self.finish_return();
         let done = self.all.pop().expect("há sempre uma função");
-        Code {
-            name: function.name,
-            ops: done.ops,
-            constants: done.constants,
-            functions: done.functions,
-            templates: done.templates,
-            captures: done.captures,
-            params: function.params.len() as u32,
-            length: function.params.iter().take_while(|slot| slot.default.is_none()).count() as u32,
-            locals: done.most,
-            arguments: None,
-            rest: None,
-            sort: function.sort,
-            is_async: function.is_async,
-            is_generator: function.is_generator,
-            is_strict: function.is_strict,
-            is_class: false,
-            local_names: done.local_names,
-            lines: done.lines,
-            calls: done.calls,
-            source: self.source.clone(),
-            range: function.source,
-            imports: Vec::new(),
-            exports: Vec::new(),
-        }
+        let mut code = self.empty_code(function);
+        (code.ops, code.constants, code.functions, code.templates, code.captures) = (done.ops, done.constants, done.functions, done.templates, done.captures);
+        (code.params, code.locals) = (function.params.len() as u32, done.most);
+        code.length = function.params.iter().take_while(|slot| slot.default.is_none()).count() as u32;
+        (code.local_names, code.lines, code.calls) = (done.local_names, done.lines, done.calls);
+        code.ops.shrink_to_fit();
+        code.constants.shrink_to_fit();
+        code.functions.shrink_to_fit();
+        code.lines.shrink_to_fit();
+        code.local_names.shrink_to_fit();
+        code.calls.shrink_to_fit();
+        code
     }
 
     // Instruções e saltos.
@@ -312,7 +353,7 @@ impl<'a> Compiler<'a> {
             let slot = self.slot();
             let is_import = matches!(kind, Kind::Import(_));
             let is_ready = matches!(kind, Kind::Var | Kind::Itself) || is_import;
-            self.now().locals.push(Local { key: *key, slot, kind: *kind, is_cell: *captured || matches!(kind, Kind::Import(Some(_))), is_ready });
+            self.now().add(Local { key: *key, slot, kind: *kind, is_cell: *captured || matches!(kind, Kind::Import(Some(_))), is_ready, hides: None });
             self.call_it(slot, *key);
             if !is_ready {
                 self.emit(Op::Clear(slot));
@@ -333,12 +374,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn close(&mut self, (locals, next): (usize, u32)) {
-        self.now().locals.truncate(locals);
+        self.now().keep(locals);
         self.now().next = next;
     }
 
     fn find(&mut self, key: Key) -> Place {
-        if let Some(local) = self.now().locals.iter().rev().find(|local| local.key == key) {
+        if let Some(local) = self.now().local(key) {
             return Place::Local(*local);
         }
         let last = self.all.len() - 1;
@@ -350,11 +391,11 @@ impl<'a> Compiler<'a> {
 
     /// Procura à volta da função `inside`, e trá-la até ela.
     fn find_outside(&mut self, inside: usize, key: Key) -> Option<(u32, Kind)> {
-        if let Some(found) = self.all[inside].captures.iter().position(|capture| capture.key == key) {
-            return Some((found as u32, self.all[inside].kinds[found]));
+        if let Some(&found) = self.all[inside].outer.get(&key) {
+            return Some((found, self.all[inside].kinds[found as usize]));
         }
         let outer = inside.checked_sub(1)?;
-        let local = self.all[outer].locals.iter().rev().find(|local| local.key == key).copied();
+        let local = self.all[outer].local(key).copied();
         let (is_local, index, kind) = match local {
             Some(local) => (true, local.slot, local.kind),
             None => {
@@ -365,7 +406,9 @@ impl<'a> Compiler<'a> {
         let function = &mut self.all[inside];
         function.captures.push(Capture { key, is_local, index });
         function.kinds.push(kind);
-        Some((function.captures.len() as u32 - 1, kind))
+        let at = function.captures.len() as u32 - 1;
+        function.outer.insert(key, at);
+        Some((at, kind))
     }
 
     /// Os `with` entre aqui e o sítio onde este nome foi feito.
@@ -463,8 +506,9 @@ impl<'a> Compiler<'a> {
         let op = match self.find(key) {
             Place::Local(Local { slot, is_cell: true, .. }) => Op::FillCell(slot),
             Place::Local(Local { slot, .. }) => {
-                if let Some(local) = self.now().locals.iter_mut().rev().find(|local| local.key == key) {
-                    local.is_ready = true;
+                let function = self.now();
+                if let Some(&at) = function.places.get(&key) {
+                    function.locals[at as usize].is_ready = true;
                 }
                 Op::PutLocal(slot)
             }
@@ -489,7 +533,59 @@ impl<'a> Compiler<'a> {
         self.emit(Op::Closure(place));
     }
 
+    /// Uma função que só se compila quando a chamarem: por agora só se sabe o que ela usa de fora.
+    fn stub(&mut self, function: &tree::Function, lazy: &Rc<Lazy>) -> Code {
+        self.begin(function);
+        let last = self.all.len() - 1;
+        let itself = function.scope.names.iter().any(|declared| declared.kind == Kind::Itself);
+        for key in &lazy.free {
+            if !(itself && *key == lazy.name) {
+                self.find_outside(last, *key);
+            }
+        }
+        let kinds = core::mem::take(&mut self.now().kinds);
+        let captures = core::mem::take(&mut self.now().captures);
+        self.all.pop();
+        let mut code = self.empty_code(function);
+        (code.captures, code.params, code.length) = (captures, lazy.params, lazy.length);
+        code.lazy = Some(Box::new(Pending { info: lazy.clone(), kinds, itself }));
+        code
+    }
+
+    fn empty_code(&self, function: &tree::Function) -> Code {
+        Code {
+            name: function.name,
+            ops: Vec::new(),
+            constants: Vec::new(),
+            functions: Vec::new(),
+            templates: Vec::new(),
+            captures: Vec::new(),
+            params: 0,
+            length: 0,
+            locals: 0,
+            arguments: None,
+            rest: None,
+            sort: function.sort,
+            is_async: function.is_async,
+            is_generator: function.is_generator,
+            is_strict: function.is_strict,
+            is_class: false,
+            local_names: Vec::new(),
+            lines: Vec::new(),
+            calls: Vec::new(),
+            source: self.source.clone(),
+            range: function.source,
+            imports: Vec::new(),
+            exports: Vec::new(),
+            lazy: None,
+            real: OnceCell::new(),
+        }
+    }
+
     fn function(&mut self, function: &'a tree::Function) -> Done<Code> {
+        if let Some(lazy) = &function.lazy {
+            return Ok(self.stub(function, lazy));
+        }
         self.begin(function);
         // Primeiro os parâmetros, que já vêm na pilha pela ordem deles.
         let params: Vec<u32> = function.params.iter().map(|_| self.slot()).collect();
@@ -527,7 +623,7 @@ impl<'a> Compiler<'a> {
             if *captured {
                 self.emit(Op::MakeCell(slot));
             }
-            self.now().locals.push(Local { key: *key, slot, kind: *kind, is_cell: *captured, is_ready });
+            self.now().add(Local { key: *key, slot, kind: *kind, is_cell: *captured, is_ready, hides: None });
             self.call_it(slot, *key);
         }
         for (slot, param) in params.iter().zip(&function.params) {
@@ -789,10 +885,12 @@ impl<'a> Compiler<'a> {
                     // Um `return` lá dentro só arruma o que está mais para fora, e as variáveis
                     // de cá de dentro não se veem lá.
                     let kept = self.now().around.split_off(at);
-                    let hidden = self.now().locals.split_off(*seen);
+                    let hidden = self.now().locals[*seen..].to_vec();
+                    self.now().keep(*seen);
                     self.line(line)?;
                     self.now().around.extend(kept);
-                    self.now().locals.extend(hidden);
+                    let function = self.now();
+                    hidden.into_iter().for_each(|local| function.add(local));
                 }
             }
         }
@@ -1632,6 +1730,7 @@ impl<'a> Compiler<'a> {
             is_strict: true,
             source: (0, 0),
             line: 0,
+            lazy: None,
         };
         self.begin(&function);
         let mut rest = None;

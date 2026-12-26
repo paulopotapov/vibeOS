@@ -37,12 +37,38 @@ pub struct Lexer<'a> {
     pub line: u32,
 }
 
-/// Do maior para o mais pequeno, para o maior ganhar.
-const SIGNS: [&str; 57] = [
-    ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--",
-    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&",
-    "|", "^", "!", "~", "?", ":", "=", ".",
-];
+/// O sinal que começa aqui: do maior para o mais pequeno, para o maior ganhar. Cada letra só
+/// olha para os seus, que um programa apertado é quase só sinais.
+fn sign_at(rest: &[u8]) -> Option<&'static str> {
+    let candidates: &[&'static str] = match rest.first()? {
+        b'>' => &[">>>=", ">>=", ">>>", ">=", ">>", ">"],
+        b'.' => &["...", "."],
+        b'=' => &["===", "=>", "==", "="],
+        b'!' => &["!==", "!=", "!"],
+        b'*' => &["**=", "*=", "**", "*"],
+        b'<' => &["<<=", "<=", "<<", "<"],
+        b'&' => &["&&=", "&&", "&=", "&"],
+        b'|' => &["||=", "||", "|=", "|"],
+        b'?' => &["??=", "??", "?.", "?"],
+        b'+' => &["++", "+=", "+"],
+        b'-' => &["--", "-=", "-"],
+        b'/' => &["/=", "/"],
+        b'%' => &["%=", "%"],
+        b'^' => &["^=", "^"],
+        b'{' => &["{"],
+        b'}' => &["}"],
+        b'(' => &["("],
+        b')' => &[")"],
+        b'[' => &["["],
+        b']' => &["]"],
+        b';' => &[";"],
+        b',' => &[","],
+        b'~' => &["~"],
+        b':' => &[":"],
+        _ => return None,
+    };
+    candidates.iter().find(|sign| sign.len() == 1 || rest.starts_with(sign.as_bytes())).copied()
+}
 
 fn is_line_end(letter: char) -> bool {
     matches!(letter, '\n' | '\r' | '\u{2028}' | '\u{2029}')
@@ -135,14 +161,22 @@ impl<'a> Lexer<'a> {
                 Kind::Private(names.intern(&Text::from(alloc::format!("{}#{name}", names::PRIVATE))))
             }
             Some(letter) if starts_name(letter) => {
-                let name = self.name()?;
-                Kind::Name(names.intern(&Text::from(name)))
+                let rest = self.rest();
+                let end = rest.bytes().position(|byte| !(byte.is_ascii_alphanumeric() || byte == b'$' || byte == b'_')).unwrap_or(rest.len());
+                // Quase sempre é só ASCII e não tem nada para traduzir.
+                if end > 0 && rest.as_bytes().get(end).is_none_or(|byte| byte.is_ascii() && *byte != b'\\') {
+                    self.at += end;
+                    Kind::Name(names.intern_ascii(&rest[..end]))
+                } else {
+                    let name = self.name()?;
+                    Kind::Name(names.intern(&Text::from(name)))
+                }
             }
             Some(letter) => {
                 let rest = self.rest();
-                let sign = SIGNS.iter().find(|sign| rest.starts_with(**sign)).ok_or_else(|| alloc::format!("Invalid or unexpected token {letter}"))?;
+                let sign = sign_at(rest.as_bytes()).ok_or_else(|| alloc::format!("Invalid or unexpected token {letter}"))?;
                 // `a?.5:b` não é uma cadeia.
-                let sign = if *sign == "?." && rest[2..].starts_with(|letter: char| letter.is_ascii_digit()) { "?" } else { sign };
+                let sign = if sign == "?." && rest[2..].starts_with(|letter: char| letter.is_ascii_digit()) { "?" } else { sign };
                 self.at += sign.len();
                 Kind::Sign(sign)
             }

@@ -2434,7 +2434,7 @@ fn javascript(name: &str, every: usize) -> String {
 /// Os `.txt` são o que o Node respondeu aos mesmos programas.
 #[test]
 fn javascript_answers_like_node() {
-    for name in ["linguagem", "biblioteca", "esperas"] {
+    for name in ["linguagem", "biblioteca", "esperas", "adiadas"] {
         let right = std::fs::read_to_string(format!("tests/js/{name}.txt")).unwrap();
         // Com o lixo a passar a toda a hora, nada do que faz falta pode desaparecer.
         for every in [10, 100_000] {

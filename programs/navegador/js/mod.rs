@@ -3,7 +3,7 @@
 //! Nada disto sabe o que é uma página: quem a tem é que junta o resto.
 
 pub mod code;
-mod compiler;
+pub mod compiler;
 mod convert;
 mod index;
 mod lexer;
@@ -13,7 +13,7 @@ mod modules;
 pub mod names;
 pub mod number;
 pub mod objects;
-mod parser;
+pub mod parser;
 pub mod regex;
 mod tasks;
 pub mod text;

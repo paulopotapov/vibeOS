@@ -94,6 +94,15 @@ impl Names {
         names
     }
 
+    /// O mesmo que `intern`, para um nome em ASCII, sem fazer um texto se ele já se conhecer.
+    pub fn intern_ascii(&mut self, name: &str) -> Key {
+        let hash = name.bytes().fold(0x811c_9dc5, |hash: u32, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+        match self.index.find(hash, |place| self.all[place].text.is(name)) {
+            Some(found) => Key(found as u32),
+            None => self.intern(&Text::from(name)),
+        }
+    }
+
     pub fn intern(&mut self, text: &Text) -> Key {
         let hash = text.hash();
         if let Some(found) = self.index.find(hash, |place| self.all[place].text == *text) {

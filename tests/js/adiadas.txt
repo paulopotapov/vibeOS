@@ -1,0 +1,11 @@
+17-eu,20-eu,7
+720 again 1
+Dog: 14,18,22 e bicho (cão) antes 1
+bicho faz 4 barulhos, contando as patas uma a uma, devagar 2
+describe() { return `${this.co
+0 10 20,30,40
+ReferenceError 7 .................................................................. 794
+TypeError true
+{"x":1,"y":11,"total":3,"sum":18,"note":"um objeto feito por uma seta adiada ........"}
+1,2,3
+depois 81
