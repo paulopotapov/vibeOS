@@ -51,6 +51,11 @@ impl Text {
         Self::whole(Sheet::Wide(units.to_vec()))
     }
 
+    /// É o mesmo bocado da mesma folha? Se for, o que lá está é igual.
+    pub fn is_same_slice(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.sheet, &other.sheet) && self.start == other.start && self.len == other.len
+    }
+
     pub fn len(&self) -> usize {
         self.len as usize
     }

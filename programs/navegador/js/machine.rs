@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 
 use super::code::{Code, Constant, Failure, Op};
+use super::compiler;
 use super::modules::Module;
 use super::names::{self, Key, Names};
 use super::objects::Hooks;
@@ -165,11 +166,15 @@ pub struct Machine {
     pub zone: fn(u64) -> u64,
     /// As expressões regulares já feitas: as páginas fazem as mesmas muitas vezes.
     pub regexes: Vec<Rc<Regex>>,
+    /// O último texto em que uma expressão regular procurou, já em bocados de 16 bits.
+    pub searched: Option<(Text, Rc<Vec<u16>>)>,
     /// O estado dos números ao calhas.
     pub random: u64,
 }
 
 const MOST_FRAMES: usize = 7000;
+/// Quanta pilha tem de sobrar para se ler e compilar uma função.
+const COMPILING_STACK: usize = 128 << 10;
 /// De quantas em quantas voltas se pergunta se é para parar.
 const TICKS: u32 = 20_000;
 
@@ -209,6 +214,7 @@ impl Machine {
             clock: || 0.0,
             zone: |seconds| seconds,
             regexes: Vec::new(),
+            searched: None,
             random: 0x9e37_79b9_7f4a_7c15,
         }
     }
@@ -372,7 +378,11 @@ impl Machine {
         let Value::Object(function) = self.stack[base - 2] else { return Err(self.not_function(base, target.is_some())) };
         match &self.heap[function].class {
             Class::Closure(closure) => {
-                let code = closure.code.clone();
+                let mut code = closure.code.clone();
+                if code.lazy.is_some() {
+                    code = self.compile_late(function, &code)?;
+                }
+                let Class::Closure(closure) = &self.heap[function].class else { return Err(self.not_function(base, false)) };
                 if let Some(target) = target {
                     let can = !code.is_async && !code.is_generator && matches!(code.sort, Sort::Normal | Sort::Constructor | Sort::Derived);
                     if !can {
@@ -458,6 +468,27 @@ impl Machine {
             }
             _ => Err(self.not_function(base, target.is_some())),
         }
+    }
+
+    /// Compila a função na primeira vez que a chamam, e ela fica já com o que saiu.
+    fn compile_late(&mut self, function: Ref, stub: &Rc<Code>) -> Answer<Rc<Code>> {
+        let code = match stub.real.get() {
+            Some(code) => code.clone(),
+            None => {
+                // Ler precisa de bastante pilha do processador, mais do que uma chamada.
+                let here = 0u8;
+                if (&raw const here as usize) < self.floor.saturating_add(COMPILING_STACK) {
+                    return Err(self.too_deep());
+                }
+                let is_module = self.modules.iter().any(|module| module.address == stub.source.name);
+                let code = compiler::compile_lazy(stub, &mut self.names, is_module).map_err(|text| self.error(Proto::SyntaxError, text))?;
+                stub.real.get_or_init(|| code).clone()
+            }
+        };
+        if let Class::Closure(closure) = &mut self.heap[function].class {
+            closure.code = code.clone();
+        }
+        Ok(code)
     }
 
     fn too_deep(&mut self) -> Value {

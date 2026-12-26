@@ -1,12 +1,14 @@
 //! As instruções em que um programa se transforma.
 
+use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use super::names::Key;
 use super::text::Text;
-use super::tree::Sort;
+use super::tree::{Kind, Lazy, Sort};
 
 /// Uma instrução. As contas fazem-se numa pilha: `[a, b]` quer dizer que `b` está em cima.
 /// Os números são variáveis da função, posições no programa ou nomes.
@@ -271,6 +273,18 @@ pub struct Code {
     /// Só nos módulos: que variáveis vêm de fora e que variáveis se dão.
     pub imports: Vec<(u32, usize, Option<Key>)>,
     pub exports: Vec<Exported>,
+    /// Uma função que ainda não se compilou, e o que ela é depois de compilada.
+    pub(crate) lazy: Option<Box<Pending>>,
+    pub(crate) real: OnceCell<Rc<Code>>,
+}
+
+/// O que falta para compilar uma função.
+pub(crate) struct Pending {
+    pub info: Rc<Lazy>,
+    /// De que espécie é cada variável de fora.
+    pub kinds: Vec<Kind>,
+    /// Chama-se a si própria pelo nome.
+    pub itself: bool,
 }
 
 #[derive(Clone, Copy)]

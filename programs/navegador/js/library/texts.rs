@@ -645,6 +645,17 @@ impl Machine {
         regex.exec(units, from).map_err(|text| self.error(Proto::Error, text))
     }
 
+    /// O texto em bocados de 16 bits. Quem parte um texto aos bocados procura muitas vezes no
+    /// mesmo: copiá-lo de cada vez fazia o tempo crescer com o quadrado do tamanho.
+    fn units_of(&mut self, text: &Text) -> Rc<Vec<u16>> {
+        if let Some((_, units)) = self.searched.as_ref().filter(|(known, _)| known.is_same_slice(text)) {
+            return units.clone();
+        }
+        let units = Rc::new(text.units());
+        self.searched = Some((text.clone(), units.clone()));
+        units
+    }
+
     fn last_index(&mut self, regex: Ref) -> Answer<usize> {
         let last = self.get(regex, names::LAST_INDEX)?;
         Ok(self.to_whole(&last)?.max(0.0) as usize)
@@ -663,7 +674,11 @@ impl Machine {
         self.heap[named].parent = None;
         for (name, index) in &regex.names {
             let key = self.names.key(name);
-            self.heap[named].properties.set(key, groups.get(index - 1).cloned().unwrap_or_default(), OPEN);
+            let value = groups.get(index - 1).cloned().unwrap_or_default();
+            // Com nomes repetidos fica o que apanhou.
+            if !value.is_undefined() || self.heap[named].properties.get(key).is_none() {
+                self.heap[named].properties.set(key, value, OPEN);
+            }
         }
         named.into()
     }
@@ -674,7 +689,7 @@ impl Machine {
         let regex = regex.clone();
         let remembers = regex.flags.is_global || regex.flags.is_sticky;
         let from = if remembers { self.last_index(object)? } else { 0 };
-        let found = if from > text.len() { None } else { self.search(&regex, &text.units(), from)? };
+        let found = if from > text.len() { None } else { let units = self.units_of(text); self.search(&regex, &units, from)? };
         let Some(found) = found else {
             if remembers {
                 self.set_last_index(object, 0);

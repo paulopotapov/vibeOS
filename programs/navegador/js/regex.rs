@@ -118,6 +118,8 @@ struct Reader<'a> {
     flags: Flags,
     groups: usize,
     names: Vec<(Text, usize)>,
+    /// Onde se abriu cada grupo.
+    opened: Vec<usize>,
     /// Quantos grupos há ao todo, para se saber se `\3` é um deles.
     all_groups: usize,
     has_names: bool,
@@ -147,7 +149,7 @@ impl Regex {
         }
         let units = source.units();
         let (all_groups, has_names) = count_groups(&units);
-        let mut reader = Reader { text: &units, at: 0, flags: modes, groups: 1, names: Vec::new(), all_groups, has_names, depth: 0 };
+        let mut reader = Reader { text: &units, at: 0, flags: modes, groups: 1, names: Vec::new(), opened: Vec::new(), all_groups, has_names, depth: 0 };
         let complain = |reason: &str| format!("Invalid regular expression: /{}/{flag_text}: {reason}", source.show());
         let node = reader.either().and_then(|node| if reader.at < units.len() { Err("Unmatched ')'") } else { Ok(node) }).map_err(complain)?;
         let mut writer = Writer { ops: Vec::new(), names: &reader.names, loops: 0, flags: modes };
@@ -158,7 +160,8 @@ impl Regex {
             Some(Op::One(One::Letter(letter), _)) if !modes.ignores_case && *letter < 0x1_0000 => Some(*letter as u16),
             _ => None,
         };
-        let (ops, loops) = (writer.ops, writer.loops);
+        let (mut ops, loops) = (writer.ops, writer.loops);
+        ops.shrink_to_fit();
         Ok(Self { source: source.clone(), flags: modes, flag_text, ops, groups: reader.groups, names: reader.names, first, loops })
     }
 
@@ -358,12 +361,14 @@ impl Reader<'_> {
         }
         let index = self.groups;
         self.groups += 1;
+        self.opened.push(self.at);
         if self.eat("?") {
             if !self.eat("<") {
                 return Err("Invalid group");
             }
             let name = self.group_name()?;
-            if self.names.iter().any(|(other, _)| *other == name) {
+            // O mesmo nome pode servir em alternativas diferentes: só uma delas apanha.
+            if self.names.iter().any(|(other, index)| *other == name && !self.text[self.opened[index - 1]..self.at].contains(&u16::from(b'|'))) {
                 return Err("Duplicate capture group name");
             }
             self.names.push((name, index));
@@ -645,6 +650,16 @@ impl Set {
             }
             self.ranges.extend(more);
         }
+        // Juntos os que se tocam: sem distinguir maiúsculas ficavam milhares, e procura-se um a um.
+        self.ranges.sort_unstable();
+        self.ranges.dedup_by(|next, last| {
+            let touches = next.0 <= last.1.saturating_add(1);
+            if touches {
+                last.1 = last.1.max(next.1);
+            }
+            touches
+        });
+        self.ranges.shrink_to_fit();
         self.quick = (0..128).filter(|code| self.search(*code)).fold(0, |quick, code| quick | 1 << code);
         self
     }

@@ -2,6 +2,7 @@
 //! usados por funções que ficam lá dentro.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -23,9 +24,32 @@ type Parsed<T> = Result<T, Mistake>;
 #[derive(Default)]
 struct Live {
     names: Vec<(Key, Kind)>,
+    /// Onde está cada um, quando já são muitos: um pacote tem milhares no mesmo bloco.
+    places: BTreeMap<Key, usize>,
     /// Os nomes usados, e se foi numa função lá de dentro.
     seen: Vec<(Key, bool)>,
     is_function: bool,
+    /// O do nome que um `catch` apanha: um `var` pode repeti-lo.
+    is_catch: bool,
+    /// Os nomes que só lá estão por causa de uma função escrita num bloco de dentro.
+    hoisted: Vec<Key>,
+}
+
+/// Até quantos nomes se procura um a um.
+const FEW: usize = 16;
+
+impl Live {
+    fn find(&self, key: Key) -> Option<usize> {
+        if self.names.len() > FEW { self.places.get(&key).copied() } else { self.names.iter().position(|(other, _)| *other == key) }
+    }
+
+    fn add(&mut self, key: Key, kind: Kind) {
+        self.names.push((key, kind));
+        if self.names.len() > FEW {
+            let done = self.places.len();
+            self.places.extend(self.names.iter().enumerate().skip(done).map(|(at, (key, _))| (*key, at)));
+        }
+    }
 }
 
 /// Onde se está.
@@ -52,6 +76,33 @@ pub struct Parser<'a> {
     depth: usize,
     /// Os `with` à volta: os nomes das variáveis onde estão os objetos deles.
     withs: Vec<Key>,
+    /// Onde acabou a palavra anterior, em linhas.
+    before_line: u32,
+    /// Os nomes de fora que o último bloco a fechar usou.
+    free: Vec<Key>,
+    /// As funções por compilar que se viram, e as que já se conheciam de uma leitura anterior.
+    found: Vec<Rc<Lazy>>,
+    known: &'a [Rc<Lazy>],
+    /// A que se está a ler agora para compilar: essa não se deixa para depois.
+    wanted: Option<usize>,
+    /// A próxima função é chamada logo (`(function(){})()`): não vale a pena adiá-la.
+    eager: bool,
+    /// Está-se a declarar com `let`, `const`, `class` ou `var`: repetir pode ser um erro.
+    checking: bool,
+    clash: Option<Key>,
+}
+
+/// Uma função mais curta do que isto compila-se logo: não se ganha nada em adiá-la.
+const SHORT: usize = 120;
+
+/// O que se sabe de uma função quando se começa a lê-la.
+#[derive(Clone, Copy)]
+struct Begin {
+    at: usize,
+    line: u32,
+    is_arrow: bool,
+    mark: usize,
+    eager: bool,
 }
 
 /// Como começam essas variáveis. Ninguém consegue escrever um nome destes.
@@ -83,11 +134,49 @@ fn strength(sign: &str) -> u8 {
     }
 }
 
-pub fn parse(source: &str, names: &mut Names, is_module: bool) -> Parsed<Program> {
+fn new<'a>(source: &'a str, names: &'a mut Names, mode: Mode, is_module: bool, known: &'a [Rc<Lazy>]) -> Parser<'a> {
     let nothing = Token { kind: lexer::Kind::End, text: None, start: 0, line: 1, after_line: false };
+    Parser {
+        lexer: Lexer::new(source),
+        names,
+        token: nothing,
+        before: 0,
+        scopes: Vec::new(),
+        mode,
+        is_module,
+        links: Links::default(),
+        depth: 0,
+        withs: Vec::new(),
+        before_line: 1,
+        free: Vec::new(),
+        found: Vec::new(),
+        known,
+        wanted: None,
+        eager: false,
+        checking: false,
+        clash: None,
+    }
+}
+
+/// Lê outra vez uma função que se tinha deixado para depois.
+pub fn parse_lazy(source: &str, names: &mut Names, lazy: &Lazy, is_module: bool) -> Parsed<Rc<Function>> {
+    let mode = Mode { is_strict: lazy.outer_strict, ..Mode::default() };
+    let mut parser = new(source, names, mode, is_module, &lazy.inner);
+    (parser.lexer.at, parser.lexer.line, parser.wanted) = (lazy.at, lazy.at_line, Some(lazy.at));
+    parser.advance()?;
+    parser.scopes.push(Live { is_function: true, ..Live::default() });
+    if !lazy.is_arrow {
+        return Ok(Rc::new(parser.rest_of_function(lazy.name, lazy.sort, lazy.is_async, lazy.is_generator, lazy.source.0)?));
+    }
+    match parser.assignment()? {
+        Expr::Function(function) => Ok(function),
+        _ => parser.unexpected(),
+    }
+}
+
+pub fn parse(source: &str, names: &mut Names, is_module: bool) -> Parsed<Program> {
     let mode = Mode { is_strict: is_module, is_async: is_module, ..Mode::default() };
-    let mut parser =
-        Parser { lexer: Lexer::new(source), names, token: nothing, before: 0, scopes: Vec::new(), mode, is_module, links: Links::default(), depth: 0, withs: Vec::new() };
+    let mut parser = new(source, names, mode, is_module, &[]);
     parser.advance()?;
     parser.scopes.push(Live { is_function: true, ..Live::default() });
     let mut body = Vec::new();
@@ -112,6 +201,7 @@ pub fn parse(source: &str, names: &mut Names, is_module: bool) -> Parsed<Program
         is_strict: parser.mode.is_strict,
         source: (0, source.len()),
         line: 1,
+        lazy: None,
     };
     Ok(Program { function: Rc::new(function), links: parser.links })
 }
@@ -133,7 +223,7 @@ impl Parser<'_> {
     }
 
     fn advance(&mut self) -> Parsed<Token> {
-        self.before = self.lexer.at;
+        (self.before, self.before_line) = (self.lexer.at, self.lexer.line);
         let next = self.lexer.next(self.names).map_err(|text| Mistake { text, line: self.lexer.line })?;
         Ok(core::mem::replace(&mut self.token, next))
     }
@@ -202,14 +292,34 @@ impl Parser<'_> {
         }
     }
 
+    /// Um `let` não pode repetir um nome do seu bloco, nem um `var` atravessar um que o tenha.
+    fn clashes(&self, key: Key, kind: Kind) -> bool {
+        if kind != Kind::Var {
+            return self.scopes.last().is_some_and(|scope| scope.find(key).is_some() && !scope.hoisted.contains(&key));
+        }
+        for scope in self.scopes.iter().rev() {
+            if !scope.is_catch && scope.find(key).is_some_and(|at| matches!(scope.names[at].1, Kind::Let | Kind::Const)) {
+                return true;
+            }
+            if scope.is_function {
+                break;
+            }
+        }
+        false
+    }
+
     fn declare(&mut self, key: Key, kind: Kind) {
+        if self.checking && self.clashes(key, kind) {
+            self.clash = Some(key);
+        }
         let mut scopes = self.scopes.iter_mut().rev();
         let scope = if kind == Kind::Var { scopes.find(|scope| scope.is_function) } else { scopes.next() };
         if let Some(scope) = scope {
-            match scope.names.iter_mut().find(|(other, _)| *other == key) {
+            match scope.find(key) {
                 // Um `var` com o nome de um parâmetro é o mesmo.
-                Some((_, old)) => *old = if kind == Kind::Var { *old } else { kind },
-                None => scope.names.push((key, kind)),
+                Some(at) if kind == Kind::Var => _ = at,
+                Some(at) => scope.names[at].1 = kind,
+                None => scope.add(key, kind),
             }
         }
     }
@@ -229,6 +339,16 @@ impl Parser<'_> {
         }
     }
 
+    fn declare_checked(&mut self, pattern: &Pattern, kind: Kind) -> Parsed<()> {
+        self.checking = true;
+        self.declare_all(pattern, kind);
+        self.checking = false;
+        match self.clash.take() {
+            Some(key) => self.error(format!("Identifier '{}' has already been declared", self.names.text(key).show())),
+            None => Ok(()),
+        }
+    }
+
     fn enter(&mut self) {
         self.scopes.push(Live::default());
     }
@@ -243,7 +363,7 @@ impl Parser<'_> {
             if let Some(scope) = self.scopes.last_mut() {
                 for key in [names::THIS, names::ARGUMENTS, names::TARGET, names::ACTIVE, names::HOME] {
                     if scope.seen.iter().any(|(other, _)| *other == key) && !scope.names.iter().any(|(other, _)| *other == key) {
-                        scope.names.push((key, if key == names::THIS { Kind::Const } else { Kind::Var }));
+                        scope.add(key, if key == names::THIS { Kind::Const } else { Kind::Var });
                     }
                 }
             }
@@ -257,10 +377,14 @@ impl Parser<'_> {
         // Se foi usado das duas maneiras, fica a de dentro de uma função.
         live.seen.reverse();
         live.seen.dedup_by_key(|(key, _)| *key);
-        let captured = |key: Key| live.seen.iter().any(|(other, captured)| *other == key && *captured);
+        // Estão por ordem, ao contrário.
+        let captured = |key: Key| live.seen.binary_search_by(|(other, _)| key.cmp(other)).is_ok_and(|at| live.seen[at].1);
         let names: Vec<Declared> = live.names.iter().map(|(key, kind)| Declared { key: *key, kind: *kind, captured: captured(*key) }).collect();
+        let free = live.seen.iter().filter(|(key, _)| live.find(*key).is_none());
+        if is_function {
+            self.free = free.clone().map(|(key, _)| *key).collect();
+        }
         if let Some(outer) = self.scopes.last_mut() {
-            let free = live.seen.iter().filter(|(key, _)| !live.names.iter().any(|(other, _)| other == key));
             outer.seen.extend(free.map(|(key, captured)| (*key, *captured || is_function)));
         }
         Scope { names }
@@ -344,7 +468,7 @@ impl Parser<'_> {
             names::CLASS => {
                 let class = self.class()?;
                 let Some(name) = class.name else { return self.error("Unexpected token") };
-                self.declare(name, Kind::Let);
+                self.declare_checked(&Pattern::Name(name), Kind::Let)?;
                 Ok(Statement::Class(name, Box::new(class)))
             }
             names::WITH => {
@@ -435,6 +559,11 @@ impl Parser<'_> {
 
     fn function_statement(&mut self, is_async: bool) -> Parsed<Statement> {
         let function = self.function(is_async, true)?;
+        if let Some(at) = self.scopes.iter().rposition(|scope| scope.is_function) {
+            if at + 1 < self.scopes.len() && self.scopes[at].find(function.name).is_none() {
+                self.scopes[at].hoisted.push(function.name);
+            }
+        }
         self.declare(function.name, Kind::Var);
         self.see(function.name);
         Ok(Statement::Function(Rc::new(function)))
@@ -445,7 +574,7 @@ impl Parser<'_> {
         let mut all = Vec::new();
         loop {
             let pattern = self.pattern()?;
-            self.declare_all(&pattern, kind);
+            self.declare_checked(&pattern, kind)?;
             let value = if self.eat("=")? { Some(self.named(&pattern)?) } else { None };
             all.push((pattern, value));
             if !self.eat(",")? {
@@ -533,6 +662,9 @@ impl Parser<'_> {
         let mut catch = None;
         if self.eat_word(names::CATCH)? {
             self.enter();
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.is_catch = true;
+            }
             let mut pattern = None;
             if self.eat("(")? {
                 let place = self.pattern()?;
@@ -745,9 +877,45 @@ impl Parser<'_> {
         self.rest_of_function(name, Sort::Normal, is_async, is_generator, start)
     }
 
+    /// Se a função que começa aqui já se conhece de uma leitura anterior, salta-a.
+    fn skip_known(&mut self, is_arrow: bool) -> Parsed<Option<Function>> {
+        if self.known.is_empty() {
+            return Ok(None);
+        }
+        let Ok(place) = self.known.binary_search_by_key(&self.token.start, |lazy| lazy.at) else { return Ok(None) };
+        let lazy = self.known[place].clone();
+        if lazy.is_arrow != is_arrow {
+            return Ok(None);
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.seen.extend(lazy.free.iter().map(|key| (*key, true)));
+        }
+        (self.lexer.at, self.lexer.line) = (lazy.end, lazy.end_line);
+        self.advance()?;
+        self.found.push(lazy.clone());
+        Ok(Some(Function {
+            name: lazy.name,
+            params: Vec::new(),
+            rest: None,
+            body: Vec::new(),
+            scope: Scope::default(),
+            sort: lazy.sort,
+            is_async: lazy.is_async,
+            is_generator: lazy.is_generator,
+            is_strict: lazy.is_strict,
+            source: lazy.source,
+            line: lazy.line,
+            lazy: Some(lazy),
+        }))
+    }
+
     /// A partir dos parênteses.
     fn rest_of_function(&mut self, name: Key, sort: Sort, is_async: bool, is_generator: bool, start: usize) -> Parsed<Function> {
+        if let Some(function) = self.skip_known(false)? {
+            return Ok(Function { name, source: (start, function.source.1), ..function });
+        }
         let line = self.token.line;
+        let begin = Begin { at: self.token.start, line, is_arrow: false, mark: self.found.len(), eager: core::mem::take(&mut self.eager) };
         let old = self.mode;
         self.mode = Mode { is_async, is_generator, is_strict: old.is_strict, no_in: false };
         self.scopes.push(Live { is_function: true, ..Live::default() });
@@ -769,30 +937,57 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        self.body(name, params, rest, sort, start, line, old)
+        self.body(name, params, rest, sort, start, line, old, begin)
     }
 
     /// O corpo entre chavetas, com os parâmetros já lidos. No fim volta ao modo `old`.
-    fn body(&mut self, name: Key, params: Vec<Slot>, rest: Option<Pattern>, sort: Sort, start: usize, line: u32, old: Mode) -> Parsed<Function> {
+    #[allow(clippy::too_many_arguments)]
+    fn body(&mut self, name: Key, params: Vec<Slot>, rest: Option<Pattern>, sort: Sort, start: usize, line: u32, old: Mode, begin: Begin) -> Parsed<Function> {
         self.expect("{")?;
         self.mode.is_strict |= self.asks_strict();
         let body = self.lines()?;
         let source = (start, self.before);
-        self.finish_function(name, params, rest, body, sort, source, line, old)
+        self.finish_function(name, params, rest, body, sort, source, line, old, begin)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn finish_function(
-        &mut self, name: Key, params: Vec<Slot>, rest: Option<Pattern>, body: Vec<Line>, sort: Sort, source: (usize, usize), line: u32, old: Mode,
+        &mut self, name: Key, params: Vec<Slot>, rest: Option<Pattern>, body: Vec<Line>, sort: Sort, source: (usize, usize), line: u32, old: Mode, begin: Begin,
     ) -> Parsed<Function> {
         let scope = self.leave_function(sort);
         let Mode { is_async, is_generator, is_strict, .. } = core::mem::replace(&mut self.mode, old);
-        Ok(Function { name, params, rest, body, scope, sort, is_async, is_generator, is_strict, source, line })
+        let is_later = !begin.eager && self.wanted != Some(begin.at) && self.withs.is_empty() && source.1 - source.0 >= SHORT;
+        if !is_later {
+            return Ok(Function { name, params, rest, body, scope, sort, is_async, is_generator, is_strict, source, line, lazy: None });
+        }
+        let lazy = Rc::new(Lazy {
+            at: begin.at,
+            at_line: begin.line,
+            end: self.before,
+            end_line: self.before_line,
+            is_arrow: begin.is_arrow,
+            outer_strict: old.is_strict,
+            sort,
+            is_async,
+            is_generator,
+            is_strict,
+            name,
+            source,
+            line,
+            params: params.len() as u32,
+            length: params.iter().take_while(|slot| slot.default.is_none()).count() as u32,
+            free: core::mem::take(&mut self.free),
+            inner: self.found.split_off(begin.mark),
+        });
+        self.found.push(lazy.clone());
+        let (params, body, scope) = (Vec::new(), Vec::new(), Scope::default());
+        Ok(Function { name, params, rest: None, body, scope, sort, is_async, is_generator, is_strict, source, line, lazy: Some(lazy) })
     }
 
     /// O que vem a seguir a `=>`. O que se leu desde `seen` é da seta e não de onde ela está.
-    fn arrow(&mut self, params: Vec<Expr>, is_async: bool, seen: usize, start: usize) -> Parsed<Expr> {
-        let line = self.token.line;
+    fn arrow(&mut self, params: Vec<Expr>, is_async: bool, seen: usize, begin: Begin) -> Parsed<Expr> {
+        let (line, start) = (self.token.line, begin.at);
+        let begin = Begin { eager: core::mem::take(&mut self.eager), ..begin };
         self.expect("=>")?;
         let inner = self.scopes.last_mut().map_or(Vec::new(), |scope| scope.seen.split_off(seen));
         self.scopes.push(Live { is_function: true, seen: inner, ..Live::default() });
@@ -811,11 +1006,11 @@ impl Parser<'_> {
         rest.iter().for_each(|rest| self.declare_all(rest, Kind::Var));
         if self.is("{") {
             self.mode.no_in = false;
-            return Ok(Expr::Function(Rc::new(self.body(names::EMPTY, slots, rest, Sort::Arrow, start, line, old)?)));
+            return Ok(Expr::Function(Rc::new(self.body(names::EMPTY, slots, rest, Sort::Arrow, start, line, old, begin)?)));
         }
         let value = self.assignment()?;
         let body = Vec::from([Line { number: line, statement: Statement::Return(Some(value)) }]);
-        let function = self.finish_function(names::EMPTY, slots, rest, body, Sort::Arrow, (start, self.before), line, old)?;
+        let function = self.finish_function(names::EMPTY, slots, rest, body, Sort::Arrow, (start, self.before), line, old, begin)?;
         Ok(Expr::Function(Rc::new(function)))
     }
 
@@ -918,6 +1113,7 @@ impl Parser<'_> {
                 is_strict: true,
                 source: (0, 0),
                 line,
+                lazy: None,
             })
         })
     }
@@ -1100,7 +1296,10 @@ impl Parser<'_> {
     }
 
     fn assignment_inside(&mut self) -> Parsed<Expr> {
-        let start = self.token.start;
+        if let Some(function) = self.skip_known(true)? {
+            return Ok(Expr::Function(Rc::new(function)));
+        }
+        let begin = Begin { at: self.token.start, line: self.token.line, is_arrow: true, mark: self.found.len(), eager: false };
         let seen = self.scopes.last().map_or(0, |scope| scope.seen.len());
         if self.mode.is_generator && self.is_word(names::YIELD) {
             self.advance()?;
@@ -1120,7 +1319,7 @@ impl Parser<'_> {
                     let name = *name;
                     self.advance()?;
                     self.advance()?;
-                    return self.arrow(Vec::from([Expr::Name(name)]), true, seen, start);
+                    return self.arrow(Vec::from([Expr::Name(name)]), true, seen, begin);
                 }
             }
         }
@@ -1136,7 +1335,7 @@ impl Parser<'_> {
                 Expr::Call(callee, params, false, _) if matches!(*callee, Expr::Name(names::ASYNC)) => (params, true),
                 _ => return self.unexpected(),
             };
-            return self.arrow(params, is_async, seen, start);
+            return self.arrow(params, is_async, seen, begin);
         }
         let lexer::Kind::Sign(sign) = self.token.kind else { return Ok(left) };
         if sign == "=" {
@@ -1231,6 +1430,7 @@ impl Parser<'_> {
             }
         };
         self.advance()?;
+        self.eager |= sign == "!" && self.is_word(names::FUNCTION);
         let value = self.deeper(Self::unary)?;
         Ok(match (sign, value) {
             ("-", Expr::Number(number)) => Expr::Number(-number),
@@ -1373,6 +1573,7 @@ impl Parser<'_> {
     /// `( ... )`, que ainda pode ser o princípio de uma seta.
     fn parenthesised(&mut self) -> Parsed<Expr> {
         self.expect("(")?;
+        self.eager |= matches!(self.token.kind, lexer::Kind::Name(names::FUNCTION) | lexer::Kind::Sign("("));
         let old = core::mem::replace(&mut self.mode.no_in, false);
         let mut all = Vec::new();
         let mut only_arrow = self.is(")");
