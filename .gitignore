@@ -8,3 +8,5 @@ __pycache__/
 /partilha/
 # As autoridades do https fazem parte do código.
 !/src/tls/roots.bin
+# O dicionário com que se abrem as letras dos sites também.
+!/programs/navegador/faces/brotli.bin
