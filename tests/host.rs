@@ -2595,3 +2595,39 @@ fn selectors_find_what_browsers_find() {
         assert_eq!(selector::Selector::parse(wrong), None, "{wrong}");
     }
 }
+
+#[test]
+fn browser_reads_html_in_pieces() {
+    let source = "<!DOCTYPE html><html lang=pt><head><meta charset=utf-8><title>Olá &amp; adeus</title><style>a>b{}</style></head>\
+        <body><!-- um > comentário --><p data-x=\"a>b\" y='<p>'>ção € 😀<p>2 < 3 <<b>x</b></br></p>\
+        <table><td>c</table><form><input value=&quot;></form><template><li>t</template><svg><path d=m /></svg>\
+        <ul><li>um<li>dois</ul><textarea>\n<i></textarea><script>if (a </b) s = '</scriptx';</SCRIPT ><!x><?y>fim <div a=\"</div>";
+    let shape = |document: &html::Document| {
+        let nodes = document.inside(0).into_iter().chain(document.contents.values().flat_map(|content| document.inside(*content)));
+        nodes.map(|at| &document.nodes[at]).map(|node| format!("{}|{}|{:?}|{}\n", node.name, node.text, node.attributes, node.children.len())).collect::<String>()
+    };
+    let whole = shape(&html::Document::parse(source));
+    let read = |pieces: &[&[u8]]| {
+        let mut document = html::Document::default();
+        document.create("", "");
+        let mut parser = html::Parser::new(0);
+        pieces.iter().for_each(|piece| parser.push_bytes(&mut document, piece));
+        parser.finish(&mut document);
+        shape(&document)
+    };
+    let bytes = source.as_bytes();
+    for at in 0..=bytes.len() {
+        assert_eq!(read(&[&bytes[..at], &bytes[at..]]), whole, "cortado em {at}");
+    }
+    assert_eq!(read(&bytes.chunks(1).collect::<Vec<_>>()), whole);
+
+    // Um programa só aparece inteiro, e sem nada do que vem depois dele.
+    let mut document = html::Document::default();
+    document.create("", "");
+    let mut parser = html::Parser::new(0);
+    parser.push(&mut document, "<p>a</p><script>x = 1;");
+    assert!(document.find("p").is_some() && document.find("script").is_none());
+    parser.push(&mut document, "</script><p id=depois");
+    assert_eq!(document.text(document.find("script").unwrap()), "x = 1;");
+    assert_eq!(document.nodes[0].children.len(), 2);
+}
