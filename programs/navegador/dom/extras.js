@@ -217,6 +217,20 @@
   }
   hide(global, { visualViewport, ClipboardItem, Notification, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceObserver, performance, CSSStyleSheet });
 
+  // As folhas adotadas aplicam-se como uma etiqueta `<style>` escondida no fim da cabeça.
+  let adoptedMirror = null;
+  const showAdopted = (root) => {
+    const text = (own(root).sheets ?? []).map((sheet) => sheet.cssRules.map((rule) => rule.cssText).join("\n")).join("\n");
+    if (!adoptedMirror) {
+      adoptedMirror = document.createElement("style");
+      adoptedMirror.setAttribute("data-adopted", "");
+      adoptedMirror.textContent = text;
+      (document.head ?? document.documentElement).append(adoptedMirror);
+      return;
+    }
+    adoptedMirror.textContent = text;
+  };
+
   // ---- Elementos personalizados podem pedir os `ElementInternals`.
   class ElementInternals {
     #host;

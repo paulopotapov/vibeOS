@@ -41,7 +41,10 @@
     get fullscreenElement() { return null; }
     get styleSheets() { return listed(d.select(this, "style", false).map((style) => style.sheet)); }
     get adoptedStyleSheets() { return own(this).sheets ?? []; }
-    set adoptedStyleSheets(sheets) { own(this).sheets = sheets; }
+    set adoptedStyleSheets(sheets) {
+      own(this).sheets = sheets;
+      showAdopted(this);
+    }
     get fonts() { return once(this, "fonts", () => new FontFaceSet()); }
     get forms() { return living(() => d.select(this, "form", false)); }
     get images() { return living(() => d.select(this, "img", false)); }

@@ -82,9 +82,12 @@
     });
     await check("adoptedStyleSheets", () => {
       const folha = new CSSStyleSheet();
-      folha.replaceSync("p {}");
+      folha.replaceSync("#adotado { color: rgb(255, 0, 0) }");
       document.adoptedStyleSheets = [folha];
-      return document.adoptedStyleSheets.length;
+      const adotado = document.createElement("div");
+      adotado.id = "adotado";
+      document.body.appendChild(adotado);
+      return `${document.adoptedStyleSheets.length} ${getComputedStyle(adotado).color}`;
     });
     await check("ElementInternals", () => {
       class Campo extends HTMLElement {

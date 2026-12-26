@@ -22,7 +22,7 @@ performance.clearMarks 0
 PerformanceObserver.observe observada
 visualViewport number number function
 CSSStyleSheet.new 2
-adoptedStyleSheets 1
+adoptedStyleSheets 1 rgb(255, 0, 0)
 ElementInternals function function
 whenDefined function true
 BroadcastChannel recebido olá
