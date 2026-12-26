@@ -2,6 +2,7 @@
 //! setas e abrir os balões.
 
 use super::css::dots;
+use super::editable;
 use super::fields::{self, Moment, Typing};
 use super::forms;
 use super::page::Dress;
@@ -644,5 +645,46 @@ impl Browser {
             self.line.place(text[at..].chars().count());
         }
         self.is_old = true;
+    }
+
+    /// Se há um `contenteditable` com o cursor, copiar, cortar e colar são da página.
+    pub fn write_rich(&mut self, key: Key) -> bool {
+        let is_clip = matches!(key, Key::Ctrl('c' | 'x' | 'v'));
+        let is_there = self.page.marked.is_some_and(|marked| editable::is_editable(&self.page.document, marked.focus.0));
+        if !is_clip || self.focus != Focus::Page || !is_there || self.page.script.is_none() {
+            return false;
+        }
+        if self.offer(key) {
+            let (kind, text) = match key {
+                Key::Ctrl('v') => ("paste", system::clipboard()),
+                Key::Ctrl('x') => ("cut", String::new()),
+                _ => ("copy", String::new()),
+            };
+            self.script(|machine, bridge| dom::ask(machine, bridge, "clip", &[kind.into(), text[..].into()]));
+        }
+        true
+    }
+
+    /// Faz o cursor de um `contenteditable` piscar. Diz quanto falta para a próxima vez.
+    pub fn blink(&mut self) -> u64 {
+        const HALF: u64 = 530;
+        let Some(marked) = self.page.marked.filter(|marked| marked.is_caret && self.focus == Focus::Page) else { return u64::MAX };
+        let passed = system::time().saturating_sub(marked.since);
+        let is_on = passed / HALF % 2 == 0;
+        if is_on != self.blink {
+            self.blink = is_on;
+            let (node, offset) = marked.focus;
+            let document = &self.page.document;
+            let found = (node < document.nodes.len()).then(|| editable::caret(document, &self.page.layout, node, offset)).flatten();
+            if let Some(found) = found {
+                let area = Area { y: found.area.y - self.page.scroll + BAR, w: 3, ..found.area };
+                let view = Area { x: 0, y: BAR, w: self.window.width, h: self.window.height - BAR };
+                let area = area.meet(view);
+                if area.w > 0 && area.h > 0 {
+                    self.wet = Some(self.wet.map_or(area, |wet| wet.join(area)));
+                }
+            }
+        }
+        HALF - passed % HALF
     }
 }

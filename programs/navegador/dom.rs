@@ -20,7 +20,7 @@ use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::picture::Picture;
 use super::selector::{Now, Selector};
-use super::{motion, studio};
+use super::{editable, motion, studio};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
@@ -29,6 +29,7 @@ const DOM: &str = concat!(
     include_str!("dom/canvas.js"),
     include_str!("dom/fonts.js"),
     include_str!("dom/document.js"),
+    include_str!("dom/editing.js"),
     include_str!("dom/motion.js"),
     include_str!("dom/network.js"),
     include_str!("dom/audio.js"),
@@ -69,6 +70,8 @@ pub enum Wish {
     Say(String),
     /// Passar a página ao papel.
     Print,
+    /// Deixa este texto copiado.
+    Copy(String),
     /// Abrir o que um campo tem para se escolher.
     Pick(usize),
 }
@@ -93,6 +96,8 @@ pub struct World {
     pub active: Option<usize>,
     /// Onde um programa pôs o cursor: em que campo, e quantas letras ficam para trás.
     pub caret: Option<(usize, usize)>,
+    /// O que está escolhido, e o cursor de quem escreve num `contenteditable`.
+    pub marked: Option<editable::Marked>,
     /// Que horas eram quando os programas começaram a correr, em milésimos.
     pub time: u64,
     /// O tamanho da folha e das letras, e o que se vê dela.
@@ -250,7 +255,7 @@ pub fn node_of(machine: &Machine, value: &Value) -> Option<usize> {
     }
 }
 
-fn maybe_node(machine: &Machine, call: &Call, at: usize) -> Option<usize> {
+pub fn maybe_node(machine: &Machine, call: &Call, at: usize) -> Option<usize> {
     node_of(machine, &machine.argument(call, at))
 }
 
@@ -834,7 +839,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, brush::BRIDGE, studio::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, brush::BRIDGE, studio::BRIDGE, editable::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

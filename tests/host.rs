@@ -47,6 +47,8 @@ mod press;
 mod pdf;
 mod papers;
 use crypto::hash;
+#[path = "../programs/navegador/editable.rs"]
+mod editable;
 #[path = "../programs/navegador/dom.rs"]
 mod dom;
 #[path = "../src/editor.rs"]

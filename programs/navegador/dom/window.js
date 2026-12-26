@@ -225,7 +225,7 @@
 
   const shown = [
     EventTarget, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Element, HTMLElement, HTMLMediaElement, SVGElement, Document, HTMLDocument, NodeList, HTMLCollection, HTMLFormControlsCollection, RadioNodeList, DOMTokenList,
-    CSSStyleDeclaration, DOMRectReadOnly, DOMRect, Attr, Range, TreeWalker, DOMParser, XMLSerializer, XPathEvaluator, Selection, MutationObserver, MutationRecord, IntersectionObserver, ResizeObserver, CustomElementRegistry,
+    CSSStyleDeclaration, DOMRectReadOnly, DOMRect, Attr, Range, StaticRange, DataTransfer, TreeWalker, DOMParser, XMLSerializer, XPathEvaluator, Selection, MutationObserver, MutationRecord, IntersectionObserver, ResizeObserver, CustomElementRegistry,
     URL, URLSearchParams, Location, History, Storage, Headers, Request, Response, Blob, File, FormData, FileReader, XMLHttpRequest, XMLHttpRequestEventTarget, AbortSignal, AbortController, ReadableStream,
     TextDecoder, TextEncoder, MessagePort, MessageChannel, BroadcastChannel, MediaQueryList, AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, Window, ...new Set(Object.values(CLASSES)),
   ];
@@ -243,6 +243,7 @@
   const document = getRoot();
   // `window` é o próprio objeto de tudo.
   setPrototypeOf(global, Window.prototype);
+  d.watchFocus();
 
   const built = (tag, Class, fill) => {
     const Maker = function (...given) {

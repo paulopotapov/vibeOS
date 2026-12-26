@@ -25,6 +25,8 @@ mod crc;
 mod css;
 #[path = "navegador/dom.rs"]
 mod dom;
+#[path = "navegador/editable.rs"]
+mod editable;
 #[path = "navegador/entries.rs"]
 mod entries;
 #[path = "navegador/fields.rs"]
@@ -255,6 +257,7 @@ struct Page {
     wants_sheets: bool,
     layout: Layout,
     scroll: i32,
+    marked: Option<editable::Marked>,
     title: String,
     /// As imagens que faltam: de onde vêm e em que nós aparecem.
     waiting: VecDeque<(Place, Vec<usize>)>,
@@ -300,6 +303,7 @@ impl Page {
             wants_sheets: false,
             layout: Layout::default(),
             scroll: 0,
+            marked: None,
             waiting: VecDeque::new(),
             wanted: BTreeMap::new(),
             sizes: Sizes::new(),
@@ -412,6 +416,8 @@ struct Browser {
     /// A que altura da barra se agarrou, enquanto se puxa por ela.
     dragging: Option<i32>,
     selection: Option<Selection>,
+    /// Se o cursor de um `contenteditable` está pintado.
+    blink: bool,
     /// O rato está a escolher texto.
     selecting: bool,
     /// Quando e onde foi o último clique no texto, para o duplo clique.
@@ -655,6 +661,7 @@ impl Browser {
             hint: None,
             dragging: None,
             selection: None,
+            blink: false,
             selecting: false,
             last_press: (0, (0, 0)),
             menu: Vec::new(),
@@ -1622,6 +1629,9 @@ impl Browser {
             self.take_outcome(outcome);
             return Next::Draw;
         }
+        if self.write_rich(key) {
+            return Next::Draw;
+        }
         // Estas são do navegador, e as outras são primeiro dos programas da página.
         if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n')) && !self.offer(key) {
             return Next::Draw;
@@ -1754,7 +1764,8 @@ impl Browser {
             let is_loading = next_face.is_some() || !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
             let repeat = self.repeat_entry();
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat) })) else {
+            let blink = self.blink();
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat).min(blink) })) else {
                 if !self.is_felt {
                     self.feel();
                 }

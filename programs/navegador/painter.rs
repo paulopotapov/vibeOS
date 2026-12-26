@@ -2,6 +2,7 @@
 
 use super::board::Board;
 use super::css::dots;
+use super::editable;
 use super::css::look::Stroke;
 use super::entries::Entry;
 use super::faces::Set;
@@ -39,6 +40,7 @@ impl Painter<'_> {
         window.fill(view.x, view.y, view.w, view.h, plain(layout.paper));
         self.run(&layout.order, 0, view, false);
         window.clip(view.x, view.y, view.w, view.h);
+        self.caret();
         self.marks();
         if let Some((top, height)) = thumb(window, self.page) {
             window.rounded(window.width - SCROLL + 2, top, SCROLL - 4, height, 0xb4b9c9);
@@ -52,6 +54,8 @@ impl Painter<'_> {
         window.clip(view.x, view.y, view.w, view.h);
         window.fill(view.x, view.y, view.w, view.h, plain(self.page.layout.paper));
         self.run(&self.page.layout.order, 0, view, false);
+        window.clip(view.x, view.y, view.w, view.h);
+        self.caret();
         window.clip(0, 0, window.width, window.height);
     }
 
@@ -159,6 +163,29 @@ impl Painter<'_> {
         }
     }
 
+    fn marked(&self) -> Option<(Spot, Spot)> {
+        let marked = self.page.marked.filter(|marked| marked.start != marked.end)?;
+        let (document, layout) = (&self.page.document, &self.page.layout);
+        let spot = |(node, offset): (usize, usize)| (node < document.nodes.len()).then(|| editable::spot_of(document, layout, (node, offset))).flatten();
+        Some((spot(marked.start)?, spot(marked.end)?))
+    }
+
+    /// O cursor de um `contenteditable`, da cor das letras.
+    fn caret(&self) {
+        const HALF: u64 = 530;
+        let Some(marked) = self.page.marked.filter(|marked| marked.is_caret && self.focus == Focus::Page) else { return };
+        let (document, layout) = (&self.page.document, &self.page.layout);
+        let (node, offset) = marked.focus;
+        if node >= document.nodes.len() || system::time().saturating_sub(marked.since) / HALF % 2 != 0 {
+            return;
+        }
+        let Some(found) = editable::caret(document, layout, node, offset) else { return };
+        let element = if document.nodes[node].name.is_empty() { document.nodes[node].parent.unwrap_or(node) } else { node };
+        let color = layout.looks.get(element).and_then(Option::as_ref).map_or(0, |look| plain(look.letters.ink()));
+        let area = self.in_window(found.area);
+        self.window.fill(area.x, area.y - 1, 2, area.h + 3, color);
+    }
+
     /// O que vai por trás das letras: o que se encontrou e o que está escolhido.
     fn behind(&self, index: usize, item: &Item, y: i32, text: &str) {
         let window = self.window;
@@ -172,7 +199,8 @@ impl Painter<'_> {
             let color = if mark.number == self.search.current { 0xffb84d } else { 0xffe9a8 };
             window.fill(item.x + width(mark.from), y - 1, width(mark.to - mark.from), size + 3, color);
         }
-        if let Some((from, to)) = self.selection {
+        // O que se escolheu com o rato, ou o que os programas escolheram.
+        if let Some((from, to)) = self.selection.or_else(|| self.marked()) {
             let (start, end) = page::covered(index, text.chars().count(), from, to);
             if start < end {
                 window.fill(item.x + width(start), y - 1, width(end - start), size + 3, 0xcdc7ff);

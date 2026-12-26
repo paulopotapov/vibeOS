@@ -124,6 +124,8 @@ fn clock() -> f64 {
 fn name_of(key: Key) -> Option<(String, bool)> {
     let name = match key {
         Key::Char(letter) => return Some((letter.to_string(), false)),
+        // O Ctrl+Backspace chega como Ctrl+W (`keyboard.rs`).
+        Key::Ctrl('w') => return Some((String::from("Backspace"), true)),
         Key::Ctrl(letter) => return Some((letter.to_string(), true)),
         Key::Enter => "Enter",
         Key::Tab => "Tab",
@@ -183,7 +185,7 @@ fn origin(place: &Place) -> String {
 /// Há aqui alguma coisa para correr? Os leitores de som também são um programa, nosso, e quem
 /// abre as janelas da página também.
 fn has_programs(document: &Document) -> bool {
-    document.nodes.iter().any(|node| matches!(&node.name[..], "script" | "audio") || node.attributes.iter().any(|(name, value)| name.starts_with("on") || matches!(&name[..], "popovertarget" | "commandfor") || name.ends_with("method") && value == "dialog" || value.starts_with("javascript:")))
+    document.nodes.iter().any(|node| matches!(&node.name[..], "script" | "audio") || node.attributes.iter().any(|(name, value)| name == "contenteditable" || name.starts_with("on") || matches!(&name[..], "popovertarget" | "commandfor") || name.ends_with("method") && value == "dialog" || value.starts_with("javascript:")))
 }
 
 impl Browser {
@@ -199,6 +201,7 @@ impl Browser {
         swap(&mut page.scroll, &mut world.scroll);
         swap(&mut page.easels, &mut world.easels);
         swap(&mut page.lent, &mut world.lent);
+        swap(&mut page.marked, &mut world.marked);
         swap(&mut self.session.cookies, &mut world.cookies);
         swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
     }
@@ -389,6 +392,8 @@ impl Browser {
                 self.is_old = true;
             }
             Wish::Travel(steps) => (0..steps.unsigned_abs().min(50)).for_each(|_| self.travel(steps < 0)),
+            // Só o deixam logo a seguir a um Ctrl+C ou Ctrl+X.
+            Wish::Copy(text) => self.copy(Some(text)),
             Wish::Print => self.wants_print |= self.pressed_at.take().is_some_and(|time| system::time() < time + 5000),
             // Também só logo a seguir a um clique, que isto tapa a página.
             Wish::Pick(node) => {
