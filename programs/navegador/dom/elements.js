@@ -292,15 +292,20 @@
     get namespaceURI() { return spaces.get(this) ?? (d.closest(this, "svg") ? SVG : HTML); }
     get classList() { return once(this, "classes", () => new DOMTokenList(this, "class")); }
     set classList(text) { change(this, "class", text); }
+    // Um só mapa por elemento, e vivo: o React tira-os num ciclo `while (lista.length)`.
     get attributes() {
-      const all = d.names(this).map((name) => new Attr(this, name));
-      hide(all, {
-        item: (at) => all[at] ?? null,
-        getNamedItem: (name) => all.find((one) => one.name === lower(name)) ?? null,
-        setNamedItem: (one) => change(this, one.name, one.value),
-        removeNamedItem: (name) => change(this, lower(name), null),
+      const all = once(this, "attributes", () => {
+        const map = [];
+        hide(map, {
+          item: (at) => map[at] ?? null,
+          getNamedItem: (name) => map.find((one) => one.name === lower(name)) ?? null,
+          setNamedItem: (one) => change(this, one.name, one.value),
+          removeNamedItem: (name) => { change(this, lower(name), null); this.attributes; },
+        });
+        return Object.setPrototypeOf(map, NamedNodeMap.prototype);
       });
-      Object.setPrototypeOf(all, NamedNodeMap.prototype);
+      all.length = 0;
+      for (const name of d.names(this)) all.push(new Attr(this, name));
       return all;
     }
     getAttribute(name) { return d.get(this, lower(name)); }
@@ -317,11 +322,11 @@
     }
     setAttributeNS(_, name, value) { this.setAttribute(name, value); }
     setAttributeNode(one) { change(this, one.name, one.value); }
+    removeAttributeNode(one) { this.removeAttribute(one.name); this.attributes; return one; }
     removeAttribute(name) {
       name = lower(name);
       if (d.get(this, name) !== null) change(this, name, null);
     }
-    removeAttributeNode(one) { this.removeAttribute(one.name); return one; }
     removeAttributeNS(_, name) { this.removeAttribute(name); }
     toggleAttribute(name, force) {
       const has = this.hasAttribute(name);
