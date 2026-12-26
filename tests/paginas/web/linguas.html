@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Línguas</title>
+<script>
+try { console.log(new Intl.NumberFormat('en-US', {}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-PT', {}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-BR', {}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-GB', {}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {maximumFractionDigits:2}).format(1.005)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {}).format(0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {signDisplay:'always'}).format(-0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'percent'}).format(0.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-BR', {style:'percent'}).format(0.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'currency',currency:'EUR'}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-PT', {style:'currency',currency:'EUR'}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-BR', {style:'currency',currency:'BRL'}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-GB', {style:'currency',currency:'GBP'}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'currency',currency:'JPY'}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'currency',currency:'EUR',currencyDisplay:'code'}).format(1234.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',currencyDisplay:'name'}).format(1)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'unit',unit:'kilometer'}).format(5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'unit',unit:'kilobyte',unitDisplay:'long'}).format(12)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {style:'unit',unit:'celsius'}).format(21.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {notation:'compact'}).format(999)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {notation:'compact'}).format(1234)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {notation:'compact'}).format(12345)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {notation:'compact'}).format(999999)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {notation:'compact',compactDisplay:'long'}).format(1234567)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-BR', {notation:'compact'}).format(123456)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-PT', {notation:'compact'}).format(1234)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {maximumSignificantDigits:3}).format(123456)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {minimumSignificantDigits:3}).format(5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {minimumFractionDigits:2}).format(1)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {useGrouping:false}).format(1234567)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {minimumIntegerDigits:3}).format(7)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {signDisplay:'exceptZero'}).format(-1)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('en-US', {signDisplay:'exceptZero'}).format(0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {timeStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-GB', {timeStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {timeStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {timeStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'long',timeStyle:'short'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {dateStyle:'short',timeStyle:'medium'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {timeStyle:'full'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-BR', {timeStyle:'full'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', timeStyle:'long'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Europe/Lisbon', hour:'numeric', minute:'2-digit', timeZoneName:'short'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Asia/Tokyo', timeStyle:'short'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', timeStyle:'long'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Europe/Lisbon', hour:'numeric', minute:'2-digit', timeZoneName:'short'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Asia/Tokyo', timeStyle:'short'}).format(Date.UTC(2024,6,14,0,0,0))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', timeStyle:'long'}).format(Date.UTC(2023,11,31,23,59,59,999))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Europe/Lisbon', hour:'numeric', minute:'2-digit', timeZoneName:'short'}).format(Date.UTC(2023,11,31,23,59,59,999))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Asia/Tokyo', timeStyle:'short'}).format(Date.UTC(2023,11,31,23,59,59,999))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York', timeStyle:'long'}).format(0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Asia/Tokyo', timeStyle:'short'}).format(0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {hour12:false, timeZone:'UTC', timeStyle:'medium'}).format(Date.UTC(2024,0,3,9,4,5))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'America/Los_Angeles', timeZoneName:'short'}).format(Date.UTC(2024,6,1,12))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'America/Los_Angeles', timeZoneName:'short'}).format(Date.UTC(2024,0,1,12))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {timeZone:'Europe/Berlin', timeZoneName:'short'}).format(Date.UTC(2024,2,31,1,1))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {year:'numeric', month:'long', day:'numeric', weekday:'long', timeZone:'UTC'}).format(Date.UTC(2024,0,3))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('pt-PT', {year:'numeric', month:'long', timeZone:'UTC'}).format(Date.UTC(2024,0,3))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DateTimeFormat('en-US', {hour:'numeric', minute:'numeric', second:'numeric', fractionalSecondDigits:3, timeZone:'UTC'}).format(Date.UTC(2024,0,3,15,4,5,67))); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Date(Date.UTC(2024,0,3,15,4,5)).toLocaleDateString('en-US', {timeZone:'UTC'})); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Date(Date.UTC(2024,0,3,15,4,5)).toLocaleTimeString('en-US', {timeZone:'UTC'})); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Date(Date.UTC(2024,0,3,15,4,5)).toLocaleString('pt-BR', {timeZone:'UTC'})); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Date(NaN).toLocaleString()); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(-2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(-2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(-1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(-1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(0, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(0, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(-3, 'hour')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(-3, 'hour')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(5, 'month')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(5, 'month')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(1, 'year')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(1, 'year')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US', {numeric:'auto'}).format(-1, 'week')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('en-US').format(-1, 'week')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(-2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(-2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(-1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(-1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(0, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(0, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(-3, 'hour')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(-3, 'hour')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(5, 'month')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(5, 'month')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(1, 'year')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(1, 'year')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT', {numeric:'auto'}).format(-1, 'week')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-PT').format(-1, 'week')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(-2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(-2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(-1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(-1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(0, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(0, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(1, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(2, 'day')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(-3, 'hour')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(-3, 'hour')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(5, 'month')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(5, 'month')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(1, 'year')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(1, 'year')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR', {numeric:'auto'}).format(-1, 'week')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.RelativeTimeFormat('pt-BR').format(-1, 'week')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US').select(0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US').select(1)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US').select(2)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US').select(1.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('pt-PT').select(0)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('pt-PT').select(1)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('pt-PT').select(2)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('pt-PT').select(1.5)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(1)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(2)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(3)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(4)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(11)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(12)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(13)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(21)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(22)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(101)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.PluralRules('en-US', {type:'ordinal'}).select(111)); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('en-US').format(['a'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('pt-PT').format(['a'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('en-US').format(['a','b'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('pt-PT').format(['a','b'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('en-US').format(['a','b','c'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('pt-PT').format(['a','b','c'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('en-US', {type:'disjunction'}).format(['a','b','c'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('en-US', {style:'short'}).format(['a','b','c'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.ListFormat('en-US', {style:'narrow', type:'unit'}).format(['a','b','c'])); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(['b','a','B','A','c','item10','item2'].sort(new Intl.Collator('en-US').compare).join(' ')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(['item10','item2','item1'].sort(new Intl.Collator('en-US', {numeric:true}).compare).join(' ')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(['á','a','A','b'].sort(new Intl.Collator('pt-PT', {sensitivity:'base'}).compare).join(' ')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log('a'.localeCompare('b')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log('ä'.localeCompare('z', 'de')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log([...new Intl.Segmenter('en-US').segment('e\u0301a')].map(s => s.segment).join('|')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log([...new Intl.Segmenter('en-US').segment('\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67x')].map(s => s.segment).length); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log([...new Intl.Segmenter('en-US', {granularity:'word'}).segment('Olá, mundo! It is 3.14 ok.')].filter(s => s.isWordLike).map(s => s.segment).join('|')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log([...new Intl.Segmenter('en-US', {granularity:'sentence'}).segment('Olá. Tudo bem? Sim! fim')].map(s => s.segment).join('|')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DisplayNames('en-US', {type:'region'}).of('BR')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DisplayNames('pt-PT', {type:'region'}).of('PT')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DisplayNames('en-US', {type:'currency'}).of('EUR')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.DisplayNames('en-US', {type:'language'}).of('en')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.Locale('pt-br').baseName); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.Locale('en-us').maximize().toString()); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(Intl.getCanonicalLocales(['EN-us', 'pt-br', 'en-US']).join(',')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(Intl.NumberFormat.supportedLocalesOf(['pt-PT','en-US']).join(',')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(new Intl.NumberFormat('pt-PT', {style:'currency', currency:'EUR'}).resolvedOptions().locale); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(Intl.supportedValuesOf('currency').includes('EUR')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log((12345.678).toLocaleString('pt-BR')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log((12345.678).toLocaleString('en-US', {maximumFractionDigits: 1})); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log([1234.5, 'x', null].toLocaleString('pt-PT')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(Object.prototype.toString.call(new Intl.NumberFormat())); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log(typeof Intl.NumberFormat('pt').format); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+try { console.log([1,2].map(new Intl.NumberFormat('en-US').format).join(' ')); } catch (e) { console.log('ERRO ' + e.name + ' ' + e.message); }
+</script>
