@@ -67,6 +67,9 @@ fn run(path: &str) {
         println!("  | {}", words.join(" "));
         Ok(js::value::Value::Undefined)
     })]);
+    // O que os pacotes pedem à página ao arrancar.
+    let shim = "var MessageChannel=function(){this.port1={};this.port2={postMessage(){}}},AbortController=function(){this.signal={addEventListener(){}};this.abort=function(){}}";
+    assert!(machine.eval("shim", shim).is_ok());
     let base = NOW.load(Relaxed);
     PEAK.store(base, Relaxed);
 
