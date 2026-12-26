@@ -290,6 +290,17 @@
   const spaces = new WeakMap();
   // O `DOMPurify` só limpa atributos se isto existir: é uma lista, com os métodos de um mapa.
   class NamedNodeMap extends Array {}
+  // Os nós que o documento já traz nunca passam pelo construtor, por isso não têm nada privado.
+  const adjacent = (element, where, node) => {
+    const parent = d.parent(element);
+    switch (lower(where)) {
+      case "beforebegin": return parent && insert(parent, node, element);
+      case "afterbegin": return insert(element, node, d.first(element));
+      case "beforeend": return insert(element, node, null);
+      case "afterend": return parent && insert(parent, node, d.next(element));
+    }
+    throw failure("SyntaxError", `The value provided ('${where}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`);
+  };
   class Element extends Node {
     get tagName() { return this.namespaceURI === HTML ? d.name(this).toUpperCase() : d.name(this); }
     get localName() { return d.name(this); }
@@ -346,21 +357,11 @@
     setHTMLUnsafe(source) { this.innerHTML = source; }
     get outerHTML() { return d.html(this, true); }
     set outerHTML(source) { this.replaceWith(quiet(parse(source))); }
-    insertAdjacentHTML(where, source) { this.#adjacent(where, quiet(parse(source))); }
-    insertAdjacentText(where, text) { this.#adjacent(where, d.create("", String(text))); }
+    insertAdjacentHTML(where, source) { adjacent(this, where, quiet(parse(source))); }
+    insertAdjacentText(where, text) { adjacent(this, where, d.create("", String(text))); }
     insertAdjacentElement(where, node) {
-      this.#adjacent(where, node);
+      adjacent(this, where, node);
       return node;
-    }
-    #adjacent(where, node) {
-      const parent = d.parent(this);
-      switch (lower(where)) {
-        case "beforebegin": return parent && insert(parent, node, this);
-        case "afterbegin": return insert(this, node, d.first(this));
-        case "beforeend": return insert(this, node, null);
-        case "afterend": return parent && insert(parent, node, d.next(this));
-      }
-      throw failure("SyntaxError", `The value provided ('${where}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`);
     }
     matches(selector) { return query(() => d.is(this, selector)); }
     webkitMatchesSelector(selector) { return this.matches(selector); }

@@ -261,18 +261,18 @@
     showPart();
     tellPart(from);
   };
+  const move = (state, link, isNew) => {
+    const to = link === undefined || link === null ? d.address() : absolute(link);
+    if (to === null || new URL(to).origin !== location.origin) throw failure("SecurityError", `A history state object with URL '${link}' cannot be created in a document with origin '${location.origin}'.`);
+    visit(to, isNew, structuredClone(state ?? null));
+  };
   class History {
     get state() { return states[step]; }
     get length() { return states.length; }
     get scrollRestoration() { return "auto"; }
     set scrollRestoration(_) {}
-    pushState(state, _, link) { this.#move(state, link, true); }
-    replaceState(state, _, link) { this.#move(state, link, false); }
-    #move(state, link, isNew) {
-      const to = link === undefined || link === null ? d.address() : absolute(link);
-      if (to === null || new URL(to).origin !== location.origin) throw failure("SecurityError", `A history state object with URL '${link}' cannot be created in a document with origin '${location.origin}'.`);
-      visit(to, isNew, structuredClone(state ?? null));
-    }
+    pushState(state, _, link) { move(state, link, true); }
+    replaceState(state, _, link) { move(state, link, false); }
     back() { d.travel(-1); }
     forward() { d.travel(1); }
     go(steps = 0) {
