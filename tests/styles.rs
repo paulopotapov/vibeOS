@@ -72,6 +72,7 @@ fn is_same(ours: &str, theirs: &str, most: i32) -> bool {
 #[test]
 fn boxes_are_where_chromium_puts_them() {
     let pages = [
+        ("aviso", include_str!("paginas/estilos/aviso.html"), include_str!("paginas/estilos/aviso.txt")),
         ("barras", include_str!("paginas/estilos/barras.html"), include_str!("paginas/estilos/barras.txt")),
         ("datas", include_str!("paginas/estilos/datas.html"), include_str!("paginas/estilos/datas.txt")),
         ("campos", include_str!("paginas/estilos/campos.html"), include_str!("paginas/estilos/campos.txt")),

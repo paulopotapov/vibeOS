@@ -1,0 +1,11 @@
+<!doctype html>
+<style>
+body { margin: 0; height: 600px }
+#frame { position: fixed; top: 61px; bottom: 48px; left: 0; right: 0; display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-items: end }
+#scroll { min-height: 0; max-height: 100%; overflow-y: auto }
+dialog[open] { position: relative; display: grid; box-sizing: border-box;
+  width: 100%; padding: 16px; border: 0; background: white }
+#notice-text { height: 80px; background: #ccc }
+</style>
+<div id="frame"><div id="scroll"><div><dialog open id="notice"><div id="notice-text"></div></dialog></div></div></div>

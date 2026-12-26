@@ -469,7 +469,7 @@ impl Browser {
         ready
     }
 
-    fn find_sheet(&mut self, place: &Place, gave_up: &mut bool) -> Option<Rc<Sheet>> {
+    pub(super) fn find_sheet(&mut self, place: &Place, gave_up: &mut bool) -> Option<Rc<Sheet>> {
         let address = place.show();
         if let Some((_, sheet)) = self.sheets.iter().find(|(known, _)| *known == address) {
             return Some(sheet.clone());

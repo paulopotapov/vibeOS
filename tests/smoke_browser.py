@@ -83,6 +83,20 @@ a.onclick = () => { diz("eterno").then(() => { for (;;); }); return false; };
 PAGES["/codigo.js"] = ("text/javascript", "const diz = (what, more = '') => fetch(`/diz?${what}=${more}`);")
 PAGES["/modulo.js"] = ("text/javascript", "import um from './pasta/um.js'; export const dois = um * 2;")
 PAGES["/pasta/um.js"] = ("text/javascript", "export default 1;")
+PAGES["/avisopreload"] = ("text/html", """<link id="late" rel="preload" as="style" href="/avisopreload.css">
+<div id="notice"></div><script>
+const link = document.getElementById("late");
+link.addEventListener("load", () => {
+    if (link.rel === "preload" && link.sheet === null) {
+        fetch("/diz?preload=pronto");
+        link.rel = "stylesheet";
+    } else if (link.sheet && link.sheet.ownerNode === link
+            && getComputedStyle(document.getElementById("notice")).height === "80px") {
+        fetch("/diz?folha=aplicada");
+    }
+});
+</script>""")
+PAGES["/avisopreload.css"] = ("text/css", "#notice { height: 80px }")
 PAGES["/dados"] = ("application/json", '{"nome": "ana"}')
 PAGES["/eterno"] = ("text/html", FOREVER)
 # Enquanto a folha não chega desenha-se o campo que já lá estava: fechava o navegador no claude.ai.
@@ -236,6 +250,9 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.type("1234")
         went("outro, por POST e com o cookie", "/entrar nome=rui&chave=1234&b=1 visto=sim", lambda: vm.keys("ret"))
         check("e segue para onde o mandam", "/tres" in asked)
+
+        went("o preload avisa quando a folha chega", "/diz?preload=pronto", lambda: address(f"{home}/avisopreload"))
+        eventually("a folha promovida está disponível e aplica-se", lambda: "/diz?folha=aplicada" in asked)
 
         # Barras, datas, listas e cores, sem programa nenhum.
         PAGES["/campos"] = ("text/html", FIELDS)

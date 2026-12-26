@@ -865,7 +865,21 @@
   }
   reflect(HTMLStyleElement, { texts: "media type" });
   class HTMLLinkElement extends HTMLElement {
-    get sheet() { return null; }
+    get sheet() {
+      const href = d.loadedSheet(this);
+      if (href === null || this.href !== href) return null;
+      const state = own(this);
+      if (state.linkSheet?.href !== href) {
+        const sheet = new CSSStyleSheet();
+        Object.defineProperties(sheet, {
+          href: { value: href },
+          ownerNode: { value: this },
+          cssRules: { get() { throw failure("SecurityError", "The rules of a linked stylesheet are unavailable"); } },
+        });
+        state.linkSheet = sheet;
+      }
+      return state.linkSheet;
+    }
   }
   reflect(HTMLLinkElement, { texts: "rel type media as crossOrigin", links: "href", flags: "disabled" });
   hide(HTMLLinkElement.prototype, relList);

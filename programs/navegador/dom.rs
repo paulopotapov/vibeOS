@@ -671,6 +671,12 @@ const FIELDS: library::Methods<'static> = &[
 ];
 
 const PLACES: library::Methods<'static> = &[
+    ("loadedSheet", 1, |machine, call| {
+        let node = node(machine, call, 0)?;
+        let page = world(machine);
+        let loaded = page.document.is_inside(node, 0) && css::wanted(&page.document, node).is_some();
+        Ok(if loaded { page.styles.loaded(node).map_or(Value::Null, |href| href.into()) } else { Value::Null })
+    }),
     ("box", 1, |machine, call| {
         let node = node(machine, call, 0)?;
         let page = world(machine);

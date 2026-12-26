@@ -45,7 +45,8 @@ pub enum Task {
     Stage(&'static str),
     Import { name: String, from: String, promise: Ref },
     /// Chegou a folha de estilo que este nó pedia.
-    Sheet(usize),
+    Sheet(usize, bool),
+    PreloadStyle(usize, Place),
     /// Arrancar um programa ao lado.
     Boot { is_module: bool, source: Option<String> },
     /// Um recado de outra máquina.
@@ -536,14 +537,23 @@ impl Browser {
 
     /// Os programas da página ficam a saber que estas folhas de estilo já chegaram.
     pub fn tell_sheets(&mut self, nodes: Vec<usize>) {
-        let Some(script) = &mut self.page.script else { return };
-        // As que só se preparam para mais tarde contam como já cá estando.
         let document = &self.page.document;
-        let is_here = |node: &usize| {
-            let kinds = document.nodes[*node].attribute("rel").unwrap_or("");
-            self.page.styles.known(*node).is_some() || kinds.contains("load") && document.nodes[*node].attribute("onload").is_some()
-        };
-        script.tasks.extend(nodes.into_iter().filter(is_here).map(Task::Sheet));
+        let tasks: Vec<_> = nodes.into_iter().filter_map(|node| {
+            let element = document.nodes.get(node)?;
+            if self.page.styles.known(node).is_some() && css::wanted(document, node).is_some() {
+                return Some(Task::Sheet(node, self.page.styles.loaded(node).is_some()));
+            }
+            let rel = element.attribute("rel")?;
+            if !rel.split_ascii_whitespace().any(|part| part.eq_ignore_ascii_case("preload"))
+                || !element.attribute("as").is_some_and(|kind| kind.eq_ignore_ascii_case("style"))
+            {
+                return None;
+            }
+            self.page.join(element.attribute("href")?).map(|place| Task::PreloadStyle(node, place))
+        }).collect();
+        if let Some(script) = &mut self.page.script {
+            script.tasks.extend(tasks);
+        }
     }
 
     /// Escape: o que ainda não chegou já não vem. Diz se havia alguma coisa.
@@ -651,6 +661,10 @@ impl Browser {
             return true;
         }
         let is_held = match self.page.script.as_ref().and_then(|script| script.tasks.front()) {
+            Some(Task::PreloadStyle(_, place)) => {
+                let place = place.clone();
+                self.hold_place(&place)
+            }
             Some(Task::Program(node)) => {
                 let node = *node;
                 self.is_program_coming(node)
@@ -770,9 +784,16 @@ impl Browser {
             Task::Program(node) => self.run_program(node),
             Task::Boot { is_module, source } => self.boot(is_module, source),
             Task::Letter { from, letter } => drop(self.script(|machine, bridge| workers::deliver(machine, bridge, from, letter))),
-            Task::Sheet(node) => drop(self.script(|machine, bridge| {
+            Task::PreloadStyle(node, place) => {
+                let doc = &self.page.document;
+                if doc.is_inside(node, 0) && css::wanted(doc, node).is_none() {
+                    let loaded = self.find_sheet(&place, &mut false).is_some();
+                    self.perform(Task::Sheet(node, loaded));
+                }
+            }
+            Task::Sheet(node, loaded) => drop(self.script(|machine, bridge| {
                 let link = dom::wrap(machine, node);
-                dom::ask(machine, bridge, "ended", &[link, true.into()])
+                dom::ask(machine, bridge, "ended", &[link, loaded.into()])
             })),
             Task::Import { name, from, promise } => {
                 let module = self.find_module(&name, &from);

@@ -789,6 +789,12 @@ impl Styles {
         self.far.insert(node, (address.to_string(), sheet));
     }
 
+    /// Uma folha externa que chegou. As reservas vazias não contam.
+    pub fn loaded(&self, node: usize) -> Option<&str> {
+        let (address, sheet) = self.far.get(&node)?;
+        (!sheet.base.is_empty()).then_some(address)
+    }
+
     /// A folha deste nó que já cá está.
     pub fn known(&self, node: usize) -> Option<&str> {
         self.far.get(&node).map(|(address, _)| &address[..])
