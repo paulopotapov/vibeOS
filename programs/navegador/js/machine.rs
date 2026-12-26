@@ -170,6 +170,8 @@ pub struct Machine {
     pub searched: Option<(Text, Rc<Vec<u16>>)>,
     /// O estado dos números ao calhas.
     pub random: u64,
+    /// O que usa de fora uma função que não usa nada: partilhado, para não se pedir memória.
+    no_outside: Rc<[Ref]>,
 }
 
 const MOST_FRAMES: usize = 7000;
@@ -216,6 +218,7 @@ impl Machine {
             regexes: Vec::new(),
             searched: None,
             random: 0x9e37_79b9_7f4a_7c15,
+            no_outside: Rc::from([]),
         }
     }
 
@@ -762,7 +765,7 @@ impl Machine {
                     self.stack.swap(height - 1, height - 2);
                 }
                 Op::Under | Op::UnderThree => {
-                    let from = self.stack.len() - if op == Op::Under { 3 } else { 4 };
+                    let from = self.stack.len() - if matches!(op, Op::Under) { 3 } else { 4 };
                     self.stack[from..].rotate_right(1);
                 }
 
@@ -849,7 +852,7 @@ impl Machine {
                 }
                 Op::Global(key) | Op::GlobalOrNothing(key) => {
                     save!();
-                    let value = self.global_value(key, op == Op::Global(key))?;
+                    let value = self.global_value(key, matches!(op, Op::Global(_)))?;
                     self.stack.push(value);
                 }
                 Op::SetGlobal(key) => {
@@ -865,7 +868,7 @@ impl Machine {
                 }
                 Op::DeclareLexical(key) | Op::DeclareConstant(key) => {
                     let cell = self.cell(Value::Empty);
-                    self.lexical.set(key, cell.into(), if op == Op::DeclareConstant(key) { 0 } else { WRITABLE });
+                    self.lexical.set(key, cell.into(), if matches!(op, Op::DeclareConstant(_)) { 0 } else { WRITABLE });
                 }
                 Op::FillGlobal(key) => {
                     let value = self.pop();
@@ -924,7 +927,7 @@ impl Machine {
                     save!();
                     let (object, value) = (self.under(1), self.under(0));
                     self.put(&object, key, value, code.is_strict)?;
-                    if op == Op::SetMember(key) {
+                    if matches!(op, Op::SetMember(_)) {
                         let value = self.pop();
                         self.replace(1, value);
                     } else {
@@ -963,7 +966,7 @@ impl Machine {
                         let key = self.to_key(&index)?;
                         self.put(&object, key, value, code.is_strict)?;
                     }
-                    if op == Op::SetIndex {
+                    if matches!(op, Op::SetIndex) {
                         let value = self.pop();
                         self.replace(2, value);
                     } else {
@@ -1019,7 +1022,7 @@ impl Machine {
                     self.stack.push(list.into());
                 }
                 Op::Push | Op::PushHole => {
-                    let value = if op == Op::Push { self.pop() } else { Value::Empty };
+                    let value = if matches!(op, Op::Push) { self.pop() } else { Value::Empty };
                     if let Value::Object(list) = *self.top() {
                         if let Class::Array(items) = &mut self.heap[list].class {
                             items.push(value);
@@ -1090,14 +1093,15 @@ impl Machine {
                         let at = capture.index as usize;
                         if capture.is_local { self.stack[base + at].object().unwrap_or(Ref(0)) } else { outside[at] }
                     });
-                    let closure = Closure { outside: captured.collect(), code: inner, home: None, fields: None };
+                    let outside = if inner.captures.is_empty() { self.no_outside.clone() } else { captured.collect() };
+                    let closure = Closure { outside, code: inner, home: None, fields: None };
                     let proto = match (closure.code.is_async, closure.code.is_generator) {
                         (false, false) => Proto::Function,
                         (true, false) => Proto::AsyncFunction,
                         (false, true) => Proto::GeneratorFunction,
                         (true, true) => Proto::AsyncGeneratorFunction,
                     };
-                    let function = self.add(Class::Closure(Box::new(closure)), self.proto(proto));
+                    let function = self.add(Class::Closure(closure), self.proto(proto));
                     self.stack.push(function.into());
                 }
                 Op::Class => {
@@ -1167,13 +1171,13 @@ impl Machine {
                     let height = self.stack.len();
                     let is_same = same(&self.stack[height - 2], &self.stack[height - 1]);
                     self.stack.truncate(height - 1);
-                    self.stack[height - 2] = (is_same == (op == Op::Same)).into();
+                    self.stack[height - 2] = (is_same == (matches!(op, Op::Same))).into();
                 }
                 Op::Equal | Op::NotEqual => {
                     save!();
                     let (left, right) = (self.under(1), self.under(0));
                     let is_equal = self.loosely_equal(&left, &right)?;
-                    self.replace(2, (is_equal == (op == Op::Equal)).into());
+                    self.replace(2, (is_equal == (matches!(op, Op::Equal))).into());
                 }
                 Op::In => {
                     save!();
@@ -1472,7 +1476,7 @@ impl Machine {
     fn outside(&self, function: Ref) -> Rc<[Ref]> {
         match &self.heap[function].class {
             Class::Closure(closure) => closure.outside.clone(),
-            _ => Rc::from([]),
+            _ => self.no_outside.clone(),
         }
     }
 

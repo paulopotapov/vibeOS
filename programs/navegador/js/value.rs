@@ -383,7 +383,7 @@ pub enum Number {
 pub enum Class {
     Plain,
     Array(Vec<Value>),
-    Closure(Box<Closure>),
+    Closure(Closure),
     Native { function: Native, data: Vec<Value>, name: Key, length: u8, is_constructor: bool },
     Bound { target: Ref, this: Value, arguments: Vec<Value> },
     Error,
@@ -434,7 +434,7 @@ pub struct Heap {
     waiting: Vec<Ref>,
 }
 
-const FIRST_LIMIT: usize = 40_000;
+const FIRST_LIMIT: usize = 100_000;
 
 impl Heap {
     pub fn new() -> Self {
@@ -560,7 +560,7 @@ impl Heap {
             }
         }
         self.fresh = 0;
-        self.limit = (self.count() / 2).max(FIRST_LIMIT);
+        self.limit = self.count().max(FIRST_LIMIT);
     }
 }
 

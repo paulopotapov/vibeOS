@@ -58,6 +58,7 @@ fn run(path: &str) {
     let here = 0u8;
     let mut machine = js::library::new(&raw const here as usize - std::env::var("STACK_KB").ok().and_then(|kb| kb.parse::<usize>().ok()).map_or(24 << 20, |kb| (kb - 96) << 10));
     machine.watch = Some(watch);
+    machine.clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |t| t.as_millis() as f64);
     let global = machine.global;
     machine.set_methods(global, &[("print", 1, |machine, call| {
         let mut words = Vec::new();
