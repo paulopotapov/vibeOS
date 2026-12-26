@@ -231,7 +231,7 @@ pub fn quote(out: &mut Builder, text: &Text) {
 impl Writer {
     /// Falso se este valor não se escreve.
     fn value(&mut self, machine: &mut Machine, holder: &Value, key: Key, mut value: Value) -> Answer<bool> {
-        if value.object().is_some() {
+        if matches!(value, Value::Object(_) | Value::BigInt(_)) {
             let own = machine.get_of(&value, names::TO_JSON)?;
             if machine.is_function(&own) {
                 value = machine.call(&own, &value, &[machine.key_text(key)])?;
@@ -257,6 +257,7 @@ impl Writer {
             Value::Bool(yes) => self.out.str(if *yes { "true" } else { "false" }),
             Value::Number(number) => self.out.str(&if number.is_finite() { number::show(*number) } else { "null".into() }),
             Value::Text(text) => quote(&mut self.out, text),
+            Value::BigInt(_) => return Err(machine.type_error("Do not know how to serialize a BigInt")),
             Value::Object(object) if !machine.is_function(&value) => self.object(machine, *object)?,
             _ => return Ok(false),
         }

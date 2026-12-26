@@ -8,6 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 
+use super::bigint::{Big, Work};
+use super::convert::Hint;
 use super::code::{Code, Constant, Failure, Op};
 use super::compiler;
 use super::modules::Module;
@@ -92,6 +94,7 @@ pub enum Proto {
     Number,
     Bool,
     Symbol,
+    BigInt,
     Error,
     TypeError,
     RangeError,
@@ -170,6 +173,8 @@ pub struct Machine {
     pub searched: Option<(Text, Rc<Vec<u16>>)>,
     /// O estado dos números ao calhas.
     pub random: u64,
+    /// O que usa de fora uma função que não usa nada: partilhado, para não se pedir memória.
+    no_outside: Rc<[Ref]>,
 }
 
 const MOST_FRAMES: usize = 7000;
@@ -216,6 +221,7 @@ impl Machine {
             regexes: Vec::new(),
             searched: None,
             random: 0x9e37_79b9_7f4a_7c15,
+            no_outside: Rc::from([]),
         }
     }
 
@@ -709,11 +715,8 @@ impl Machine {
             }};
         }
         macro_rules! whole {
-            ($work:expr) => {
-                numbers!(|left, right| f64::from($work(to_int32(left), to_int32(right))), |machine: &mut Self, left: &Value, right: &Value| {
-                    let (left, right) = (machine.to_number(left)?, machine.to_number(right)?);
-                    Ok::<Value, Value>(f64::from($work(to_int32(left), to_int32(right))).into())
-                })
+            ($kind:expr, $work:expr) => {
+                numbers!(|left, right| f64::from($work(to_int32(left), to_int32(right))), |machine: &mut Self, left: &Value, right: &Value| machine.bits(left, right, $kind, $work))
             };
         }
         macro_rules! compare {
@@ -742,6 +745,7 @@ impl Machine {
                 Op::Small(number) => self.stack.push(Value::Number(number.into())),
                 Op::Constant(place) => self.stack.push(match &code.constants[place as usize] {
                     Constant::Number(number) => Value::Number(*number),
+                    Constant::BigInt(big) => Value::BigInt(big.clone()),
                     Constant::Text(text) => Value::Text(text.clone()),
                 }),
                 Op::Regex(place) => {
@@ -762,7 +766,7 @@ impl Machine {
                     self.stack.swap(height - 1, height - 2);
                 }
                 Op::Under | Op::UnderThree => {
-                    let from = self.stack.len() - if op == Op::Under { 3 } else { 4 };
+                    let from = self.stack.len() - if matches!(op, Op::Under) { 3 } else { 4 };
                     self.stack[from..].rotate_right(1);
                 }
 
@@ -787,8 +791,8 @@ impl Machine {
                     } else {
                         let value = place.clone();
                         save!();
-                        let number = self.to_number(&value)?;
-                        self.stack[base + slot as usize] = (number + f64::from(by)).into();
+                        let next = self.unary_slow(if by > 0 { Op::Increment } else { Op::Decrement }, &value)?;
+                        self.stack[base + slot as usize] = next;
                     }
                 }
                 Op::Clear(slot) => self.stack[base + slot as usize] = Value::Empty,
@@ -849,7 +853,7 @@ impl Machine {
                 }
                 Op::Global(key) | Op::GlobalOrNothing(key) => {
                     save!();
-                    let value = self.global_value(key, op == Op::Global(key))?;
+                    let value = self.global_value(key, matches!(op, Op::Global(_)))?;
                     self.stack.push(value);
                 }
                 Op::SetGlobal(key) => {
@@ -865,7 +869,7 @@ impl Machine {
                 }
                 Op::DeclareLexical(key) | Op::DeclareConstant(key) => {
                     let cell = self.cell(Value::Empty);
-                    self.lexical.set(key, cell.into(), if op == Op::DeclareConstant(key) { 0 } else { WRITABLE });
+                    self.lexical.set(key, cell.into(), if matches!(op, Op::DeclareConstant(_)) { 0 } else { WRITABLE });
                 }
                 Op::FillGlobal(key) => {
                     let value = self.pop();
@@ -924,7 +928,7 @@ impl Machine {
                     save!();
                     let (object, value) = (self.under(1), self.under(0));
                     self.put(&object, key, value, code.is_strict)?;
-                    if op == Op::SetMember(key) {
+                    if matches!(op, Op::SetMember(_)) {
                         let value = self.pop();
                         self.replace(1, value);
                     } else {
@@ -963,7 +967,7 @@ impl Machine {
                         let key = self.to_key(&index)?;
                         self.put(&object, key, value, code.is_strict)?;
                     }
-                    if op == Op::SetIndex {
+                    if matches!(op, Op::SetIndex) {
                         let value = self.pop();
                         self.replace(2, value);
                     } else {
@@ -1004,7 +1008,7 @@ impl Machine {
                     self.replace(1, has.into());
                 }
                 Op::ToKey => {
-                    if !matches!(self.top(), Value::Number(_) | Value::Text(_) | Value::Symbol(_)) {
+                    if !matches!(self.top(), Value::Number(_) | Value::Text(_) | Value::Symbol(_) | Value::BigInt(_)) {
                         save!();
                         let value = self.under(0);
                         let key = self.to_key(&value)?;
@@ -1019,7 +1023,7 @@ impl Machine {
                     self.stack.push(list.into());
                 }
                 Op::Push | Op::PushHole => {
-                    let value = if op == Op::Push { self.pop() } else { Value::Empty };
+                    let value = if matches!(op, Op::Push) { self.pop() } else { Value::Empty };
                     if let Value::Object(list) = *self.top() {
                         if let Class::Array(items) = &mut self.heap[list].class {
                             items.push(value);
@@ -1090,14 +1094,15 @@ impl Machine {
                         let at = capture.index as usize;
                         if capture.is_local { self.stack[base + at].object().unwrap_or(Ref(0)) } else { outside[at] }
                     });
-                    let closure = Closure { outside: captured.collect(), code: inner, home: None, fields: None };
+                    let outside = if inner.captures.is_empty() { self.no_outside.clone() } else { captured.collect() };
+                    let closure = Closure { outside, code: inner, home: None, fields: None };
                     let proto = match (closure.code.is_async, closure.code.is_generator) {
                         (false, false) => Proto::Function,
                         (true, false) => Proto::AsyncFunction,
                         (false, true) => Proto::GeneratorFunction,
                         (true, true) => Proto::AsyncGeneratorFunction,
                     };
-                    let function = self.add(Class::Closure(Box::new(closure)), self.proto(proto));
+                    let function = self.add(Class::Closure(closure), self.proto(proto));
                     self.stack.push(function.into());
                 }
                 Op::Class => {
@@ -1148,17 +1153,17 @@ impl Machine {
                 }
 
                 Op::Add => numbers!(|left, right| left + right, Self::add_values),
-                Op::Sub => numbers!(|left, right| left - right, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, |left, right| left - right)),
-                Op::Mul => numbers!(|left, right| left * right, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, |left, right| left * right)),
-                Op::Div => numbers!(|left, right| left / right, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, |left, right| left / right)),
-                Op::Rem => numbers!(remainder, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, remainder)),
-                Op::Pow => numbers!(power, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, power)),
-                Op::BitAnd => whole!(|left: i32, right: i32| left & right),
-                Op::BitOr => whole!(|left: i32, right: i32| left | right),
-                Op::BitXor => whole!(|left: i32, right: i32| left ^ right),
-                Op::Shl => whole!(|left: i32, right: i32| left.wrapping_shl(right as u32)),
-                Op::Shr => whole!(|left: i32, right: i32| left.wrapping_shr(right as u32)),
-                Op::ShrUnsigned => whole!(|left: i32, right: i32| (left as u32).wrapping_shr(right as u32)),
+                Op::Sub => numbers!(|left, right| left - right, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, Work::Sub, |left, right| left - right)),
+                Op::Mul => numbers!(|left, right| left * right, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, Work::Mul, |left, right| left * right)),
+                Op::Div => numbers!(|left, right| left / right, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, Work::Div, |left, right| left / right)),
+                Op::Rem => numbers!(remainder, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, Work::Rem, remainder)),
+                Op::Pow => numbers!(power, |machine: &mut Self, left: &Value, right: &Value| machine.arithmetic(left, right, Work::Pow, power)),
+                Op::BitAnd => whole!(Work::And, |left: i32, right: i32| left & right),
+                Op::BitOr => whole!(Work::Or, |left: i32, right: i32| left | right),
+                Op::BitXor => whole!(Work::Xor, |left: i32, right: i32| left ^ right),
+                Op::Shl => whole!(Work::Shl, |left: i32, right: i32| left.wrapping_shl(right as u32)),
+                Op::Shr => whole!(Work::Shr, |left: i32, right: i32| left.wrapping_shr(right as u32)),
+                Op::ShrUnsigned => whole!(Work::ShrUnsigned, |left: i32, right: i32| (left as u32).wrapping_shr(right as u32)),
                 Op::Less => compare!(|left, right| left < right, |order| order.is_lt()),
                 Op::Greater => compare!(|left, right| left > right, |order| order.is_gt()),
                 Op::LessOrEqual => compare!(|left, right| left <= right, |order| order.is_le()),
@@ -1167,13 +1172,13 @@ impl Machine {
                     let height = self.stack.len();
                     let is_same = same(&self.stack[height - 2], &self.stack[height - 1]);
                     self.stack.truncate(height - 1);
-                    self.stack[height - 2] = (is_same == (op == Op::Same)).into();
+                    self.stack[height - 2] = (is_same == (matches!(op, Op::Same))).into();
                 }
                 Op::Equal | Op::NotEqual => {
                     save!();
                     let (left, right) = (self.under(1), self.under(0));
                     let is_equal = self.loosely_equal(&left, &right)?;
-                    self.replace(2, (is_equal == (op == Op::Equal)).into());
+                    self.replace(2, (is_equal == (matches!(op, Op::Equal))).into());
                 }
                 Op::In => {
                     save!();
@@ -1197,22 +1202,15 @@ impl Machine {
                     self.replace(1, result.into());
                 }
                 Op::Negate | Op::ToNumber | Op::BitNot | Op::Increment | Op::Decrement => {
-                    let number = match self.top() {
-                        Value::Number(number) => *number,
+                    let result = match self.top() {
+                        Value::Number(number) => unary(op, *number).into(),
                         other => {
                             let other = other.clone();
                             save!();
-                            self.to_number(&other)?
+                            self.unary_slow(op, &other)?
                         }
                     };
-                    let result = match op {
-                        Op::Negate => -number,
-                        Op::ToNumber => number,
-                        Op::BitNot => f64::from(!to_int32(number)),
-                        Op::Increment => number + 1.0,
-                        _ => number - 1.0,
-                    };
-                    self.replace(1, result.into());
+                    self.replace(1, result);
                 }
                 Op::TypeOf => {
                     let kind = self.type_of(self.top());
@@ -1339,7 +1337,7 @@ impl Machine {
                     save!();
                     let text = match &code.constants[place as usize] {
                         Constant::Text(text) => text.show(),
-                        Constant::Number(_) => String::new(),
+                        Constant::Number(_) | Constant::BigInt(_) => String::new(),
                     };
                     return Err(self.error(if failure == Failure::Type { Proto::TypeError } else { Proto::ReferenceError }, text));
                 }
@@ -1472,7 +1470,7 @@ impl Machine {
     fn outside(&self, function: Ref) -> Rc<[Ref]> {
         match &self.heap[function].class {
             Class::Closure(closure) => closure.outside.clone(),
-            _ => Rc::from([]),
+            _ => self.no_outside.clone(),
         }
     }
 
@@ -1696,4 +1694,47 @@ pub fn power(base: f64, exponent: f64) -> f64 {
         return f64::NAN;
     }
     maths::pow(base, exponent)
+}
+
+fn unary(op: Op, number: f64) -> f64 {
+    match op {
+        Op::Negate => -number,
+        Op::BitNot => f64::from(!to_int32(number)),
+        Op::Increment => number + 1.0,
+        Op::Decrement => number - 1.0,
+        _ => number,
+    }
+}
+
+impl Machine {
+    /// As contas de um só número quando não é um número normal.
+    fn unary_slow(&mut self, op: Op, value: &Value) -> Answer {
+        let value = self.to_primitive(value, Hint::Number)?;
+        // O `+` à frente de um `BigInt` queixa-se: cai no `to_number`.
+        if let (Value::BigInt(big), false) = (&value, matches!(op, Op::ToNumber)) {
+            let one = Big::from_u64(1);
+            let result = match op {
+                Op::Negate => big.negate(),
+                Op::BitNot => big.not(),
+                Op::Increment => big.add(&one),
+                _ => big.sub(&one),
+            };
+            return Ok(self.big(result));
+        }
+        Ok(unary(op, self.to_number(&value)?).into())
+    }
+
+    /// As contas com bits quando não são dois números normais.
+    fn bits<R>(&mut self, left: &Value, right: &Value, kind: Work, work: fn(i32, i32) -> R) -> Answer
+    where
+        f64: From<R>,
+    {
+        let left = self.to_primitive(left, Hint::Number)?;
+        let right = self.to_primitive(right, Hint::Number)?;
+        if matches!(left, Value::BigInt(_)) || matches!(right, Value::BigInt(_)) {
+            return self.arithmetic(&left, &right, kind, |_, _| 0.0);
+        }
+        let (left, right) = (self.to_number(&left)?, self.to_number(&right)?);
+        Ok(f64::from(work(to_int32(left), to_int32(right))).into())
+    }
 }

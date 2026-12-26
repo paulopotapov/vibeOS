@@ -1,7 +1,9 @@
 //! Parte um programa em palavras.
 
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 
+use super::bigint::Big;
 use super::names::{self, Key, Names};
 use super::text::{Builder, Text};
 
@@ -12,6 +14,7 @@ pub enum Kind {
     /// `#nome`, já com o cardinal.
     Private(Key),
     Number(f64),
+    BigInt(Rc<Big>),
     Text,
     /// Um `` ` ``: o resto lê-se com `template`.
     Template,
@@ -220,6 +223,9 @@ impl<'a> Lexer<'a> {
             let end = rest[2..].find(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_').map_or(rest.len(), |end| end + 2);
             let digits = rest[2..end].trim_end_matches('n');
             self.at += end;
+            if digits.len() < end - 2 {
+                return Big::parse(digits, base).map(|big| Kind::BigInt(Rc::new(big))).ok_or_else(|| "Invalid or unexpected token".into());
+            }
             let digit = |letter: char| letter.to_digit(base).ok_or("Invalid or unexpected token");
             let number = digits.chars().filter(|letter| *letter != '_').try_fold(0.0, |all, letter| Ok::<f64, &str>(all * f64::from(base) + f64::from(digit(letter)?)))?;
             return if digits.is_empty() { Err("Invalid or unexpected token".into()) } else { Ok(Kind::Number(number)) };
@@ -234,7 +240,7 @@ impl<'a> Lexer<'a> {
         }
         if rest[end..].starts_with('n') {
             self.at += end + 1;
-            return Ok(Kind::Number(rest[..end].replace('_', "").parse().unwrap_or(0.0)));
+            return Big::parse(&rest[..end], 10).map(|big| Kind::BigInt(Rc::new(big))).ok_or_else(|| "Invalid or unexpected token".into());
         }
         if rest[end..].starts_with('.') {
             end = digits(end + 1);

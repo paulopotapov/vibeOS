@@ -2,6 +2,7 @@
 //! instruções (`compiler`) e corre-as (`machine`). O que a linguagem traz está em `library`.
 //! Nada disto sabe o que é uma página: quem a tem é que junta o resto.
 
+pub mod bigint;
 pub mod code;
 pub mod compiler;
 mod convert;

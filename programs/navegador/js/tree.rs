@@ -80,6 +80,7 @@ pub struct Template {
 
 pub enum Expr {
     Number(f64),
+    BigInt(alloc::rc::Rc<super::bigint::Big>),
     Text(Text),
     Regex(Text, Text),
     Template(Template),

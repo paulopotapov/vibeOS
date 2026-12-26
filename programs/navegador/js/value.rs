@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 
+use super::bigint::Big;
 use super::code::Code;
 use super::index::Index;
 use super::machine::{Call, Frame, Machine};
@@ -25,6 +26,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(f64),
+    BigInt(Rc<Big>),
     Text(Text),
     Symbol(Key),
     Object(Ref),
@@ -56,6 +58,7 @@ impl Value {
             Value::Undefined | Value::Null | Value::Empty => false,
             Value::Bool(yes) => *yes,
             Value::Number(number) => *number != 0.0 && !number.is_nan(),
+            Value::BigInt(big) => !big.is_zero(),
             Value::Text(text) => !text.is_empty(),
             _ => true,
         }
@@ -117,6 +120,7 @@ pub fn same(left: &Value, right: &Value) -> bool {
         (Value::Bool(left), Value::Bool(right)) => left == right,
         (Value::Number(left), Value::Number(right)) => left == right,
         (Value::Text(left), Value::Text(right)) => left == right,
+        (Value::BigInt(left), Value::BigInt(right)) => left == right,
         (Value::Symbol(left), Value::Symbol(right)) => left == right,
         (Value::Object(left), Value::Object(right)) => left == right,
         _ => false,
@@ -248,6 +252,7 @@ impl Table {
         match key {
             Value::Number(number) => super::index::scramble((number + 0.0).to_bits()),
             Value::Text(text) => text.hash(),
+            Value::BigInt(big) => big.low() as u32 ^ 0x1111,
             Value::Object(object) => object.0 ^ 0x5555,
             Value::Symbol(key) => key.hash() ^ 0x3333,
             Value::Bool(yes) => 1 + u32::from(*yes),
@@ -383,7 +388,7 @@ pub enum Number {
 pub enum Class {
     Plain,
     Array(Vec<Value>),
-    Closure(Box<Closure>),
+    Closure(Closure),
     Native { function: Native, data: Vec<Value>, name: Key, length: u8, is_constructor: bool },
     Bound { target: Ref, this: Value, arguments: Vec<Value> },
     Error,
@@ -434,7 +439,7 @@ pub struct Heap {
     waiting: Vec<Ref>,
 }
 
-const FIRST_LIMIT: usize = 40_000;
+const FIRST_LIMIT: usize = 100_000;
 
 impl Heap {
     pub fn new() -> Self {
@@ -560,7 +565,7 @@ impl Heap {
             }
         }
         self.fresh = 0;
-        self.limit = (self.count() / 2).max(FIRST_LIMIT);
+        self.limit = self.count().max(FIRST_LIMIT);
     }
 }
 

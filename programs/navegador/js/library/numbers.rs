@@ -1,8 +1,10 @@
 //! `Number`, `BigInt` e `Math`.
 
 use alloc::format;
+use alloc::rc::Rc;
 use super::*;
-use crate::js::convert::truncate;
+use crate::js::convert::{truncate, Hint};
+use crate::js::bigint::Big;
 use crate::js::machine::{power, to_int32};
 use crate::maths;
 
@@ -39,7 +41,14 @@ pub fn install(machine: &mut Machine) {
         "Number",
         1,
         |machine, call| {
-            let value = Value::from(if call.count == 0 { 0.0 } else { machine.number_argument(call, 0)? });
+            // `Number(1n)` é a única passagem de `BigInt` a número que não se queixa.
+            let given = machine.argument(call, 0);
+            let given = machine.to_primitive(&given, Hint::Number)?;
+            let value = Value::from(match &given {
+                _ if call.count == 0 => 0.0,
+                Value::BigInt(big) => big.to_number(),
+                other => machine.to_number(other)?,
+            });
             if call.target.is_none() { Ok(value) } else { machine.build_class(call, Class::Boxed(value), Proto::Number).map(Value::from) }
         },
         proto,
@@ -108,19 +117,76 @@ pub fn install(machine: &mut Machine) {
             ("valueOf", 0, |machine, call| own(machine, call).map(Value::from)),
         ],
     );
-    // Não há números maiores do que os normais: um `BigInt` é um número inteiro como os outros.
-    let global = machine.global;
-    machine.set_methods(
-        global,
-        &[("BigInt", 1, |machine, call| {
-            let value = machine.number_argument(call, 0)?;
-            if !is_whole(&value.into()) {
-                return Err(machine.range_error("The number cannot be converted to a BigInt because it is not an integer"));
-            }
-            Ok(value.into())
-        })],
-    );
+    big(machine);
     math(machine);
+}
+
+/// O `BigInt` de quem se chamou o método, seja ele o valor ou o embrulho.
+fn own_big(machine: &mut Machine, call: &Call) -> Answer<Rc<Big>> {
+    match machine.this(call) {
+        Value::BigInt(big) => return Ok(big),
+        Value::Object(object) => {
+            if let Class::Boxed(Value::BigInt(big)) = &machine.heap[object].class {
+                return Ok(big.clone());
+            }
+        }
+        _ => {}
+    }
+    Err(machine.type_error("BigInt.prototype method called on incompatible receiver"))
+}
+
+/// `BigInt.asIntN` e `asUintN`.
+fn cut(machine: &mut Machine, call: &Call, is_signed: bool) -> Answer {
+    let bits = machine.number_argument(call, 0)?;
+    let bits = if bits.is_nan() { 0.0 } else { truncate(bits) };
+    if !(0.0..=9007199254740991.0).contains(&bits) {
+        return Err(machine.range_error("Invalid value: not (convertible to) a safe integer"));
+    }
+    let big = machine.argument(call, 1);
+    let big = machine.to_big(&big)?;
+    match big.cut(bits as u64, is_signed) {
+        Some(result) => Ok(machine.big(result)),
+        None => Err(machine.range_error("Maximum BigInt size exceeded")),
+    }
+}
+
+fn big(machine: &mut Machine) {
+    let proto = machine.proto(Proto::BigInt);
+    let constructor = machine.constructor(
+        "BigInt",
+        1,
+        |machine, call| {
+            if call.target.is_some() {
+                return Err(machine.type_error("BigInt is not a constructor"));
+            }
+            let value = machine.argument(call, 0);
+            match machine.to_primitive(&value, Hint::Number)? {
+                Value::Number(number) => match Big::from_number(number) {
+                    Some(big) => Ok(machine.big(big)),
+                    None => Err(machine.range_error("The number cannot be converted to a BigInt because it is not an integer")),
+                },
+                value => Ok(Value::BigInt(machine.to_big(&value)?)),
+            }
+        },
+        proto,
+    );
+    machine.set_methods(constructor, &[("asIntN", 2, |machine, call| cut(machine, call, true)), ("asUintN", 2, |machine, call| cut(machine, call, false))]);
+    machine.set_methods(
+        proto,
+        &[
+            ("toString", 0, |machine, call| {
+                let big = own_big(machine, call)?;
+                let base = if machine.argument(call, 0).is_undefined() { 10.0 } else { truncate(machine.number_argument(call, 0)?) };
+                if !(2.0..=36.0).contains(&base) {
+                    return Err(machine.range_error("toString() radix must be between 2 and 36"));
+                }
+                Ok(big.show(base as u32).into())
+            }),
+            ("toLocaleString", 0, |machine, call| Ok(own_big(machine, call)?.show(10).into())),
+            ("valueOf", 0, |machine, call| Ok(Value::BigInt(own_big(machine, call)?))),
+        ],
+    );
+    machine.set_tag(proto, "BigInt");
 }
 
 /// Uma função de um só número.

@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
+use super::bigint::Big;
 use super::names::Key;
 use super::text::Text;
 use super::tree::{Kind, Lazy, Sort};
@@ -229,6 +230,7 @@ pub enum Failure {
 #[derive(Clone)]
 pub enum Constant {
     Number(f64),
+    BigInt(Rc<Big>),
     Text(Text),
 }
 
