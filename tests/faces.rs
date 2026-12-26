@@ -42,7 +42,7 @@ fn letters_are_read_like_others_read_them() {
             _ => FRAUNCES,
         };
         let face = Face::open(data).expect(title);
-        let hand = book(&[("x", (100.0, 900.0), data)]).hand(&"x".into(), weight, false).unwrap();
+        let hand = book(&[("x", (100.0, 900.0), data)]).hand(&"x".into(), weight, false);
         for line in lines {
             checked += 1;
             let Some(word) = line.strip_prefix("> ") else {
@@ -95,11 +95,9 @@ fn broken_letters_do_no_harm() {
                 }
             }
             let hand = book(&[("x", (100.0, 900.0), &data)]).hand(&"x".into(), 700, false);
-            if let Some(hand) = hand {
-                let set = Set { hand, size: 24.0, track: 0.0 };
-                set.width("Afinal o café custa 3,50 €");
-                set.paint("AVATa vibeOS", (0, 0), 0, false);
-            }
+            let set = Set { hand, size: 24.0, track: 0.0 };
+            set.width("Afinal o café custa 3,50 €");
+            set.paint("AVATa vibeOS", (0, 0), 0, false);
         }
     }
 }
@@ -120,7 +118,8 @@ fn each_word_gets_the_letters_the_page_asked_for() {
     let look = |world: &World, name: &str| world.layout.looks[world.document.find(name).unwrap()].clone().unwrap();
     assert_eq!(look(&world, "p").show("font-family").unwrap(), "\"Minha\", serif");
     assert_eq!(look(&world, "u").show("letter-spacing").unwrap(), "2px");
-    assert!(look(&world, "i").letters.hand.is_none());
+    // Uma família de que ninguém sabe sai sem patilhas.
+    assert_eq!(look(&world, "i").letters.width("iii"), world.styles.book.hand(&"Arial".into(), 400, false).line("iii", 20.0, 0.0).width);
     // Só se pede o que faz falta: a da folha estreita não.
     let mut asked = Vec::new();
     while let Some(key) = world.styles.book.next() {
@@ -131,11 +130,11 @@ fn each_word_gets_the_letters_the_page_asked_for() {
     asked.sort();
     assert_eq!(asked, ["a.woff2", "b.woff2?v=2"]);
     world.arrange();
-    let (thin, thick) = (look(&world, "p").letters.set().unwrap(), look(&world, "b").letters.set().unwrap());
+    let (thin, thick) = (look(&world, "p").letters.set(), look(&world, "b").letters.set());
     assert!(thin != thick && thin.heights() != thick.heights());
     // A de oitocentos não traz o ã, e a página não disse onde está.
     assert!(thick.width("aaa") > thin.width("aaa"));
-    assert_eq!(thick.width("ã"), 10.0);
-    // Uma letra que nenhuma traz sai com as do vibeOS.
-    assert_eq!(thin.width("ж"), 10.0);
+    assert_eq!(thick.width("ã"), world.styles.book.hand(&"serif".into(), 800, false).line("ã", 20.0, 0.0).width);
+    // Uma letra que nenhuma traz sai com as dos menus.
+    assert_eq!(thin.width("語"), 10.0);
 }

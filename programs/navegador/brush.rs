@@ -178,8 +178,7 @@ fn draw(machine: &mut Machine, call: &Call) -> Answer {
     Ok(Value::Undefined)
 }
 
-/// Vê se as letras que o pincel quer são das que a página trouxe. As que ainda não chegaram
-/// ficam pedidas.
+/// Encontra as letras que o pincel quer. As da página que ainda não chegaram ficam pedidas.
 fn find_letters(machine: &mut Machine, canvas: &Canvas) {
     let letters = &mut canvas.borrow_mut().now.letters;
     letters.hand = world(machine).styles.book.hand(&letters.families, letters.weight, letters.is_slanted);
@@ -624,8 +623,8 @@ pub const BRIDGE: Methods<'static> = &[
         let text = machine.text_argument(call, 1)?.show();
         let page = world(machine);
         page.settle();
-        if let Some(hand) = page.styles.book.hand(&letters.families, letters.weight, letters.is_slanted).filter(|_| call.count > 1) {
-            hand.line(&text, letters.size, 0.0);
+        if call.count > 1 {
+            page.styles.book.hand(&letters.families, letters.weight, letters.is_slanted).line(&text, letters.size, 0.0);
         }
         Ok(page.styles.book.next().is_some().into())
     }),

@@ -121,8 +121,9 @@ impl Panel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dress {
     pub size: i32,
-    /// As letras que a página trouxe, se não forem as do vibeOS.
-    pub set: Option<Set>,
+    pub set: Set,
+    /// Quanto mede uma linha.
+    pub line: f32,
     pub bold: bool,
     pub color: u32,
     /// O espaço à volta do que lá está escrito: cima, direita, baixo, esquerda.
@@ -150,7 +151,7 @@ pub enum Dip {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// Um texto, com as letras que a página trouxe se não forem as do vibeOS.
-    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Option<Set>, dip: Dip, shadows: Rc<[Shadow]> },
+    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Set, dip: Dip, shadows: Rc<[Shadow]> },
     /// Um retângulo de uma cor.
     Fill(u32),
     /// O fundo de uma caixa.
@@ -561,11 +562,6 @@ pub fn encode(text: &str, out: &mut String) {
     }
 }
 
-/// Cada letra tem metade da altura de largura.
-pub fn width(text: &str, size: i32) -> i32 {
-    text.chars().count() as i32 * (size / 2)
-}
-
 /// O tamanho das imagens que já chegaram. Zero por zero são as que nunca vão chegar.
 pub type Sizes = BTreeMap<usize, (i32, i32)>;
 
@@ -741,18 +737,15 @@ pub type Spot = (usize, usize);
 pub fn spot(layout: &Layout, x: i32, y: i32) -> Option<Spot> {
     let away = |from: i32, size: i32, at: i32| (from - at).max(at - from - size).max(0);
     let texts = layout.items.iter().enumerate().filter_map(|(index, item)| match &item.kind {
-        Kind::Text { text, size, set, .. } => Some((index, item, text, *size, set)),
+        Kind::Text { text, set, .. } => Some((index, item, text, set)),
         _ => None,
     });
     // Primeiro a linha, e só depois o sítio dela.
-    let (index, item, text, size, set) = texts.min_by_key(|(_, item, ..)| (away(item.y - 2, item.h + 4, y), away(item.x, item.w, x)))?;
+    let (index, item, text, set) = texts.min_by_key(|(_, item, ..)| (away(item.y - 2, item.h + 4, y), away(item.x, item.w, x)))?;
     let column = match y {
         _ if y < item.y - item.h => 0,
         _ if y > item.y + 2 * item.h => usize::MAX,
-        _ => match set {
-            Some(set) => set.nearest(text, (x - item.x) as f32),
-            None => ((x - item.x + size / 4) / (size / 2)).max(0) as usize,
-        },
+        _ => set.nearest(text, (x - item.x) as f32),
     };
     Some((index, column.min(text.chars().count())))
 }
@@ -784,7 +777,7 @@ pub fn between(last: &Item, item: &Item) -> &'static str {
         gap if beside && gap < size => " ",
         _ if beside => "\t",
         _ if item.before == "\t" => "\n",
-        _ if item.before == "\n" && item.y - last.y - last.h > size * 3 / 4 => "\n\n",
+        _ if item.before == "\n" && item.y - last.y - last.h > size * 5 / 8 => "\n\n",
         _ => item.before,
     }
 }

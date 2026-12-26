@@ -7,6 +7,7 @@ pub mod brotli;
 mod cff;
 mod maps;
 mod outline;
+pub mod own;
 mod pairs;
 pub mod woff;
 
@@ -15,13 +16,14 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use crate::font;
 use crate::maths::floor32;
 use crate::shapes::{Cap, Join, Lines, Matrix, Nib, Point, Sheet, Tracer};
 use cff::Pens;
 use maps::{best_map, look_up};
+use own::Kind;
 use pairs::Rule;
 use woff::{Reader, Tables};
 
@@ -286,7 +288,37 @@ pub struct Kit {
 struct Slot {
     ranges: Vec<(u32, u32)>,
     key: Key,
-    voice: Option<Rc<Voice>>,
+    /// Nada se ainda não chegou, ou se é das do vibeOS e ainda ninguém precisou dela.
+    voice: OnceCell<Rc<Voice>>,
+    /// Das do vibeOS: qual, e se é preciso engrossá-la ou incliná-la.
+    own: Option<Wanted>,
+}
+
+/// Um dos nossos ficheiros, e se é preciso engrossá-lo ou incliná-lo.
+type Wanted = (&'static str, bool, bool);
+
+/// As letras que vêm com o vibeOS e já foram precisas.
+#[derive(Default)]
+struct Spare {
+    faces: RefCell<BTreeMap<&'static str, Rc<Face>>>,
+    voices: RefCell<BTreeMap<Wanted, Rc<Voice>>>,
+}
+
+impl Spare {
+    fn voice(&self, (name, is_fat, is_leaning): Wanted) -> Option<Rc<Voice>> {
+        if let Some(voice) = self.voices.borrow().get(&(name, is_fat, is_leaning)) {
+            return Some(voice.clone());
+        }
+        let known = self.faces.borrow().get(name).cloned();
+        let face = match known {
+            Some(face) => face,
+            None => Rc::new(Face::open(own::data(name))?),
+        };
+        self.faces.borrow_mut().insert(name, face.clone());
+        let voice = Rc::new(Voice::new(face, 400.0, is_fat, is_leaning));
+        self.voices.borrow_mut().insert((name, is_fat, is_leaning), voice.clone());
+        Some(voice)
+    }
 }
 
 /// Uma letra já no seu lugar, ou várias que viraram uma só.
@@ -310,6 +342,7 @@ pub struct Line {
 #[derive(Default)]
 pub struct Hand {
     slots: Vec<Slot>,
+    spare: Rc<Spare>,
     wanted: Rc<RefCell<BTreeSet<Key>>>,
     lines: RefCell<BTreeMap<(u32, u32), BTreeMap<Box<str>, Rc<Line>>>>,
     count: Cell<usize>,
@@ -378,7 +411,7 @@ impl Set {
         let place = |lines: &mut Lines, matrix: Matrix| lines.0.iter_mut().flat_map(|(points, _)| points).for_each(|point| *point = matrix.at(*point));
         let small = matrix.with(Matrix([1.0 / scale, 0.0, 0.0, 1.0 / scale, 0.0, 0.0]));
         for spot in &self.hand.line(text, self.size, self.track).spots {
-            let mut lines = match spot.slot.and_then(|slot| self.hand.slots[slot].voice.as_ref()) {
+            let mut lines = match spot.slot.and_then(|slot| self.hand.voice(slot)) {
                 Some(voice) => {
                     let mut tracer = Tracer::new(Matrix([scale, 0.0, 0.0, scale, 0.0, 0.0]).with(voice.matrix(self.size, spot.x)));
                     voice.trace(spot.glyph, &mut tracer);
@@ -402,10 +435,14 @@ impl Set {
         out
     }
 
-    /// Quanto sobem e descem estas letras, e quanto querem entre as linhas. Nada se forem as
-    /// do vibeOS.
-    pub fn heights(&self) -> Option<(f32, f32, f32)> {
-        self.hand.heights(self.size)
+    /// Quanto sobem e descem estas letras, e quanto querem entre as linhas.
+    pub fn heights(&self) -> (f32, f32, f32) {
+        self.hand.heights(self.size).unwrap_or((self.size * 0.75, self.size * 0.25, self.size * 0.2))
+    }
+
+    /// Quanto medem uma letra média e a mais larga.
+    pub fn typical(&self) -> (f32, f32) {
+        self.hand.typical(self.size)
     }
 }
 
@@ -415,6 +452,14 @@ fn own_width(size: f32) -> f32 {
 }
 
 impl Hand {
+    fn voice(&self, slot: usize) -> Option<&Rc<Voice>> {
+        let slot = &self.slots[slot];
+        if let (None, Some(own)) = (slot.voice.get(), slot.own) {
+            let _ = slot.voice.set(self.spare.voice(own)?);
+        }
+        slot.voice.get()
+    }
+
     /// Em que ficheiro está uma letra. Pede os que ainda não chegaram.
     fn find(&self, letter: char) -> Option<(usize, u16)> {
         let code = u32::from(letter);
@@ -422,12 +467,13 @@ impl Hand {
             if !slot.ranges.is_empty() && !slot.ranges.iter().any(|(from, to)| (*from..=*to).contains(&code)) {
                 continue;
             }
-            match &slot.voice {
+            match self.voice(index) {
                 Some(voice) => {
                     if let Some(glyph) = voice.face.glyph(letter) {
                         return Some((index, glyph));
                     }
                 }
+                None if slot.own.is_some() => {}
                 None => _ = self.wanted.borrow_mut().insert(slot.key.clone()),
             }
         }
@@ -454,7 +500,7 @@ impl Hand {
         let mut from = 0;
         while from < found.len() {
             let (letter, place) = found[from];
-            let Some((slot, voice)) = place.and_then(|(slot, _)| Some((slot, self.slots[slot].voice.as_ref()?))) else {
+            let Some((slot, voice)) = place.and_then(|(slot, _)| Some((slot, self.voice(slot)?))) else {
                 line.spots.push(Spot { slot: None, glyph: 0, letter, x: line.width, count: 1 });
                 line.width += own_width(size) + track;
                 from += 1;
@@ -482,11 +528,25 @@ impl Hand {
         line
     }
 
-    /// Quanto sobem e descem estas letras, e quanto querem entre as linhas. Nada enquanto não
-    /// chegarem.
+    /// O primeiro ficheiro que serve para as letras mais normais. Nada se forem as dos menus.
+    fn main(&self) -> Option<&Rc<Face>> {
+        let has_space = |slot: &usize| self.slots[*slot].ranges.is_empty() || self.slots[*slot].ranges.iter().any(|(from, to)| (*from..=*to).contains(&32));
+        (0..self.slots.len()).filter(has_space).find_map(|slot| self.voice(slot)).map(|voice| &voice.face)
+    }
+
+    /// Quanto medem uma letra média e a mais larga. É por elas que se fazem os campos de escrever.
+    fn typical(&self, size: f32) -> (f32, f32) {
+        let typical = |face: &Rc<Face>| {
+            let part = |tag: &[u8; 4], at: usize| Some(f32::from(Reader::new(face.tables.get(tag)?, at).i16()?) / face.units * size);
+            Some((part(b"OS/2", 2)?, part(b"head", 40)? - part(b"head", 36)?))
+        };
+        let (average, widest) = self.main().and_then(typical).unwrap_or((own_width(size), own_width(size)));
+        (floor32(average + 0.5), floor32(widest + 0.5))
+    }
+
+    /// Quanto sobem e descem estas letras, e quanto querem entre as linhas.
     fn heights(&self, size: f32) -> Option<(f32, f32, f32)> {
-        let has_space = |slot: &&Slot| slot.ranges.is_empty() || slot.ranges.iter().any(|(from, to)| (*from..=*to).contains(&32));
-        let face = &self.slots.iter().filter(has_space).find_map(|slot| slot.voice.as_ref())?.face;
+        let face = self.main()?;
         let round = |part: f32| floor32(part / face.units * size + 0.5);
         Some((round(face.above), round(face.below), round(face.gap)))
     }
@@ -502,7 +562,7 @@ impl Hand {
         let whole = (size + 0.5) as i32;
         let mut stamps: Vec<(i32, i32, Rc<Stamp>)> = Vec::with_capacity(line.spots.len());
         for spot in &line.spots {
-            let voice = spot.slot.and_then(|slot| self.slots[slot].voice.as_ref());
+            let voice = spot.slot.and_then(|slot| self.voice(slot));
             let Some(voice) = voice else {
                 if whole > 3 && !spot.letter.is_whitespace() {
                     let glyph = font::draw(spot.letter, whole as usize, is_bold);
@@ -545,10 +605,9 @@ pub struct Book {
     /// Os ficheiros que já chegaram. Nada se não prestarem.
     faces: BTreeMap<Key, Option<Rc<Face>>>,
     voices: RefCell<BTreeMap<(Key, u32, bool, bool), Rc<Voice>>>,
-    hands: RefCell<BTreeMap<Wish, Option<Rc<Hand>>>>,
+    hands: RefCell<BTreeMap<Wish, Rc<Hand>>>,
     wanted: Rc<RefCell<BTreeSet<Key>>>,
-    /// As do vibeOS, para quando só se quer afastá-las.
-    pub plain: Rc<Hand>,
+    spare: Rc<Spare>,
 }
 
 /// Quão longe fica uma grossura da que se quer, pela ordem em que se devem experimentar.
@@ -584,29 +643,27 @@ impl Book {
         self.wanted.borrow().iter().find(|key| !self.faces.contains_key(*key)).cloned()
     }
 
-    /// As letras para uma lista de famílias. Nada se forem as do vibeOS.
-    pub fn hand(&self, families: &Rc<str>, weight: u16, is_slanted: bool) -> Option<Rc<Hand>> {
-        if self.kits.is_empty() || families.is_empty() {
-            return None;
-        }
+    /// As letras para uma lista de famílias.
+    pub fn hand(&self, families: &Rc<str>, weight: u16, is_slanted: bool) -> Rc<Hand> {
         let wish = (families.clone(), weight, is_slanted);
         if let Some(hand) = self.hands.borrow().get(&wish) {
             return hand.clone();
         }
-        let hand = self.make(families, f32::from(weight), is_slanted).map(Rc::new);
+        let hand = Rc::new(self.make(families, f32::from(weight), is_slanted));
         self.hands.borrow_mut().insert(wish, hand.clone());
         hand
     }
 
-    fn make(&self, families: &str, weight: f32, is_slanted: bool) -> Option<Hand> {
+    fn make(&self, families: &str, weight: f32, is_slanted: bool) -> Hand {
         let mut slots = Vec::new();
+        let mut own = Kind::Sans;
         for family in families.split(',') {
             let family = family.trim().trim_matches(['"', '\'']).to_lowercase();
-            // As de sempre, que aqui são as do vibeOS.
-            if matches!(&family[..], "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "ui-sans-serif" | "ui-serif" | "ui-monospace") {
+            let same: Vec<&Kit> = self.kits.iter().filter(|kit| kit.family == family).collect();
+            if let Some(kind) = own::kind(&family).filter(|_| same.is_empty()) {
+                own = kind;
                 break;
             }
-            let same: Vec<&Kit> = self.kits.iter().filter(|kit| kit.family == family).collect();
             let has_way = same.iter().any(|kit| kit.is_slanted == is_slanted);
             let same = same.into_iter().filter(|kit| !has_way || kit.is_slanted == is_slanted);
             let Some(best) = same.clone().min_by(|a, b| { let (a, b) = (far(a.weight, weight), far(b.weight, weight)); a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)) }) else { continue };
@@ -620,10 +677,15 @@ impl Book {
                     let make = || Rc::new(Voice::new(face, own, is_fat, is_leaning));
                     self.voices.borrow_mut().entry((key.clone(), own.to_bits(), is_fat, is_leaning)).or_insert_with(make).clone()
                 });
-                slots.push(Slot { ranges: kit.ranges, key: key.clone(), voice });
+                slots.push(Slot { ranges: kit.ranges, key: key.clone(), voice: voice.map_or_else(OnceCell::new, OnceCell::from), own: None });
             }
         }
-        (!slots.is_empty()).then(|| Hand { slots, wanted: self.wanted.clone(), ..Hand::default() })
+        if own != Kind::Lines {
+            let (name, is_fat, is_leaning) = own::choose(own, weight >= 600.0, is_slanted);
+            let own = [(name, is_fat, is_leaning), ("signs", weight >= 600.0, is_slanted)];
+            slots.extend(own.map(|own| Slot { ranges: Vec::new(), key: ("".into(), own.0.into()), voice: OnceCell::new(), own: Some(own) }));
+        }
+        Hand { slots, spare: self.spare.clone(), wanted: self.wanted.clone(), ..Hand::default() }
     }
 }
 

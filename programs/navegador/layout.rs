@@ -171,6 +171,11 @@ impl Edges {
         }
     }
 
+    /// São as que os campos e os botões têm quando a página não lhes mexe.
+    fn is_usual(&self, look: &Look) -> bool {
+        self.border == [2; 4] && self.color == [0xff76_7676; 4] && look.lines.iter().all(|line| matches!(line, Stroke::Inset | Stroke::Outset))
+    }
+
     fn side(&self, side: usize) -> i32 {
         self.border[side] + self.padding[side]
     }
@@ -765,8 +770,9 @@ impl<'a> Layouter<'a> {
             return None;
         }
         let fade = |color: u32| fade(color, self.fade.get());
-        let paper = fade(look.paper);
+        // O fundo que passou para a página inteira já lá está, com a cor dele por baixo.
         let is_ground = self.ground.is_some_and(|ground| core::ptr::eq(&**ground, look));
+        let paper = if is_ground { 0 } else { fade(look.paper) };
         let layers = if is_ground { Vec::new() } else { look.layers() };
         let has_edge = (0..4).any(|side| edges.border[side] > 0 && edges.color[side] >> 24 != 0);
         let shadows = self.shadows(&look.shadows);
@@ -781,7 +787,12 @@ impl<'a> Layouter<'a> {
         }
         let edge = edges.color.map(fade);
         let corners = look.corners(size);
-        Some(Kind::Panel(Box::new(Panel { paper, paper_edge: look.paper_edge(), layers, alpha: self.fade.get(), tall: None, border: edges.border, padding: edges.padding, edge, lines: look.lines, corners, shadows, outline })))
+        let (mut border, mut padding, mut lines) = (edges.border, edges.padding, look.lines);
+        if edges.is_usual(look) {
+            // A borda de um campo em que ninguém mexeu mede dois pontos, mas só um se pinta.
+            (border, padding, lines) = ([1; 4], padding.map(|side| side + 1), [Stroke::Solid; 4]);
+        }
+        Some(Kind::Panel(Box::new(Panel { paper, paper_edge: look.paper_edge(), layers, alpha: self.fade.get(), tall: None, border, padding, edge, lines, corners, shadows, outline })))
     }
 
     /// As sombras, já com o que a caixa deixa ver.
@@ -813,7 +824,7 @@ impl<'a> Layouter<'a> {
             }
             Marker::Text(text) => {
                 let w = dots(look.letters.width(text));
-                let space = look.letters.set().map_or(size / 4, |set| dots(set.width(" ")));
+                let space = dots(look.letters.width(" "));
                 let kind = Kind::Text { text: text.clone(), size, bold: false, color, struck: false, under: false, set: look.letters.set(), dip: Dip::Own, shadows: Rc::from([]) };
                 whole.items.push(self.item(Area { x: left - space - w, y: line - size * 3 / 4, w, h: size }, None, node, kind));
             }
@@ -887,22 +898,25 @@ impl<'a> Layouter<'a> {
     fn field_size(&self, shape: &Shape) -> (i32, i32) {
         let element = &self.document.nodes[shape.node];
         let size = letter_size(&shape.look);
-        let letter = size / 2;
-        let line = dots(shape.look.letters.line());
+        let letters = &shape.look.letters;
+        let line = dots(letters.line());
+        let (letter, widest) = letters.set().typical();
         let number = |name: &str| element.attribute(name).and_then(|value| value.trim().parse::<i32>().ok());
         let Content::Field(field) = shape.content else { return (0, 0) };
         match field {
             Field::Hidden => (0, 0),
-            Field::Text | Field::Secret => (number("size").unwrap_or(20).clamp(2, 60) * letter + 12, line + 4),
-            Field::Area => (number("cols").unwrap_or(20).clamp(10, 100) * letter + 12, number("rows").unwrap_or(2).clamp(1, 20) * line + 8),
+            Field::Text | Field::Secret => (dots((number("size").unwrap_or(20).clamp(1, 200) - 1) as f32 * letter + widest), line),
+            // Com o lugar da barra para andar, que os outros mostram sempre.
+            Field::Area => (dots(number("cols").unwrap_or(20).clamp(1, 400) as f32 * letter) + 15, number("rows").unwrap_or(2).clamp(1, 200) * line),
             Field::Check | Field::Radio => (size, size),
             Field::Choice => {
-                let longest = page::options(self.document, shape.node).iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
-                (longest.clamp(2, 40) as i32 * letter + 2 * size, line + 4)
+                let longest = page::options(self.document, shape.node).iter().map(|(label, _)| letters.width(label)).fold(0.0, f32::max);
+                let (up, down) = letters.heights();
+                (-(floor32(-longest) as i32) + 12, dots(up + down))
             }
             Field::Submit | Field::Button => {
                 let label = cased_label(self.document, shape);
-                (whole(shape.look.letters.width(&label)), line)
+                (dots(letters.width(&label)), line)
             }
         }
     }
@@ -911,6 +925,7 @@ impl<'a> Layouter<'a> {
         Dress {
             size: letter_size(look),
             set: look.letters.set(),
+            line: look.letters.line(),
             bold: look.letters.weight >= 600,
             color: self.ink(look.letters.ink()),
             padding: [0, 1, 2, 3].map(|side| edges.side(side)),
@@ -936,8 +951,14 @@ impl<'a> Layouter<'a> {
                 inside.items.push(self.item(Area { x: 0, y: 0, w, h }, shape.link, shape.node, Kind::Picture(shape.node)));
             }
             Content::Field(field) => {
-                let middle = h / 2 + size / 4;
-                (inside.first, inside.last) = (Some(middle), Some(middle));
+                let (up, down) = look.letters.heights();
+                // Onde assentam as letras dele, que assentam na mesma linha das de fora.
+                let line = match field {
+                    Field::Check | Field::Radio => Some(h),
+                    Field::Area => None,
+                    _ => Some(dots((h as f32 + up - down) / 2.0)),
+                };
+                (inside.first, inside.last) = (line, line);
                 if !is_seen || size < 4 {
                     return;
                 }
@@ -1268,7 +1289,7 @@ impl<'a> Layouter<'a> {
                 }
             }
         }
-        (whole(least.max(word)), whole(most.max(line)) + aside)
+        (dots(least.max(word)), dots(most.max(line)) + aside)
     }
 
     /// Uma caixa que tem de ficar com esta altura.
@@ -2279,11 +2300,6 @@ impl<'b> Table<'b> {
     }
 }
 
-/// O espaço inteiro onde isto cabe.
-fn whole(width: f32) -> i32 {
-    -(floor32(SLACK - width) as i32)
-}
-
 /// O ponto onde se põe o que fica a meio de dois.
 fn put(x: f32) -> i32 {
     floor32(x + 0.49) as i32
@@ -2291,6 +2307,8 @@ fn put(x: f32) -> i32 {
 
 /// O que as contas com partes de um ponto se podem enganar.
 const SLACK: f32 = 0.02;
+/// Quanto pode um texto sair de uma caixa feita à medida dele, que tem sempre um tamanho inteiro.
+const SPILL: f32 = 0.51;
 
 /// Um bocado da linha que se está a encher. As letras medem partes de um ponto, e só se
 /// arredondam no fim.
@@ -2454,7 +2472,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         while !rest.is_empty() {
             let has_solid = self.has_solid();
             let (gap, can_break) = self.next_gap(has_solid, letters.wraps);
-            let room = self.room() - self.used - gap + SLACK;
+            let room = self.room() - self.used - gap + SPILL;
             let mut w = letters.width(rest);
             let mut end = rest.len();
             // Um texto que não se parte sai pela borda, mas o dos programas parte-se à força.
@@ -2521,7 +2539,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
     /// Se é o que está encostado aos lados que tira o espaço, desce até haver mais.
     fn go_below(&mut self, needed: f32) -> bool {
         let (left, right) = self.bounds();
-        if right - left >= self.width || (right - left) as f32 - self.used + SLACK >= needed {
+        if right - left >= self.width || (right - left) as f32 - self.used + SPILL >= needed {
             return false;
         }
         let Some(next) = self.stream.floats.next(self.stream.y + self.y) else { return false };
@@ -2571,7 +2589,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
             let has_solid = self.has_solid();
             self.chance |= has_solid;
             let (gap, can_break) = self.next_gap(has_solid, self.look.letters.wraps);
-            if self.used + gap + w > self.room() + SLACK && self.look.letters.wraps && (has_solid && self.wrap(can_break) || !has_solid && self.go_below(w)) {
+            if self.used + gap + w > self.room() + SPILL && self.look.letters.wraps && (has_solid && self.wrap(can_break) || !has_solid && self.go_below(w)) {
                 continue;
             }
             self.push(Run { gap, can_break, w, what: What::Box { shape, one, margin } });
@@ -2602,7 +2620,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let one = self.layouter.block(shape, &Room { width: self.width, shrinks: true, ..Room::default() }, None);
         let margin = margins(look, self.width);
         let (w, h) = (one.w + margin[1] + margin[3], one.h + margin[0] + margin[2]);
-        if self.has_solid() && self.used + w as f32 > self.room() + SLACK {
+        if self.has_solid() && self.used + w as f32 > self.room() + SPILL {
             return self.waiting.push(shape);
         }
         let mut y = self.y + self.stream.y;
@@ -2676,7 +2694,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
             let (up, down) = look.letters.heights();
             // As letras das páginas assentam sempre num ponto inteiro.
             let space = (line - up - down) / 2.0;
-            let above = up + if look.letters.hand.is_some() { floor32(space) } else { space };
+            let above = up + floor32(space);
             let raise = match look.vertical {
                 _ if look.display != Display::Inline => 0.0,
                 Level::Super => size * 0.4,
@@ -2762,8 +2780,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
                 continue;
             }
             let edges = Edges::new(look, self.width);
-            let size = look.letters.size;
-            let (up, down) = look.letters.set().and_then(|set| set.heights()).map_or((size * 0.85, size * 0.3), |(up, down, _)| (up, down));
+            let (up, down) = look.letters.heights();
             let top = line - dots(up) - edges.side(0);
             let h = dots(up + down) + edges.down();
             if let Some(panel) = layouter.panel(look, &edges, (to - from, h)) {

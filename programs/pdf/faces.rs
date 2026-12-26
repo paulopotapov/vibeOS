@@ -7,6 +7,9 @@ pub mod cff;
 pub mod maps;
 #[path = "../navegador/faces/outline.rs"]
 pub mod outline;
+#[path = "../navegador/faces/own.rs"]
+#[allow(dead_code)]
+pub mod own;
 #[path = "../navegador/faces/pairs.rs"]
 #[allow(dead_code)]
 mod pairs;

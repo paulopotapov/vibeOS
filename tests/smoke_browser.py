@@ -252,7 +252,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         # O menu abre com o canto no rato: a primeira linha fica logo por baixo.
         pick = lambda left, top, row=0: (vm.right(left, top), time.sleep(0.3), vm.click(left + 40, top + 20 + 28 * row), time.sleep(0.3))
         # Da segunda palavra até ao fim.
-        vm.drag((x + 44 + 4 * 8, y + 78), (x + 500, y + 78))
+        vm.drag((x + 44 + 39, y + 78), (x + 500, y + 78))
         eventually("arrastar escolhe texto", lambda: vm.picture().count(0xCDC7FF, (x, y + 46, 900, 80)) > 300)
         vm.keys("ctrl-c")
         left, top = field()
@@ -387,6 +387,19 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.keys("end")
         eventually("e o que está preso à janela não desce", lambda: size(0x654321) == 0 and size(0x123456) >= 60 * 40 - 200)
 
+        # Uma cor e uma imagem no fundo da página inteira: a cor fica por baixo.
+        PAGES["/forrada"] = ("text/html", "<style>body { margin: 0; background: #123456 url(fundo.png) center top / cover no-repeat }</style>olá")
+        went("uma página forrada com uma imagem", "/forrada", lambda: address(f"{home}/forrada"))
+        # Só fica a cor na risca onde se anda para cima e para baixo.
+        eventually("a cor não a tapa", lambda: size(0x654321) > 940 * 570 and size(0x123456) <= 12 * 574)
+
+        # Uma página que dá tanto que fazer que nunca acaba de se pintar também recebe as imagens dela.
+        PAGES["/pesada"] = ("text/html", """<style>body { margin: 0; height: 900px; background: #234567 url(tardia.png) } @keyframes anda { to { background: #ff0000 } }
+            div { height: 400px; background: #0000ff; filter: blur(20px); animation: anda 3s linear infinite alternate }</style><div></div><div></div>""")
+        PAGES["/tardia.png"] = ("image/png", png(40, 40, 0x765432))
+        went("uma página que nunca para quieta", "/pesada", lambda: address(f"{home}/pesada"))
+        eventually("também recebe o fundo", lambda: "/tardia.png" in asked)
+
         # Um menu que só se abre com o rato por cima, com um desenho que está escondido noutro sítio.
         PAGES["/desenhada"] = ("text/html", """<style>* { margin: 0; padding: 0 } li { width: 100px; height: 40px; list-style: none } li:hover { background: #135724 }
             li ul { display: none } li:hover ul { display: block; position: absolute; left: 100px; top: 0 } a { display: block; height: 40px; background: #246813 }</style>
@@ -433,7 +446,7 @@ def run(qemu: str, image: str, folder: str) -> None:
             <script>diz("antes", s.offsetWidth); document.fonts.ready.then(() => diz("depois", s.offsetWidth));</script>""")
         PAGES["/letra.woff2"] = ("font/woff2", (pathlib.Path(__file__).parent.parent / "programs/exemplos/caveat.woff2").read_bytes())
         went("uma página com letras dela", "/letras", lambda: address(f"{home}/letras"))
-        eventually("lê-se com as do vibeOS até elas chegarem", lambda: "/diz?antes=150" in asked)
+        eventually("lê-se com as da casa até elas chegarem", lambda: "/diz?antes=133" in asked)
         eventually("e depois com as dela", lambda: "/diz?depois=96" in asked)
         check("só pede as que usa", "/nunca.woff2" not in asked and asked.count("/letra.woff2") == 1, str(asked))
         eventually("e veem-se", lambda: 300 < size(0x7a1fa2) < 2500)

@@ -16,7 +16,7 @@ use super::type1::Old;
 use crate::faces::cff::{Pens, Titles};
 use crate::faces::maps::look_up;
 use crate::faces::woff::{self, Reader, Tables};
-use crate::faces::outline;
+use crate::faces::{outline, own};
 use crate::shapes::{Matrix, Tracer};
 
 /// Um desenho com este bit é da folha dos sinais, e não das letras.
@@ -84,17 +84,7 @@ impl Shelf {
     }
 
     fn spare(&self, name: &'static str) -> Rc<Tables> {
-        let data: &[u8] = match name {
-            "sans" => include_bytes!("letras/sans.woff"),
-            "mono-bold" => include_bytes!("letras/mono-bold.woff"),
-            "sans-bold" => include_bytes!("letras/sans-bold.woff"),
-            "serif" => include_bytes!("letras/serif.woff"),
-            "serif-bold" => include_bytes!("letras/serif-bold.woff"),
-            "serif-italic" => include_bytes!("letras/serif-italic.woff"),
-            "mono" => include_bytes!("letras/mono.woff"),
-            _ => include_bytes!("letras/signs.woff"),
-        };
-        self.spare.borrow_mut().entry(name).or_insert_with(|| Rc::new(woff::open(data).unwrap_or_default())).clone()
+        self.spare.borrow_mut().entry(name).or_insert_with(|| Rc::new(woff::open(own::data(name)).unwrap_or_default())).clone()
     }
 
     /// As letras que este dicionário descreve.

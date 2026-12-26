@@ -15,7 +15,7 @@ pub mod turn;
 pub mod values;
 pub mod veil;
 
-use super::faces::{Book, Hand, Kit};
+use super::faces::{Book, Kit};
 use super::html::Document;
 use super::page::colors;
 use super::selector::{Now, Path, Pseudo, Selector};
@@ -993,12 +993,6 @@ impl Styles {
         }
     }
 
-    /// As letras que estas famílias dão. Nada se forem as do vibeOS, sem mais nada.
-    fn hand(&self, letters: &Letters) -> Option<Rc<Hand>> {
-        let found = self.book.hand(&letters.families, letters.weight, letters.is_slanted);
-        found.or_else(|| (letters.track != 0.0).then(|| self.book.plain.clone()))
-    }
-
     /// Os passos de uma animação, para uma etiqueta que sem ela tem este aspeto.
     fn tracks(&self, name: &str, aim: &Look, view: &View, root: f32) -> Vec<Track> {
         let mut all = self.sheets.iter().rev().flat_map(|sheet| sheet.frames.iter().rev().map(move |frames| (sheet, frames)));
@@ -1134,7 +1128,7 @@ impl Styles {
             }
         }
         look.is_dressed &= usual < all.len();
-        look.letters.hand = self.hand(&look.letters);
+        look.letters.hand = self.book.hand(&look.letters.families, look.letters.weight, look.letters.is_slanted);
         look.finish(Some(parent));
         look
     }

@@ -1628,9 +1628,12 @@ impl Browser {
     fn run(&mut self) {
         // Quando se desenhou, para uma página que não para de mudar não gastar o tempo todo.
         let mut drawn = 0;
+        // Quantas vezes se pintou à frente do que ainda falta ir buscar.
+        let mut draws = 0;
         self.obey();
         while !self.closed {
             if let Some(trip) = self.trip.take() {
+                draws = 0;
                 self.go(trip);
                 continue;
             }
@@ -1662,22 +1665,29 @@ impl Browser {
                 if let Some(area) = self.page.roll(seen, self.size as f32 / 16.0) {
                     self.wet = Some(self.wet.map_or(area, |wet| wet.join(area)));
                 }
-                if !((self.is_old || self.wet.is_some()) && is_time) && self.work() {
+                // De duas em duas pinturas vem uma coisa das que faltam: numa página que nunca para
+                // quieta há sempre que pintar, e elas não chegavam.
+                let is_turn = is_loading && draws >= 2;
+                if !is_turn && !((self.is_old || self.wet.is_some()) && is_time) && self.work() {
                     continue;
                 }
-                let wet = self.wet.take();
-                if !self.is_old && wet.is_some_and(|area| self.draw_part(area)) {
+                let wet = if is_turn { None } else { self.wet.take() };
+                if !is_turn && (self.is_old || wet.is_some()) {
+                    if self.is_old || !wet.is_some_and(|area| self.draw_part(area)) {
+                        self.is_old = false;
+                        self.draw();
+                    }
                     drawn = system::time();
-                } else if self.is_old || wet.is_some() {
-                    self.is_old = false;
-                    self.draw();
-                    drawn = system::time();
+                    draws = if is_loading { draws + 1 } else { 0 };
                 } else if let Some(key) = next_face {
+                    draws = 0;
                     self.load_face(key);
                 } else if self.page.waiting.is_empty() && is_loading {
+                    draws = 0;
                     self.load_backdrop();
                     self.is_old = true;
                 } else if is_loading {
+                    draws = 0;
                     self.load_picture();
                     self.is_old = true;
                 }

@@ -118,13 +118,15 @@ abrir /exemplos/cafe.html
 - O vidro fosco também aparece: uma barra ou um cartão que desfoca o que está por trás, mesmo com a página a andar. As imagens podem ficar a preto e branco, com outras cores ou desfocadas, e recortadas em forma de estrela, de gota ou do que o site quiser. `/exemplos/vidro.html` mostra isso tudo.
 - O que se mexe, mexe-se: cores que mudam devagar, caixas que entram a deslizar, coisas que rodam ou crescem. Quando está tudo parado, o computador descansa.
 - Em cima de uma ligação, vê-se ao fundo para onde ela vai, antes de carregares.
-- Uma página que não peça cor nenhuma aparece simples, com as letras e as cores do vibeOS.
+- Uma página que não peça cor nenhuma aparece simples, com as cores do vibeOS.
 - Se encolheres a janela, as colunas passam para baixo umas das outras, se o site estiver preparado para isso.
 - `ler` continua a dar o mesmo texto limpo, seja qual for o aspeto da página.
 
 ## As letras de cada site
 
-Um site pode trazer as letras dele: um jornal, umas que pareçam de jornal; um convite, umas à mão. O navegador vai buscá-las e escreve a página com elas. Enquanto não chegam, lês o texto com as do vibeOS, e depois troca-se tudo de uma vez.
+Uma página que não traga letras aparece com umas normais, parecidas com as dos outros navegadores: umas simples, umas com patilhas, como as dos livros, e umas de máquina de escrever para o código. Ocupam o mesmo espaço que as mais usadas na internet, e por isso o texto muda de linha onde o site estava à espera. Quem fizer uma página e quiser as letras do vibeOS pede `font-family: vibeOS`.
+
+Um site pode trazer as letras dele: um jornal, umas que pareçam de jornal; um convite, umas à mão. O navegador vai buscá-las e escreve a página com elas. Enquanto não chegam, lês o texto com as normais, e depois troca-se tudo de uma vez.
 
 ![Um jornal escrito com as letras que vieram com ele](imagens/navegador-letras.png)
 
@@ -221,7 +223,6 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 ## O que ainda falta
 
 - As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
-- O que escreves nos campos aparece sempre com as letras do vibeOS, mesmo que o site traga outras.
 - As letras de línguas que se escrevem da direita para a esquerda, ou em que cada letra muda com a do lado, como o árabe.
 - Vídeo, músicas em OGG e AAC, e jogos em três dimensões.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.

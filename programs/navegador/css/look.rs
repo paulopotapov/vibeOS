@@ -8,7 +8,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::super::faces::{Hand, Set};
-use super::super::page;
 pub use super::super::shapes::{Cap, Join};
 use super::super::shapes::Nib;
 use super::gradient::Gradient;
@@ -749,7 +748,7 @@ pub struct Letters {
     pub names: Names,
     /// As famílias pedidas, tal como a página as escreveu, e as letras que isso deu.
     pub families: Rc<str>,
-    pub hand: Option<Rc<Hand>>,
+    pub hand: Rc<Hand>,
     /// Quanto se afastam as letras umas das outras, a mais.
     pub track: f32,
     /// As sombras delas. A primeira fica por cima.
@@ -862,51 +861,46 @@ impl Letters {
             pen: Rc::default(),
             names: Names::default(),
             families: "".into(),
-            hand: None,
+            hand: Rc::default(),
             track: 0.0,
             shadows: Rc::from([]),
             is_blocky: false,
         }
     }
 
-    /// As letras da página, se não forem as do vibeOS.
-    pub fn set(&self) -> Option<Set> {
-        self.hand.clone().map(|hand| Set { hand, size: self.size, track: self.track })
+    pub fn set(&self) -> Set {
+        Set { hand: self.hand.clone(), size: self.size, track: self.track }
     }
 
     /// Quanto mede um texto escrito com estas letras.
     pub fn width(&self, text: &str) -> f32 {
-        match &self.hand {
-            Some(hand) => hand.line(text, self.size, self.track).width,
-            None => page::width(text, super::dots(self.size).clamp(0, 200)) as f32,
-        }
+        self.hand.line(text, self.size, self.track).width
     }
 
     /// Quantas letras do texto cabem neste espaço.
     pub fn fitting(&self, text: &str, room: f32) -> usize {
-        let count = text.chars().count();
-        match self.set() {
-            Some(set) => {
-                let (mut low, mut high) = (0, count);
-                while low < high {
-                    let middle = (low + high).div_ceil(2);
-                    if set.reach(text, middle) <= room { low = middle } else { high = middle - 1 }
-                }
-                low
-            }
-            None => count.min((room / self.width(" ").max(1.0)) as usize),
+        let set = self.set();
+        let (mut low, mut high) = (0, text.chars().count());
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            if set.reach(text, middle) <= room { low = middle } else { high = middle - 1 }
         }
+        low
     }
 
     /// Quanto sobem e descem as letras a partir da linha onde assentam.
     pub fn heights(&self) -> (f32, f32) {
-        self.set().and_then(|set| set.heights()).map_or((self.size * 0.75, self.size * 0.25), |(above, below, _)| (above, below))
+        let (above, below, _) = self.set().heights();
+        (above, below)
     }
 
     /// Quanto mede uma linha destas letras.
     pub fn line(&self) -> f32 {
         match self.tall {
-            Tall::Normal => self.set().and_then(|set| set.heights()).map_or(self.size * 1.2, |(above, below, gap)| above + below + gap),
+            Tall::Normal => {
+                let (above, below, gap) = self.set().heights();
+                above + below + gap
+            }
             Tall::Times(times) => self.size * times,
             Tall::Points(points) => points,
         }

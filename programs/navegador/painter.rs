@@ -107,17 +107,17 @@ impl Painter<'_> {
                 Kind::Text { text, size, bold, color, struck, under, set, dip, shadows } => {
                     self.behind(index, item, y, text);
                     if !shadows.is_empty() {
-                        self.glows(shadows, (item.x, y, item.w, *size), clip, |color, (x, more)| self.text(set.as_ref(), (item.x + x, y + more), *size, color, *bold, text));
+                        self.glows(shadows, (item.x, y, item.w, *size), clip, |color, (x, more)| self.text(set, (item.x + x, y + more), *size, color, *bold, text));
                     }
                     if *dip == Dip::Clear {
                         continue;
                     }
                     if let Dip::From(panel, area) = dip {
                         let area = Area { x: item.x + area.x, y: y + area.y, ..*area };
-                        self.dipped(panel, area, clip, (item.x, y, item.w, *size), |color| self.text(set.as_ref(), (item.x, y), *size, color, *bold, text));
+                        self.dipped(panel, area, clip, (item.x, y, item.w, *size), |color| self.text(set, (item.x, y), *size, color, *bold, text));
                         continue;
                     }
-                    self.text(set.as_ref(), (item.x, y), *size, *color, *bold, text);
+                    self.text(set, (item.x, y), *size, *color, *bold, text);
                     if *under {
                         // Sem folhas de estilo, o risco das ligações é mais claro do que elas.
                         let color = if item.node.is_some() && !self.page.styles.is_dressed { 0xb9b3ee } else { *color };
@@ -137,9 +137,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Escreve com as letras da página, ou com as do vibeOS se ela não trouxe nenhumas.
-    fn text(&self, set: Option<&Set>, (x, y): (i32, i32), size: i32, color: u32, bold: bool, text: &str) {
-        let Some(set) = set else { return self.window.styled(x, y, size, color, bold, text) };
+    fn text(&self, set: &Set, (x, y): (i32, i32), size: i32, color: u32, bold: bool, text: &str) {
         if let Some((x, y, width, pixels)) = set.paint(text, (x, y + size * 3 / 4), color, bold) {
             self.window.sprite(x, y, width as i32, &pixels);
         }
@@ -149,10 +147,7 @@ impl Painter<'_> {
     fn behind(&self, index: usize, item: &Item, y: i32, text: &str) {
         let window = self.window;
         let Kind::Text { size, set, .. } = &item.kind else { return };
-        let width = |letters: usize| match set {
-            Some(set) => dots(set.reach(text, letters)),
-            None => letters as i32 * size / 2,
-        };
+        let width = |letters: usize| dots(set.reach(text, letters));
         let marks = &self.search.marks;
         for mark in &marks[marks.partition_point(|mark| mark.item < index)..] {
             if mark.item != index {
@@ -274,9 +269,10 @@ impl Painter<'_> {
         let kind = page::field(document, index).unwrap_or(Field::Button);
         let focused = self.focus == Focus::Field(index);
         let (x, w, h) = (item.x, item.w, item.h);
-        let middle = y + (h - size) / 2;
         let is_off = document.is_disabled(index);
         let [above, right, below, left] = dress.padding;
+        let (up, down, _) = dress.set.heights();
+        let middle = y + above + dots((h - above - below) as f32 / 2.0 + (up - down) / 2.0) - size * 3 / 4;
         // Um campo nunca escreve por fora dele.
         let own = Area { x: x + left.min(w / 2), y, w: (w - left - right).max(1), h }.meet(clip);
         let within = |draw: &dyn Fn()| {
@@ -305,17 +301,13 @@ impl Painter<'_> {
                 return;
             }
             let label = boxes::cased(&page::drawn_label(document, index), dress.case).into_owned();
-            let room = own.w - dress.set.as_ref().map_or_else(|| page::width(&label, size), |set| dots(set.width(&label)));
+            let room = own.w - dots(dress.set.width(&label));
             let start = x + left + match dress.align {
                 TextAlign::Start => 0,
                 TextAlign::Center | TextAlign::AllCenter => room / 2,
                 TextAlign::End => room,
             };
-            let middle = match dress.set.as_ref().and_then(|set| set.heights()) {
-                Some((up, down, _)) => y + above + dots((h - above - below) as f32 / 2.0 + (up - down) / 2.0) - size * 3 / 4,
-                None => middle,
-            };
-            self.text(dress.set.as_ref(), (start.max(x), middle), size, ink, dress.bold, &label);
+            self.text(&dress.set, (start.max(x), middle), size, ink, dress.bold, &label);
             return;
         }
         let is_box = matches!(kind, Field::Check | Field::Radio);
@@ -338,46 +330,59 @@ impl Painter<'_> {
             let corners = dress.panel.as_ref().map_or_else(Default::default, |panel| panel.corners);
             self.frame(&Frame::even(Round::new(Area { x, y, w, h }, corners), 2, 0xff00_0000 | ACCENT, Stroke::Solid), clip);
         }
-        let room = (own.w / (size / 2).max(1)).max(1) as usize;
         let faint = |color: u32| css::values::over(0x8000_0000 | color, self.paper_of(dress));
         within(&|| match kind {
             Field::Choice => {
                 let label = page::options(document, index).into_iter().find(|(_, other)| *other == value.text).map_or(value.text.clone(), |(label, _)| label);
-                window.text(own.x, middle, size, dress.color, &label.chars().take(room.saturating_sub(2)).collect::<String>());
+                self.written(dress, own, middle, dress.color, &label, None);
                 window.text(own.x + own.w - size / 2, middle, size, faint(dress.color), "▾");
             }
             Field::Area => {
-                let step = size + size / 4;
+                let step = dots(dress.line).max(1);
                 let rows = ((h - above - below) / step).max(1) as usize;
                 // A escrever, vê-se o fim; senão, o princípio.
                 let lines: Vec<&str> = value.text.split('\n').collect();
                 let skip = if focused { lines.len().saturating_sub(rows) } else { 0 };
+                let first = y + above + dots((dress.line + up - down) / 2.0) - size * 3 / 4;
                 if value.text.is_empty() && !focused {
                     let hint = document.nodes[index].attribute("placeholder").unwrap_or("");
-                    window.text(own.x, y + above + 2, size, faint(dress.color), hint);
+                    self.written(dress, own, first, faint(dress.color), hint, None);
                 }
                 for (row, line) in lines.iter().skip(skip).take(rows).enumerate() {
-                    let count = line.chars().count();
-                    let shown: String = line.chars().skip(if focused { count.saturating_sub(room.saturating_sub(1)) } else { 0 }).take(room).collect();
-                    let top = y + above + 2 + row as i32 * step;
-                    window.text(own.x, top, size, dress.color, &shown);
-                    if focused && skip + row + 1 == lines.len() {
-                        window.fill(own.x + shown.chars().count() as i32 * (size / 2), top, 2, size, ACCENT);
-                    }
+                    let cursor = (focused && skip + row + 1 == lines.len()).then_some(0);
+                    self.written(dress, own, first + row as i32 * step, dress.color, line, cursor);
                 }
             }
             _ => {
                 let text = if focused { self.line.text() } else { &value.text };
                 if text.is_empty() && !focused {
                     let hint = document.nodes[index].attribute("placeholder").unwrap_or("");
-                    window.text(own.x, middle, size, faint(dress.color), &hint.chars().take(room).collect::<String>());
+                    self.written(dress, own, middle, faint(dress.color), hint, None);
                 } else {
                     let text = if kind == Field::Secret { "•".repeat(text.chars().count()) } else { text.to_string() };
-                    let cursor = focused.then(|| self.line.after_cursor());
-                    draw_line(window, (own.x, middle), room, size, dress.color, &text, cursor);
+                    self.written(dress, own, middle, dress.color, &text, focused.then(|| self.line.after_cursor()));
                 }
             }
         });
+    }
+
+    /// Uma linha dentro de um campo, com o cursor antes das últimas `after` letras. Se não
+    /// couber, mostra a parte onde ele está.
+    fn written(&self, dress: &Dress, own: Area, y: i32, color: u32, text: &str, after: Option<usize>) {
+        let whole = dots(dress.set.width(text));
+        let cursor = after.map(|after| dots(dress.set.reach(text, text.chars().count().saturating_sub(after))));
+        let free = own.w - whole - 2 * i32::from(cursor.is_some());
+        let shift = match (cursor, dress.align) {
+            (Some(cursor), _) if free < 0 => (own.w - 2 - cursor).min(0),
+            (None, _) if free < 0 => 0,
+            (_, TextAlign::Start) => 0,
+            (_, TextAlign::Center | TextAlign::AllCenter) => free / 2,
+            (_, TextAlign::End) => free,
+        };
+        self.text(&dress.set, (own.x + shift, y), dress.size, color, dress.bold, text);
+        if let Some(cursor) = cursor {
+            self.window.fill(own.x + shift + cursor, y, 2, dress.size, ACCENT);
+        }
     }
 
     /// A cor que está por trás do que se escreve num campo.

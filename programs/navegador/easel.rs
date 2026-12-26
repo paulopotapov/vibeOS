@@ -4,7 +4,6 @@
 //! Tudo o que se pinta passa pelo mesmo caminho: primeiro vê-se quanto de cada ponto fica
 //! tapado (`Mask`), depois põe-se a cor por cima, com a sombra por baixo se a houver.
 
-use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -12,14 +11,11 @@ use core::cell::RefCell;
 
 use super::css::values;
 use super::faces::{Hand, Set};
-use super::font::{self, Glyph};
 use super::maths::{atan2, cos, floor32, sin, sqrt32};
 use super::shapes::{around, Cap, Join, Lines, Matrix, Nib, Paint, Point, Sheet, Tile, Tracer, TURN};
 
 /// Quantos pontos pode ter uma destas folhas.
 pub const MAX_DOTS: usize = 4 << 20;
-/// Quantas letras se guardam já pintadas.
-const MAX_GLYPHS: usize = 400;
 /// Quantas vezes se pode guardar o pincel sem o tornar a pegar.
 const MAX_SAVED: usize = 1_000;
 
@@ -259,7 +255,7 @@ pub struct Letters {
     pub families: Rc<str>,
     pub weight: u16,
     pub is_slanted: bool,
-    pub hand: Option<Rc<Hand>>,
+    pub hand: Rc<Hand>,
     pub size: f32,
     pub is_bold: bool,
     pub align: &'static str,
@@ -268,8 +264,7 @@ pub struct Letters {
 }
 
 /// Onde assentam as letras, em relação à altura delas.
-pub const BASELINE: f32 = 0.75;
-pub const BASES: [(&str, f32); 6] = [("alphabetic", BASELINE), ("top", 0.0), ("hanging", 0.04), ("middle", 0.42), ("ideographic", 0.96), ("bottom", 0.96)];
+pub const BASES: [(&str, ()); 6] = [("alphabetic", ()), ("top", ()), ("hanging", ()), ("middle", ()), ("ideographic", ()), ("bottom", ())];
 pub const ALIGNS: [(&str, Align); 5] = [("start", Align::Start), ("left", Align::Start), ("center", Align::Middle), ("right", Align::End), ("end", Align::End)];
 
 impl Letters {
@@ -303,20 +298,16 @@ impl Letters {
     }
 
     pub fn width(&self, text: &str) -> f32 {
-        self.set().map_or_else(|| text.chars().count() as f32 * (self.size / 2.0 + self.gap), |set| set.width(text))
+        self.set().width(text)
     }
 
-    /// As letras da página, se forem dela.
-    fn set(&self) -> Option<Set> {
-        self.hand.clone().map(|hand| Set { hand, size: self.size, track: self.gap })
+    fn set(&self) -> Set {
+        Set { hand: self.hand.clone(), size: self.size, track: self.gap }
     }
 
     /// Quanto sobem e descem as letras, e a que distância da linha delas fica a altura pedida.
     pub fn heights(&self) -> (f32, f32, f32) {
-        let Some((up, down, _)) = self.set().and_then(|set| set.heights()) else {
-            let base = BASES.iter().find(|(name, _)| *name == self.base).map_or(BASELINE, |found| found.1);
-            return (BASELINE * self.size, (1.0 - BASELINE) * self.size, (BASELINE - base) * self.size);
-        };
+        let (up, down, _) = self.set().heights();
         // Em cima, a meio e em baixo contam-se na altura que se pediu, como faz o Chromium.
         let whole = self.size / (up + down).max(1.0);
         let base = match self.base {
@@ -372,7 +363,7 @@ impl Default for State {
             blur: 0.0,
             shift: (0.0, 0.0),
             is_smooth: true,
-            letters: Letters { name: String::from("10px sans-serif"), size: 10.0, families: "sans-serif".into(), weight: 400, is_slanted: false, hand: None, is_bold: false, align: "start", base: "alphabetic", gap: 0.0 },
+            letters: Letters { name: String::from("10px sans-serif"), size: 10.0, families: "sans-serif".into(), weight: 400, is_slanted: false, hand: Rc::default(), is_bold: false, align: "start", base: "alphabetic", gap: 0.0 },
             clip: None,
         }
     }
@@ -513,7 +504,6 @@ pub struct Easel {
     pub now: State,
     saved: Vec<State>,
     path: Tracer,
-    glyphs: BTreeMap<(char, usize, bool), Glyph>,
     /// Há tinta nova que ainda não se mostrou.
     pub is_wet: bool,
 }
@@ -527,7 +517,6 @@ impl Easel {
             now: State::default(),
             saved: Vec::new(),
             path: Tracer::new(Matrix::SAME),
-            glyphs: BTreeMap::new(),
             is_wet: true,
         };
         easel.reset(width, height);
@@ -806,57 +795,7 @@ impl Easel {
         };
         let y = y + letters.heights().2;
         let color = if is_stroke { self.now.stroke.clone() } else { self.now.fill.clone() };
-        if let Some(set) = letters.set() {
-            let mask = self.lettered(&set, text, (x, y), squeeze, is_stroke);
-            return self.paint(mask, &color);
-        }
-        let y = y - BASELINE * letters.size;
-        // Direitas e de um tamanho certo, as letras já estão prontas.
-        let [a, b, c, d, _, _] = self.now.matrix.0;
-        let height = letters.size * a;
-        let is_plain = b == 0.0 && c == 0.0 && a == d && squeeze == 1.0 && !is_stroke && (6.0..=120.0).contains(&height);
-        if is_plain && (height - floor32(height + 0.5)).abs() < 0.05 {
-            let mask = self.printed(text, self.now.matrix.at((x, y)), floor32(height + 0.5) as usize, letters.is_bold, (letters.size / 2.0 + letters.gap) * a);
-            return self.paint(mask, &color);
-        }
-        // Senão, risca-se cada uma com uma caneta redonda.
-        let matrix = self.now.matrix.with(Matrix([squeeze, 0.0, 0.0, 1.0, x, y]));
-        let scale = matrix.scale().max(1e-6);
-        let grid = letters.size / 20.0 * scale;
-        let step = (letters.size / 2.0 + letters.gap) * scale;
-        let mut drawn = Lines::default();
-        for (at, letter) in text.chars().enumerate() {
-            let place = |(px, py): Point| (at as f32 * step + px * grid, py * grid);
-            for (from, to) in font::lines(letter) {
-                let (from, to) = (place(from), place(to));
-                match drawn.0.last_mut() {
-                    Some((points, _)) if points.last() == Some(&from) => points.push(to),
-                    _ => drawn.0.push((Vec::from([from, to]), false)),
-                }
-            }
-        }
-        let [a, b, c, d, e, f] = matrix.0;
-        let onto = Matrix([a / scale, b / scale, c / scale, d / scale, e, f]);
-        let round = Nib { cap: Cap::Round, join: Join::Round, ..Nib::default() };
-        let trace = |width: f32| {
-            let mut lines = drawn.stroked(width, &round);
-            lines.0.iter_mut().flat_map(|(points, _)| points).for_each(|point| *point = onto.at(*point));
-            Mask::of(lines, false, self.limits())
-        };
-        let pen = font::pen(letters.size * scale, letters.is_bold);
-        let mask = if is_stroke {
-            // O contorno é o que há entre uma letra mais gorda e uma mais magra.
-            let half = self.now.width * self.now.matrix.scale();
-            let mut fat = trace(pen + half);
-            if let (Some(fat), Some(thin)) = (&mut fat, if pen > half { trace(pen - half) } else { None }) {
-                for (at, dot) in fat.dots.iter_mut().enumerate() {
-                    *dot = dot.saturating_sub(thin.at(fat.x + at as i32 % fat.w, fat.y + at as i32 / fat.w));
-                }
-            }
-            fat
-        } else {
-            trace(pen)
-        };
+        let mask = self.lettered(&letters.set(), text, (x, y), squeeze, is_stroke);
         self.paint(mask, &color);
     }
 
@@ -879,37 +818,6 @@ impl Easel {
         let (skip, wide) = ((mask.x - left) as usize, mask.w as usize);
         let rows = ink.chunks(width).skip((mask.y - top) as usize);
         mask.dots.chunks_mut(wide).zip(rows).for_each(|(to, from)| to.copy_from_slice(&from[skip..skip + wide]));
-        Some(mask)
-    }
-
-    /// Uma linha de letras já desenhadas, com o canto em (x, y).
-    fn printed(&mut self, text: &str, (x, y): Point, height: usize, is_bold: bool, step: f32) -> Option<Mask> {
-        let limits = self.limits();
-        let round = |value: f32| floor32(value.clamp(-1.0e6, 1.0e6) + 0.5) as i32;
-        let (top, wide) = (round(y), font::width(height) as i32);
-        let first = round(x).min(round(x + text.chars().count() as f32 * step));
-        let last = round(x).max(round(x + text.chars().count() as f32 * step)) + wide;
-        let mut mask = Mask::new((limits.0.max(first), limits.1.max(top), limits.2.min(last), limits.3.min(top + height as i32)))?;
-        for (at, letter) in text.chars().enumerate().filter(|(_, letter)| !letter.is_whitespace()) {
-            let left = round(x + at as f32 * step);
-            if left + wide <= mask.x || left >= mask.x + mask.w {
-                continue;
-            }
-            if self.glyphs.len() > MAX_GLYPHS {
-                self.glyphs.clear();
-            }
-            let glyph = self.glyphs.entry((letter, height, is_bold)).or_insert_with(|| font::draw(letter, height, is_bold));
-            for row in 0..mask.h {
-                let ink = &glyph.ink[(mask.y + row - top) as usize * glyph.width..][..glyph.width];
-                for (column, ink) in ink.iter().enumerate() {
-                    let x = left + column as i32 - mask.x;
-                    if *ink > 0 && x >= 0 && x < mask.w {
-                        let dot = &mut mask.dots[(row * mask.w + x) as usize];
-                        *dot = (*dot).max(*ink);
-                    }
-                }
-            }
-        }
         Some(mask)
     }
 

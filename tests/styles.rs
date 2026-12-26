@@ -1,6 +1,6 @@
 //! As folhas de estilo: cada caixa das páginas de `tests/paginas/estilos` tem de ficar onde o
-//! Chromium a pôs, e com as mesmas cores (os `.txt` ao lado). Lá, as letras foram trocadas por
-//! outras com a mesma largura das nossas.
+//! Chromium a pôs, e com as mesmas cores (os `.txt` ao lado). As letras
+//! de lá foram as Liberation, que são também as nossas.
 
 use std::rc::Rc;
 
@@ -72,6 +72,7 @@ fn is_same(ours: &str, theirs: &str, most: i32) -> bool {
 #[test]
 fn boxes_are_where_chromium_puts_them() {
     let pages = [
+        ("campos", include_str!("paginas/estilos/campos.html"), include_str!("paginas/estilos/campos.txt")),
         ("caixas", include_str!("paginas/estilos/caixas.html"), include_str!("paginas/estilos/caixas.txt")),
         ("cascata", include_str!("paginas/estilos/cascata.html"), include_str!("paginas/estilos/cascata.txt")),
         ("filas", include_str!("paginas/estilos/filas.html"), include_str!("paginas/estilos/filas.txt")),
@@ -86,7 +87,7 @@ fn boxes_are_where_chromium_puts_them() {
     for (name, source, theirs) in pages {
         // As bordas juntas das tabelas não se partem ao meio, e o que sobra reparte-se de outra maneira.
         // E as linhas com partes de um ponto vão empurrando as de baixo.
-        let most = match name { "tabelas" => 3, "letras" => 2, _ => 1 };
+        let most = match name { _ if std::env::var("JUSTO").is_ok() => 0, "tabelas" => 3, "letras" => 2, _ => 1 };
         let ours = told(source);
         let theirs: Vec<&str> = theirs.lines().collect();
         assert_eq!(ours.len(), theirs.len(), "{name}");
