@@ -121,7 +121,7 @@ pub enum Proto {
     View,
     /// O primeiro dos nove tipos de números; os outros vêm a seguir.
     Int8,
-    Last = Proto::Int8 as usize + 9,
+    Last = Proto::Int8 as usize + 12,
 }
 
 pub struct Machine {
@@ -1618,7 +1618,7 @@ impl Machine {
         match &self.stack[at] {
             Value::Object(object) => match &self.heap[*object].class {
                 Class::Array(items) => items.get(index).filter(|value| !matches!(value, Value::Empty)).cloned(),
-                Class::View { .. } => self.view_get(*object, index).map(Value::Number),
+                Class::View { .. } => self.view_get(*object, index),
                 _ => None,
             },
             Value::Text(text) => (index < text.len()).then(|| text.slice(index, index + 1).into()),

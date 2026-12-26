@@ -121,6 +121,45 @@
     if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol.for("Symbol." + name) });
   }
 
+  // O que `using` junta: larga-se pela ordem contrária, e um erro não apaga o outro.
+  if (!globalThis.SuppressedError) {
+    hide(globalThis, { SuppressedError: class SuppressedError extends Error {
+      constructor(error, suppressed, message) { super(message); hide(this, { error, suppressed }); }
+    } });
+    hide(SuppressedError.prototype, { name: "SuppressedError" });
+  }
+  hide(globalThis, { __using() {
+    const list = [];
+    let failed = false, error;
+    const add = (next) => { error = failed ? new SuppressedError(next, error) : next; failed = true; };
+    const last = () => { if (failed) throw error; };
+    return {
+      use(value, isAsync) {
+        if (value === null || value === undefined) { if (isAsync) list.push([value, () => {}]); return value; }
+        const method = (isAsync && value[Symbol.asyncDispose]) || value[Symbol.dispose];
+        if (typeof method !== "function") throw new TypeError("Symbol(Symbol.dispose) is not a function");
+        list.push([value, method, isAsync]);
+        return value;
+      },
+      fail: add,
+      end() {
+        const step = () => {
+          while (list.length) {
+            const [value, method, isAsync] = list.pop();
+            try {
+              const result = method.call(value);
+              if (isAsync) return Promise.resolve(result).then(step, (e) => { add(e); return step(); });
+            } catch (e) { add(e); }
+          }
+          last();
+        };
+        return step();
+      },
+    };
+  } });
+
+  hide(Math, { f16round(number) { return new Float16Array([+number])[0]; } });
+
   hide(Error, { isError(value) { return Object.prototype.toString.call(value) === "[object Error]" && value instanceof Error; } });
   hide(RegExp, {
     escape(text) {
