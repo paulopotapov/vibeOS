@@ -90,6 +90,8 @@ for ano in [1990, 2008, 2020] {
 }
 ```
 
+Quando um programa não faz o que querias, corre-o devagar: abre-o no Editor e carrega em Ctrl+P, ou no botão **Uma linha**, várias vezes. Só se faz a linha verde quando carregas, e à direita vês quanto vale cada variável.
+
 - [ ] Escreve uma função que dobre um número
 
 ## 7. Uma janela

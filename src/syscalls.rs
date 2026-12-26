@@ -195,6 +195,14 @@ pub fn answer(frame: &mut Frame) -> i64 {
             Some(text) => program.give(&text, a, b),
             None => Err(NOT_FOUND),
         },
+        INSPECTOR => {
+            program.inspector = a;
+            Ok(0)
+        }
+        STOPPED => program.text(a, b).map(|text| {
+            program.tell(text);
+            0
+        }),
         WATCH => watch(program, (a, b), (c, d), e, f),
         DATE if a > 0 => Ok(clock::zone().local(a) as i64),
         DATE => Ok(clock::date() as i64),

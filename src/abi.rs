@@ -95,6 +95,16 @@ pub const LOAD: u64 = 36;
 pub const LOADED: u64 = 0x44_0000_0000;
 pub const LOADED_END: u64 = 0x48_0000_0000;
 
+/// inspector(função): quem compila os próprios programas dá aqui a função que sabe dizer quanto
+/// valem as variáveis. Pede-se antes de `WATCH`. Quando alguém os quiser parar no princípio de uma
+/// linha, ela é chamada com a instrução em que se vai, contada desde o princípio do código, e a
+/// moldura da função; responde com `STOPPED` e não volta.
+pub const INSPECTOR: u64 = 41;
+/// stopped(texto, tamanho): a função em que se vai e, em cada uma das linhas seguintes, o nome de
+/// uma variável, um tab e quanto vale. Quando houver ordem para isso, o programa segue de onde
+/// parou.
+pub const STOPPED: u64 = 42;
+
 /// report(texto, tamanho): deixa um recado a quem pôs o programa a correr.
 pub const REPORT: u64 = 30;
 

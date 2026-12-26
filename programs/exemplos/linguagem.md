@@ -17,6 +17,12 @@ estiver aberto, muda enquanto puxas. Ctrl+Z desfaz uma puxada de uma vez.
 Com o programa a correr, o editor mostra ao lado de cada variável de fora das funções quanto
 ela vale.
 
+Ctrl+P, ou o botão Uma linha, corre o programa devagar: uma linha de cada vez, e à direita vês
+quanto vale cada variável, com as que mudaram a amarelo. Num programa que já está a correr,
+para-o onde estiver. Ctrl+Shift+P faz o mesmo sem entrar nas funções que a linha chamar. Um
+clique no número de uma linha marca-a, e o programa para sempre que lá chegar. Ctrl+R deixa-o
+seguir, e Ctrl+K leva-o até à linha onde está o cursor.
+
 Ctrl+I arruma os espaços e as linhas do programa, sem mudar o que ele faz.
 
 Ctrl+B vai ter com o sítio onde se escreveu o nome debaixo do cursor, e Ctrl+Shift+B

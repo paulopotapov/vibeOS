@@ -1,5 +1,5 @@
-//! Andar num programa em Assembly linha a linha. Quem o quer parar troca a instrução onde ele
-//! deve parar por um `brk` e, quando ele lá chega, põe outra vez a que lá estava.
+//! Andar num programa linha a linha. Quem o quer parar troca a instrução onde ele deve parar por
+//! um `brk` e, quando ele lá chega, põe outra vez a que lá estava.
 //!
 //! De um lado está o programa (`program.rs`), que ao parar deixa aqui como está e fica à
 //! espera de uma ordem. Do outro está o Editor, que o mostra e a dá.
@@ -27,7 +27,7 @@ pub enum Order {
     Continue,
 }
 
-/// Um registo, ou o que se mostra como se o fosse.
+/// Um registo ou, num programa em .vibe, uma variável.
 pub struct Register {
     pub name: String,
     pub value: String,
@@ -40,6 +40,8 @@ pub struct Register {
 /// Como estava o programa quando parou.
 pub struct Stopped {
     pub line: u32,
+    /// A função em que ia, se se sabe.
+    pub function: String,
     pub registers: Vec<Register>,
 }
 

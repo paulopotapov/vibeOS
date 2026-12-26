@@ -19,9 +19,8 @@ use crate::completion::{self, Definition, Suggestion};
 use crate::profile::{self, Profile};
 use crate::{clipboard, clock, files, literal, registers, rights, scheduler, tidy};
 
-const BUTTONS: [&str; 8] = ["Correr", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar", "Tempo"];
-/// Num programa em Assembly dá mais jeito andar nele do que contar o tempo.
-const ASSEMBLY_BUTTONS: [&str; 8] = ["Correr", "Uma linha", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
+const BUTTONS: [&str; 6] = ["Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
+const PROGRAM_BUTTONS: [&str; 8] = ["Correr", "Uma linha", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
 const LETTER: i32 = 8;
 const LINE: i32 = 19;
 /// De quanto em quanto se vê como vai o programa que se pôs a correr, em milissegundos, e
@@ -161,17 +160,18 @@ impl State {
         (!self.editor.is_changed()).then(|| profile::of(self.path.as_deref()?)).flatten()
     }
 
-    fn is_assembly(&self) -> bool {
-        self.path.as_deref().is_some_and(|path| path.ends_with(".s"))
+    /// Isto é um programa, dos que se podem correr e parar em cada linha?
+    fn is_program(&self) -> bool {
+        self.path.as_deref().is_some_and(|path| rights::language(path).is_some())
     }
 
     fn buttons(&self) -> &'static [&'static str] {
-        if self.is_assembly() { &ASSEMBLY_BUTTONS } else { &BUTTONS }
+        if self.is_program() { &PROGRAM_BUTTONS } else { &BUTTONS }
     }
 
-    /// O programa em Assembly que está a correr, mesmo que entretanto se tenha mudado o texto.
+    /// O programa que está a correr, mesmo que entretanto se tenha mudado o texto.
     fn running(&self) -> Option<Arc<Profile>> {
-        let path = self.path.as_deref().filter(|_| self.is_assembly())?;
+        let path = self.path.as_deref().filter(|_| self.is_program())?;
         profile::of(path).filter(|profile| profile.is_running())
     }
 
@@ -213,7 +213,7 @@ impl State {
 
     /// Diz em que linhas o programa deve parar.
     fn tell_stops(&self, hold: bool) {
-        if let Some(path) = self.path.as_deref().filter(|_| self.is_assembly()) {
+        if let Some(path) = self.path.as_deref().filter(|_| self.is_program()) {
             debug::follow(self.window, path, &self.stops, hold);
         }
     }
@@ -231,8 +231,8 @@ impl State {
 
     /// Anda uma linha. Se o programa ainda não corre, começa-o e para logo no princípio.
     fn step(&mut self, order: Order) {
-        if !self.is_assembly() {
-            return self.complain("Só sei andar linha a linha em programas acabados em .s.");
+        if !self.is_program() {
+            return self.complain("Só sei andar linha a linha em programas acabados em .vibe ou .s.");
         }
         match self.running().filter(|profile| self.is_same(profile)) {
             Some(profile) if profile.session.stopped().is_some() => profile.session.order(order),
@@ -328,7 +328,7 @@ impl State {
                     canvas.fill(Rect::new(0, y, bounds.w, LINE), HERE);
                     canvas.fill(Rect::new(0, y, 4, LINE), theme::GOOD);
                 }
-                let is_stop = self.is_assembly() && self.stops.contains(&index);
+                let is_stop = self.is_program() && self.stops.contains(&index);
                 if is_stop {
                     canvas.rounded(Rect::new(5, y + 1, gutter - 14, LINE - 2), 5, STOP, 255);
                 }
@@ -373,7 +373,10 @@ impl State {
                 let place = match stopped.as_ref().and_then(|stopped| profile.place(stopped.line)) {
                     _ if !self.is_same(profile) => "Este é o de antes de mudares.".to_string(),
                     None => "A correr...".to_string(),
-                    Some((path, line)) if self.path.as_deref() == Some(path) => alloc::format!("Vai fazer a linha {}", line + 1),
+                    Some((path, line)) if self.path.as_deref() == Some(path) => match stopped.as_ref().map_or("", |stopped| &stopped.function) {
+                        "" => alloc::format!("Vai fazer a linha {}", line + 1),
+                        function => alloc::format!("Linha {}, em {function}", line + 1),
+                    },
                     Some((path, line)) => alloc::format!("Linha {} de {}", line + 1, path.rsplit('/').next().unwrap_or(path)),
                 };
                 walker::draw(canvas, &mut glyphs, stopped.as_ref(), &place, &registers::aliases(self.editor.lines()));
@@ -493,7 +496,7 @@ impl State {
 
     /// Guarda e corre, para se ver sempre o que está escrito. Com `hold`, para logo no princípio.
     fn run(&mut self, hold: bool) {
-        if !self.path.as_deref().is_some_and(|path| rights::language(path).is_some()) {
+        if !self.is_program() {
             return self.complain("Só corro programas guardados com um nome acabado em .vibe ou .s.");
         }
         if let Some((profile, _)) = self.stopped() {
@@ -615,7 +618,7 @@ impl State {
             Key::Ctrl('g') => self.find(),
             Key::Ctrl('r') => self.run(false),
             Key::Ctrl('p') => self.step(if shift { Order::Over } else { Order::Step }),
-            Key::Ctrl('l') if self.is_assembly() => self.toggle_stop(self.editor.cursor().line),
+            Key::Ctrl('l') if self.is_program() => self.toggle_stop(self.editor.cursor().line),
             Key::Ctrl('k') => self.walk(Button::Until),
             Key::Ctrl('e') => drop(self.go_to_mistake()),
             Key::Ctrl('b') if shift => {
@@ -811,17 +814,15 @@ pub extern "C" fn run(argument: usize) {
             }
             Some(Event::Menu(x, y)) if state.is_vibe() => {
                 let key = |key| Event::Key(Key::Ctrl(key), false);
-                let own = [("Correr", key('r')), ("Arrumar o código", key('i')), ("Ir ter com este nome", key('b')), ("", Event::Chosen(""))];
+                let own = [("Correr", key('r')), ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), ("", Event::Chosen("")), ("Arrumar o código", key('i')), ("Ir ter com este nome", key('b')), ("", Event::Chosen(""))];
                 window.menu(x, y, &[&own[..], &desktop::TEXT_MENU].concat());
             }
             Some(Event::Menu(x, y)) => {
-                let is_program = state.path.as_deref().is_some_and(|path| rights::language(path).is_some());
                 let key = |key| Event::Key(Key::Ctrl(key), false);
                 let run = ("Correr", key('r'));
                 let line = ("", Event::Chosen(""));
                 let walk = [run, ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), line];
-                let own = if state.is_assembly() { &walk[..] } else { &[run, line] };
-                window.menu(x, y, &[if is_program { own } else { &[] }, &desktop::TEXT_MENU].concat());
+                window.menu(x, y, &[if state.is_program() { &walk[..] } else { &[] }, &desktop::TEXT_MENU].concat());
             }
             Some(Event::Press(x, y)) if state.hold(x, y) => {}
             Some(Event::Drag(x, y)) if state.knob.as_ref().is_some_and(Knob::is_held) => {
@@ -842,7 +843,7 @@ pub extern "C" fn run(argument: usize) {
                 }
             }
             // Os números das linhas.
-            Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS && x < state.gutter() - 8 && state.is_assembly() => {
+            Some(Event::Press(x, y)) if y < window.canvas.bounds().h - STATUS && x < state.gutter() - 8 && state.is_program() => {
                 let line = state.place(x, y).line;
                 if line < state.editor.lines().len() {
                     state.toggle_stop(line);

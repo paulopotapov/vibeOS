@@ -898,6 +898,85 @@ def walking(vm: Desktop) -> None:
     close(vm, "Terminal")
 
 
+def walking_vibe(vm: Desktop) -> None:
+    """O mesmo num programa em .vibe, com as variáveis à vista."""
+    source = '''let notas = [12, 15, 9]
+        let total = 0
+        fn dobro(n: int) -> int {
+            let r = n * 2
+            return r
+        }
+        fn fib(n: int) -> int {
+            if n < 2 { return n }
+            return fib(n - 1) + fib(n - 2)
+        }
+        for nota in notas {
+            total = total + dobro(nota)
+        }
+        total = total + fib(12)
+        let altas = notas.filter(n => n > 10)
+        print("{total} {altas}")'''
+    vm.save("passo.vibe", source)
+    x, y = opening(vm, "Editor", lambda: vm.run("open passo.vibe"))
+
+    def is_at(line: int) -> bool:
+        return vm.window() == (x, y) and vm.picture().at(x + 1, y + FIRST_LINE + line * 19 + 9) == 0x4FD18B
+
+    def stops_at(what: str, line: int, *keys: str) -> None:
+        vm.keys(*keys)
+        eventually(what, lambda: is_at(line), timeout=10)
+
+    stops_at("um .vibe também para no princípio", 0, "ctrl-p")
+    for line in (1, 10, 11):
+        stops_at(f"e anda até à linha {line + 1}", line, "ctrl-p")
+    for line in (3, 4, 10, 11):
+        stops_at(f"entra na função e volta: linha {line + 1}", line, "ctrl-p")
+    # A linha amarela das variáveis que acabaram de mudar.
+    check("a coluna mostra a variável que mudou", vm.picture().count(0x3A3222, (x + 760 - 268, y + 150, 268, 200)) > 1000)
+    for line in (10, 11, 10, 13):
+        stops_at(f"com shift não entra: linha {line + 1}", line, "ctrl-shift-p")
+    stops_at("nem numa que se chama a si própria", 14, "ctrl-shift-p")
+    vm.keys("ctrl-r")
+    eventually("sem mais paragens, chega ao fim", lambda: not re.search(r"vibe +a espera", vm.run("tasks")))
+    check("com o resultado certo", vm.run("vibe passo.vibe") == "216 [12, 15]\n")
+    vm.click(x + 20, y + FIRST_LINE + 7 * 19 + 9)
+    vm.keys("ctrl-r")
+    eventually("para na linha marcada, dentro da função", lambda: is_at(7), timeout=10)
+    vm.click(x + 20, y + FIRST_LINE + 7 * 19 + 9)
+    vm.click(x + 200, y + FIRST_LINE + 14 * 19 + 9)
+    stops_at("vai até ao cursor", 14, "ctrl-k")
+    vm.keys("ctrl-r")
+    eventually("e daí até ao fim", lambda: "vibe" not in vm.run("tasks"))
+    close(vm, "Editor")
+    # Correu-se duas vezes, e cada uma abriu o seu.
+    before = corner(vm)
+    vm.click(before[0] + 18, before[1] - 16)
+    eventually("fecha um Terminal", lambda: corner(vm) not in (None, before))
+    close(vm, "Terminal")
+    # Um jogo passa o tempo à espera da imagem seguinte.
+    vm.save("anda.vibe", '''window("Anda", 200, 100)
+        let x = 0
+        while frame(60) {
+            x = x + 1
+            clear(0)
+            circle(x % 200, 50, 10, 0xffffff)
+        }''')
+    x, y = opening(vm, "Editor", lambda: vm.run("open anda.vibe"))
+    vm.keys("ctrl-r")
+    eventually("um jogo fica a correr", lambda: "Anda" in vm.run("tasks") or corner(vm) not in (None, (x, y)))
+    vm.click(x + 300, y - 16)
+    vm.keys("ctrl-p")
+    eventually("Ctrl+P para-o a meio", lambda: any(is_at(line) for line in range(2, 6)), timeout=10)
+    vm.keys("ctrl-r")
+    eventually("e segue", lambda: not any(is_at(line) for line in range(7)))
+    vm.click(x + 20, y + FIRST_LINE + 3 * 19 + 9)
+    eventually("marcar uma linha para-o lá", lambda: is_at(3), timeout=10)
+    vm.click(x + 760 - 268 + 60, y + 44 + 8 + 2 * 36 + 14)
+    eventually("e Acabar acaba com ele", lambda: "vibe" not in vm.run("tasks"))
+    close(vm, "Editor")
+    close(vm, "Terminal")
+
+
 def tidy(vm: Desktop) -> None:
     """Ctrl+I arruma o programa que se está a escrever."""
     vm.run("write torto.vibe if 1<2{")
@@ -965,6 +1044,7 @@ def main() -> None:
         own_menus(vm)
         assembly(vm)
         walking(vm)
+        walking_vibe(vm)
         peek(vm)
         windows(vm)
         check("nada falhou às escondidas", "KERNEL" not in vm.run("log"))

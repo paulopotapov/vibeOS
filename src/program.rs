@@ -38,6 +38,7 @@ const _: () = assert!(PROGRAMS.start < LOADED as usize && LOADED_END as usize ==
 
 /// O estado de um programa interrompido, tal como `irq.s` o guarda.
 #[repr(C)]
+#[derive(Clone)]
 pub struct Frame {
     pub x: [u64; 32], // O último é só enchimento.
     vectors: [u128; 32],
@@ -126,6 +127,8 @@ pub struct Program {
     loaded: Range<u64>,
     /// Onde esse código começa.
     first: u64,
+    /// A função de um programa que se compilou a si próprio que diz quanto valem as variáveis.
+    pub inspector: u64,
     walk: Walk,
     outcome: Arc<Outcome>,
 }
@@ -133,6 +136,8 @@ pub struct Program {
 /// Como vai a andar um programa que alguém segue linha a linha. Ver `debug.rs`.
 #[derive(Default)]
 struct Walk {
+    /// A parte do código em que se pode parar.
+    code: Range<u64>,
     /// Onde se pôs um `brk`, e a instrução que lá estava.
     patches: Vec<(u64, u32)>,
     /// Outro, posto numa IRQ, que não pode pedir memória.
@@ -147,10 +152,18 @@ struct Walk {
     before: Option<(u32, Vec<(String, String)>)>,
     /// Já se comparou alguma coisa.
     compared: bool,
+    /// Como estava o programa quando parou, e a pilha dele, enquanto ele próprio diz quanto valem
+    /// as variáveis, e o que disse.
+    kept: Option<Box<(Frame, u64)>>,
+    told: Option<String>,
+    /// A função em que ia da última vez que parou.
+    function: String,
 }
 
 /// Nenhuma linha: contam-se a partir do um.
 const NOWHERE: u32 = 0;
+/// Para-se na primeira linha que aparecer.
+const ANYWHERE: Leaving = Leaving { from: NOWHERE, last: 0, over: false, height: 0 };
 
 /// A linha de onde se quer sair.
 struct Leaving {
@@ -159,6 +172,8 @@ struct Leaving {
     last: u64,
     /// As funções que chamar correm de uma vez.
     over: bool,
+    /// Onde estava a pilha: abaixo disto é uma função que ela chamou.
+    height: u64,
 }
 
 unsafe extern "C" {
@@ -200,6 +215,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         code_end: CODE,
         loaded: 0..0,
         first: 0,
+        inspector: 0,
         walk: Walk::default(),
         outcome: outcome.clone(),
     });
@@ -338,7 +354,11 @@ impl Program {
 
     /// O programa que veio com `LOAD` vai começar: vê-se se alguém o quer parar.
     pub fn begin_walk(&mut self) {
+        if self.inspector != 0 {
+            return self.begin_lines();
+        }
         let Some(watch) = self.watch.as_ref().filter(|_| !self.loaded.is_empty()) else { return };
+        self.walk.code = self.loaded.clone();
         let mut targets = debug::stops(&watch.profile);
         if debug::take_hold(watch.profile.name()) {
             self.walk.until.push(self.first);
@@ -354,7 +374,7 @@ impl Program {
 
     fn patch(&mut self, targets: &[u64]) {
         for target in targets {
-            if self.loaded.contains(target) && !self.walk.patches.iter().any(|(at, _)| at == target) {
+            if self.walk.code.contains(target) && !self.walk.patches.iter().any(|(at, _)| at == target) {
                 if let Some(old) = self.space.patch(*target as usize, BREAK) {
                     self.walk.patches.push((*target, old));
                 }
@@ -374,7 +394,7 @@ impl Program {
     /// de ideias sobre onde, já não faz mais nenhuma instrução sem o ver.
     pub fn nudge(&mut self, at: u64) {
         let wanted = self.watch.as_ref().is_some_and(|watch| watch.profile.session.has_news());
-        if wanted && self.loaded.contains(&at) && self.walk.nudge.is_none() && !self.is_break(at) {
+        if wanted && self.walk.code.contains(&at) && self.walk.nudge.is_none() && !self.is_break(at) {
             self.walk.nudge = self.space.patch(at as usize, BREAK).map(|old| (at, old));
         }
     }
@@ -392,7 +412,10 @@ impl Program {
 
     /// O programa chegou a um dos nossos `brk`, ou há algo de novo para ele. Se for para parar
     /// aqui, é aqui que fica à espera.
-    fn walk(&mut self, frame: &Frame) {
+    fn walk(&mut self, frame: &mut Frame) {
+        if self.inspector != 0 {
+            return self.walk_lines(frame);
+        }
         scheduler::protect();
         self.unpatch();
         let wanted = self.watch.as_ref().is_some_and(|watch| watch.profile.session.take_news());
@@ -415,7 +438,7 @@ impl Program {
         if self.walk.until.contains(&at) && watch.profile.line_of(at).is_none() {
             // Antes do programa há umas instruções que ninguém escreveu: para-se a seguir.
             self.walk.until.clear();
-            self.walk.line = Some(Leaving { from: NOWHERE, last: at, over: false });
+            self.walk.line = Some(Leaving { from: NOWHERE, last: at, over: false, height: 0 });
             return false;
         }
         if self.walk.until.contains(&at) || debug::stops(&watch.profile).contains(&at) {
@@ -468,7 +491,7 @@ impl Program {
         if self.walk.compared {
             registers.push(Register { name: "cmp".into(), value: bits.into(), meaning: compared.into(), is_new: false });
         }
-        profile.session.stop(Stopped { line, registers });
+        profile.session.stop(Stopped { line, function: String::new(), registers });
         debug::show(profile, line);
         self.walk.before = Some((line, now));
     }
@@ -501,7 +524,7 @@ impl Program {
                 self.walk.until = profile.place(line).map(|(path, line)| profile.starts(path, line)).unwrap_or_default();
             }
             Order::Step | Order::Over => {
-                self.walk.line = profile.line_at(at).map(|from| Leaving { from, last: at, over: order == Order::Over });
+                self.walk.line = profile.line_at(at).map(|from| Leaving { from, last: at, over: order == Order::Over, height: stack_pointer() });
             }
         }
     }
@@ -526,6 +549,148 @@ impl Program {
         targets.extend(&self.walk.until);
         // Para parar aqui da próxima vez, primeiro é preciso sair daqui.
         if targets.contains(&at) { alloc::vec![next.to] } else { targets }
+    }
+
+    // Um programa em .vibe só para no princípio das linhas, onde as variáveis estão todas na pilha
+    // ou na mesa. Quem sabe onde é ele próprio: antes de o parar, chama-se a função dele que o diz.
+
+    fn begin_lines(&mut self) {
+        self.unpatch();
+        let Some(watch) = &self.watch else { return };
+        let profile = watch.profile.clone();
+        self.walk = Walk { code: profile.code(), ..Walk::default() };
+        let mut targets = debug::stops(&profile);
+        if debug::take_hold(profile.name()) {
+            self.walk.line = Some(ANYWHERE);
+            targets.extend(profile.marks());
+        }
+        self.patch(&targets);
+    }
+
+    fn walk_lines(&mut self, frame: &mut Frame) {
+        scheduler::protect();
+        self.unpatch();
+        if self.watch.as_ref().is_some_and(|watch| watch.profile.session.take_news()) {
+            self.walk.line = Some(ANYWHERE);
+        }
+        if self.is_there(frame.elr) {
+            self.walk.line = None;
+            self.walk.until.clear();
+            self.walk.kept = Some(Box::new((frame.clone(), stack_pointer())));
+            (frame.x[0], frame.x[1]) = ((frame.elr - self.walk.code.start) / 4, frame.x[29]);
+            frame.elr = self.inspector;
+        } else {
+            let targets = self.line_targets(frame);
+            self.patch(&targets);
+        }
+        scheduler::unprotect();
+    }
+
+    fn is_entry(&self, at: u64) -> bool {
+        /// `stp x29, x30, [sp, #-16]!`: aqui a função ainda não tem as variáveis no sítio.
+        const ENTER: u32 = 0xa9bf_7bfd;
+        self.instruction(at) == Some(ENTER)
+    }
+
+    /// É nesta linha que se quer parar?
+    fn is_there(&mut self, at: u64) -> bool {
+        let Some(watch) = &self.watch else { return false };
+        let profile = watch.profile.clone();
+        let Some(line) = profile.line_of(at).and_then(|_| profile.line_at(at)) else { return false };
+        let is_stop = self.walk.until.contains(&at) || debug::stops(&profile).contains(&at);
+        if self.is_entry(at) {
+            if is_stop {
+                self.walk.line = Some(ANYWHERE);
+            }
+            return false;
+        }
+        if is_stop {
+            return true;
+        }
+        let Some(goal) = &mut self.walk.line else { return false };
+        let file = |line: u32| profile.place(line).map(|(path, _)| path);
+        // Uma função de outro ficheiro não se vê neste Editor: corre de uma vez.
+        if stack_pointer() < goal.height && (goal.over || file(line) != file(goal.from)) {
+            return false;
+        }
+        let left = line != goal.from || at <= goal.last;
+        goal.last = at;
+        left
+    }
+
+    /// Onde o programa deve ser apanhado outra vez.
+    fn line_targets(&self, frame: &Frame) -> Vec<u64> {
+        let at = frame.elr;
+        let Some(watch) = &self.watch else { return Vec::new() };
+        let profile = &watch.profile;
+        let mut targets = debug::stops(profile);
+        targets.extend(&self.walk.until);
+        match &self.walk.line {
+            // Basta a função em que se está, e o sítio para onde ela volta. As outras correm sem
+            // parar a cada linha.
+            Some(goal) if goal.over && self.walk.code.contains(&at) => {
+                let before = profile.marks().rev().skip_while(|mark| *mark > at);
+                let mut own = true;
+                targets.extend(before.take_while(|mark| core::mem::replace(&mut own, !self.is_entry(*mark))));
+                targets.extend(profile.marks().skip_while(|mark| *mark <= at).take_while(|mark| !self.is_entry(*mark)));
+                self.space.read(frame.x[29] as usize + 8, 8, |bytes| targets.extend(bytes.first_chunk().map(|bytes| u64::from_le_bytes(*bytes))));
+            }
+            Some(_) => targets.extend(profile.marks()),
+            None => {}
+        }
+        // Para parar aqui da próxima vez, primeiro é preciso sair daqui.
+        let Some(word) = self.instruction(at).filter(|_| targets.contains(&at)) else { return targets };
+        let next = step::next(at, word, &frame.x[..31], frame.spsr);
+        alloc::vec![next.back.filter(|_| !self.walk.code.contains(&next.to)).unwrap_or(next.to)]
+    }
+
+    pub fn tell(&mut self, text: String) {
+        self.walk.told = Some(text);
+    }
+
+    /// O programa já disse quanto valem as variáveis: volta a ficar como estava, e espera-se por
+    /// uma ordem.
+    fn go_on(&mut self, frame: &mut Frame) {
+        scheduler::protect();
+        let (told, kept) = (self.walk.told.take().unwrap_or_default(), self.walk.kept.take());
+        let Some((kept, watch)) = kept.zip(self.watch.as_ref()) else { return scheduler::unprotect() };
+        let profile = watch.profile.clone();
+        *frame = kept.0.clone();
+        set_stack_pointer(kept.1);
+        let line = profile.line_at(frame.elr).unwrap_or(NOWHERE);
+        let mut parts = told.lines();
+        let function = String::from(parts.next().unwrap_or_default());
+        let now: Vec<(String, String)> = parts.filter_map(|part| part.split_once('\t')).map(|(name, value)| (name.into(), value.into())).collect();
+        let before = self.walk.before.take();
+        // As variáveis de uma função aparecem ao entrar nela, e isso não é mudarem.
+        let is_same = function == self.walk.function;
+        let is_new = |(name, value): &(String, String)| {
+            let old = before.as_ref().map(|(_, before)| before.iter().find(|(other, _)| other == name));
+            old.is_some_and(|old| old.map_or(is_same, |(_, old)| old != value))
+        };
+        if let Some((from, _)) = &before {
+            // Ao lado da linha de onde se veio, o que ela mudou.
+            let changed: Vec<String> = now.iter().filter(|variable| is_new(variable)).map(|(name, value)| alloc::format!("{name} = {value}")).collect();
+            if !changed.is_empty() {
+                profile.set_value(*from, changed.join(", "));
+            }
+        }
+        let show = |variable: &(String, String)| Register { name: variable.0.clone(), value: variable.1.clone(), meaning: String::new(), is_new: is_new(variable) };
+        let registers = now.iter().map(show).collect();
+        self.walk.function.clone_from(&function);
+        profile.session.stop(Stopped { line, function, registers });
+        debug::show(&profile, line);
+        self.walk.before = Some((line, now));
+        // Se acabarem com ele aqui, não tem nada em mãos.
+        drop((told, kept));
+        drop((before, profile));
+        scheduler::unprotect();
+        let order = self.watch.as_ref().map_or(Order::Continue, |watch| watch.profile.session.wait());
+        scheduler::protect();
+        self.obey(order, frame.elr);
+        let targets = self.line_targets(frame);
+        self.patch(&targets);
+        scheduler::unprotect();
     }
 
     /// Fecha a janela, se tiver uma. Pode ter de esperar pelo ecrã, por isso só se
@@ -554,6 +719,10 @@ fn stack_pointer() -> u64 {
     value
 }
 
+fn set_stack_pointer(value: u64) {
+    unsafe { core::arch::asm!("msr sp_el0, {}", in(reg) value, options(nomem, nostack, preserves_flags)) };
+}
+
 /// Chamado por `irq.s` quando um programa faz um pedido ou uma asneira.
 #[no_mangle]
 extern "C" fn program_exception(esr: u64, far: u64, frame: &mut Frame) {
@@ -568,8 +737,12 @@ extern "C" fn program_exception(esr: u64, far: u64, frame: &mut Frame) {
         let result = syscalls::answer(frame);
         frame.x[0] = result as u64;
         scheduler::unprotect();
+        if program.walk.told.is_some() {
+            return program.go_on(frame);
+        }
         let has_news = program.watch.as_ref().is_some_and(|watch| watch.profile.session.has_news());
-        if has_news && program.loaded.contains(&frame.elr) {
+        // Um programa em .vibe pede tudo pelo lado de fora do código dele.
+        if has_news && program.walk.kept.is_none() && (program.inspector != 0 || program.loaded.contains(&frame.elr)) {
             program.walk(frame);
         }
         return;

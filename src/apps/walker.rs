@@ -1,5 +1,5 @@
-//! A coluna do Editor com que se anda num programa linha a linha: os botões e como estão os
-//! registos.
+//! A coluna do Editor com que se anda num programa linha a linha: os botões e como estão as
+//! variáveis ou, em Assembly, os registos.
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -15,6 +15,8 @@ const BUTTON: i32 = 28;
 const GAP: i32 = 8;
 const LINE: i32 = 19;
 const LETTER: i32 = 8;
+/// Letras do nome de uma variável.
+const MOST_NAME: usize = 12;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Button {
@@ -71,6 +73,8 @@ pub fn draw(canvas: &mut Canvas, glyphs: &mut Glyphs, stopped: Option<&Arc<Stopp
     y += LINE + GAP;
     let Some(stopped) = stopped else { return };
     let rows = ((area.bottom() - y) / LINE).max(0) as usize;
+    let longest = stopped.registers.iter().map(|register| register.name.chars().count()).max().unwrap_or(0);
+    let start = (longest + 1).clamp(4, MOST_NAME + 1);
     let mut shown: Vec<_> = stopped.registers.iter().collect();
     if shown.len() > rows {
         // Não cabem todos: ficam os que acabaram de mudar, e depois os outros por ordem.
@@ -82,8 +86,7 @@ pub fn draw(canvas: &mut Canvas, glyphs: &mut Glyphs, stopped: Option<&Arc<Stopp
         if register.is_new {
             canvas.fill(Rect::new(area.x, y, WIDTH, LINE), 0x3a3222);
         }
-        canvas.text(glyphs, area.x + GAP, y + 1, &register.name, Style::new(16, theme::DIM));
-        let start = 4;
+        canvas.text(glyphs, area.x + GAP, y + 1, &cut(&register.name, MOST_NAME), Style::new(16, theme::DIM));
         let value = cut(&register.value, room - start);
         let end = canvas.text(glyphs, area.x + GAP + start as i32 * LETTER, y + 1, &value, Style::new(16, ink)) + LETTER;
         let left = ((area.right() - GAP - end) / LETTER).max(0) as usize;

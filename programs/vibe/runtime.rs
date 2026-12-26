@@ -96,6 +96,10 @@ struct Runtime {
     last_frame: u64,
     /// Quando se disse ao Editor quanto valem as variáveis.
     glimpsed: u64,
+    /// O que se disse da última vez que se parou numa linha.
+    told: String,
+    /// O programa mudou no disco enquanto se andava nele linha a linha.
+    is_old: bool,
     /// O que se está a correr, e o que vem a seguir se mudou entretanto.
     program: Program,
     next: Option<Next>,
@@ -254,6 +258,8 @@ pub fn prepare(arguments: Vec<String>) {
         closed: false,
         last_frame: 0,
         glimpsed: 0,
+        told: String::new(),
+        is_old: false,
         program: Program::default(),
         next: None,
         keys: Vec::new(),
@@ -302,6 +308,7 @@ pub fn run_part(names: Vec<String>, program: Compiled) {
         (state.code, state.notes) = (code as usize..code as usize + bytes.len(), program.notes);
         let (names, table, notes) = (state.names.join("\n"), &state.table, &state.notes);
         let line = &raw const table[builtins::LINE] as u64;
+        system::call(abi::INSPECTOR, [inspect as *const () as u64, 0, 0, 0, 0, 0]);
         system::call(abi::WATCH, [names.as_ptr() as u64, names.len() as u64, notes.lines.as_ptr() as u64, notes.lines.len() as u64, code as u64, line]);
     }
     unsafe { enter_code(code as usize, runtime().table.as_mut_ptr(), &raw mut BACK as *mut u64) };
@@ -344,6 +351,39 @@ fn glimpse(reached: u32) -> bool {
     system::call(abi::VALUES, [out.as_ptr() as u64, out.len() as u64, 0, 0, 0, 0]) == 1
 }
 
+/// Alguém quer o programa parado aqui, no princípio de uma linha: o kernel chama isto em vez de a
+/// correr, e depois segue como se nada fosse. Não volta, por isso não pode ficar com nada.
+extern "C" fn inspect(at: u32, frame: usize) -> ! {
+    let state = runtime();
+    {
+        let scene = scene(state);
+        let mut told = String::from(state.notes.function(at));
+        // Ao lado de cada linha, as que se fizeram nela.
+        let mut beside: Vec<(u32, String)> = Vec::new();
+        for (known, value) in scene.variables(at, frame).into_iter().take(MAX_GLIMPSED) {
+            let text = shown(value, &state.types[known.kind], GLIMPSE).replace(['\n', '\t'], " ");
+            let _ = write!(told, "\n{}\t{text}", known.name);
+            let line = state.notes.line(known.range.start);
+            let text = if matches!(known.place, Place::Table(..)) { text } else { alloc::format!("{} = {text}", known.name) };
+            match beside.last_mut().filter(|(other, _)| *other == line) {
+                Some((_, texts)) => {
+                    let _ = write!(texts, ", {text}");
+                }
+                None => beside.push((line, text)),
+            }
+        }
+        let mut out = String::new();
+        for (line, text) in &beside {
+            let _ = writeln!(out, "{line} {text}");
+        }
+        state.is_old |= system::call(abi::VALUES, [out.as_ptr() as u64, out.len() as u64, 0, 0, 0, 0]) == 1;
+        state.told = told;
+    }
+    let told = &runtime().told;
+    system::call(abi::STOPPED, [told.as_ptr() as u64, told.len() as u64, 0, 0, 0, 0]);
+    unreachable!()
+}
+
 /// O mesmo de vez em quando, quando o programa vai esperar por alguma coisa.
 fn maybe_glimpse(now: u64) {
     let state = runtime();
@@ -353,7 +393,8 @@ fn maybe_glimpse(now: u64) {
     state.glimpsed = now;
     let (calls, reached) = scene(state).reached(frame_pointer());
     // Só se pode trocar um programa que não esteja a meio de nenhuma função.
-    if glimpse(reached) && calls == 1 && state.window.is_some() {
+    let is_old = glimpse(reached) || core::mem::take(&mut state.is_old);
+    if is_old && calls == 1 && state.window.is_some() {
         reload(reached);
     }
 }

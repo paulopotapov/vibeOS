@@ -190,6 +190,15 @@ impl Profile {
         changed
     }
 
+    pub fn code(&self) -> Range<u64> {
+        self.code.clone()
+    }
+
+    /// Onde começa cada linha, por ordem.
+    pub fn marks(&self) -> impl DoubleEndedIterator<Item = u64> + '_ {
+        self.places.iter().map(|(start, _)| self.code.start + u64::from(*start) * 4)
+    }
+
     /// A linha da instrução que está neste endereço, se for mesmo uma.
     pub fn line_of(&self, address: u64) -> Option<u32> {
         let instruction = (address.checked_sub(self.code.start).filter(|_| self.code.contains(&address))? / 4) as u32;

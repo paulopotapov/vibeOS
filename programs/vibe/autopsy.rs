@@ -1,10 +1,11 @@
-//! Quando um programa para com um erro, mostra a linha, o que lá valia cada variável, e
+//! Quando um programa para com um erro, ou porque o mandaram parar, mostra a linha, o que lá valia cada variável, e
 //! por onde se chegou a ela.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::ops::Range;
 
-use super::compiler::{Notes, Place};
+use super::compiler::{Known, Notes, Place};
 use super::places;
 use super::system;
 
@@ -68,7 +69,7 @@ impl Scene<'_> {
     fn values(&self, call: Call, main: Option<Call>, line: &str, describe: &dyn Fn(i64, usize) -> String) -> String {
         let mut out = String::new();
         let words = line.split(|letter: char| !letter.is_alphanumeric() && letter != '_').filter(|word| !word.is_empty());
-        let mut done: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+        let mut done: Vec<&str> = Vec::new();
         for word in words {
             if done.contains(&word) {
                 continue;
@@ -95,6 +96,27 @@ impl Scene<'_> {
     /// chegou nisso.
     pub fn reached(&self, frame: usize) -> (usize, u32) {
         self.calls(frame).fold((0, 0), |(count, _), call| (count + 1, call.at))
+    }
+
+    /// As variáveis que existem na instrução `at` de uma função com esta moldura: as dela, pela
+    /// ordem em que se fizeram, e as de fora de todas que já têm valor.
+    pub fn variables(&self, at: u32, frame: usize) -> Vec<(&Known, i64)> {
+        let here = Call { at, frame };
+        let main = self.calls(frame).last().unwrap_or(here);
+        let is_global = |known: &Known| matches!(known.place, Place::Table(..));
+        let mut own: Vec<(&Known, i64)> = Vec::new();
+        // As de dentro escondem as de fora.
+        let known = || self.notes.variables.iter().rev();
+        let inner = known().filter(|known| !is_global(known) && known.range.contains(&at));
+        let outer = known().filter(|known| is_global(known) && known.range.start <= main.at);
+        for known in inner.chain(outer) {
+            let value = self.value(known.place, frame).filter(|value| *value != 0 || !known.is_object);
+            if let Some(value) = value.filter(|_| own.iter().all(|(other, _)| other.name != known.name)) {
+                own.push((known, value));
+            }
+        }
+        own.sort_by_key(|(known, _)| (is_global(known), known.range.start));
+        own
     }
 
     /// Mostra tudo no terminal. Devolve o que valiam as variáveis da linha do erro, que
