@@ -150,6 +150,8 @@ pub struct Machine {
     /// O valor de um `return` que está a sair de um gerador.
     pub returning: Value,
     templates: Vec<(Rc<Code>, u32, Ref)>,
+    /// Os textos que o `typeof` já respondeu, para não se fazer um de cada vez.
+    kinds: Vec<(&'static str, Text)>,
     /// Abaixo deste endereço já não há pilha do processador que chegue.
     pub floor: usize,
     /// Pergunta de vez em quando se é para parar.
@@ -207,6 +209,7 @@ impl Machine {
             importer: None,
             returning: Value::Undefined,
             templates: Vec::new(),
+            kinds: Vec::new(),
             floor,
             watch: None,
             ticks: 0,
@@ -710,7 +713,8 @@ impl Machine {
                         $slow(self, &left, &right)?
                     }
                 };
-                self.stack.truncate(height - 1);
+                // `pop` fica em linha; `truncate` chamava uma função por cada conta.
+                self.stack.pop();
                 self.stack[height - 2] = result;
             }};
         }
@@ -771,6 +775,76 @@ impl Machine {
                 }
 
                 Op::Local(slot) => self.stack.push(self.stack[base + slot as usize].clone()),
+                Op::LocalLocal(slot) => {
+                    self.stack.push(self.stack[base + slot as usize].clone());
+                    if let Op::Local(next) = code.ops[pc] {
+                        pc += 1;
+                        self.stack.push(self.stack[base + next as usize].clone());
+                    }
+                }
+                Op::LocalMember(slot) => {
+                    let Op::Member(key) = code.ops[pc] else {
+                        self.stack.push(self.stack[base + slot as usize].clone());
+                        continue;
+                    };
+                    pc += 1;
+                    save!();
+                    let value = match &self.stack[base + slot as usize] {
+                        Value::Object(object) => {
+                            let object = *object;
+                            self.get(object, key)?
+                        }
+                        other => {
+                            let other = other.clone();
+                            self.get_of(&other, key)?
+                        }
+                    };
+                    self.stack.push(value);
+                }
+                Op::SmallCase(_) | Op::ConstantCase(_) => {
+                    let test = match op {
+                        Op::SmallCase(number) => Value::Number(number.into()),
+                        Op::ConstantCase(place) => match &code.constants[place as usize] {
+                            Constant::Number(number) => Value::Number(*number),
+                            Constant::BigInt(big) => Value::BigInt(big.clone()),
+                            Constant::Text(text) => Value::Text(text.clone()),
+                        },
+                        _ => Value::Undefined,
+                    };
+                    if let Op::Case(target) = code.ops[pc] {
+                        if same(self.top(), &test) {
+                            self.stack.pop();
+                            pc = target as usize;
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                }
+                Op::SameJump | Op::NotSameJump => {
+                    let height = self.stack.len();
+                    let holds = same(&self.stack[height - 2], &self.stack[height - 1]) == matches!(op, Op::SameJump);
+                    self.stack.pop();
+                    self.stack.pop();
+                    if let Op::JumpIfFalse(target) = code.ops[pc] {
+                        pc = if holds { pc + 1 } else { target as usize };
+                    }
+                }
+                Op::LessJump => {
+                    let height = self.stack.len();
+                    let holds = match (&self.stack[height - 2], &self.stack[height - 1]) {
+                        (Value::Number(left), Value::Number(right)) => left < right,
+                        (left, right) => {
+                            let (left, right) = (left.clone(), right.clone());
+                            save!();
+                            self.compare(&left, &right)?.is_some_and(|order| order.is_lt())
+                        }
+                    };
+                    self.stack.pop();
+                    self.stack.pop();
+                    if let Op::JumpIfFalse(target) = code.ops[pc] {
+                        pc = if holds { pc + 1 } else { target as usize };
+                    }
+                }
                 Op::LocalChecked(slot) => {
                     let value = self.stack[base + slot as usize].clone();
                     if matches!(value, Value::Empty) {
@@ -945,7 +1019,7 @@ impl Machine {
                             self.index_of(&object, &index)?
                         }
                     };
-                    self.stack.truncate(height - 1);
+                    self.stack.pop();
                     self.stack[height - 2] = value;
                 }
                 Op::IndexMethod => {
@@ -1171,7 +1245,7 @@ impl Machine {
                 Op::Same | Op::NotSame => {
                     let height = self.stack.len();
                     let is_same = same(&self.stack[height - 2], &self.stack[height - 1]);
-                    self.stack.truncate(height - 1);
+                    self.stack.pop();
                     self.stack[height - 2] = (is_same == (matches!(op, Op::Same))).into();
                 }
                 Op::Equal | Op::NotEqual => {
@@ -1214,7 +1288,8 @@ impl Machine {
                 }
                 Op::TypeOf => {
                     let kind = self.type_of(self.top());
-                    self.replace(1, kind.into());
+                    let kind = self.kind_text(kind);
+                    self.replace(1, Value::Text(kind));
                 }
 
                 Op::Jump(target) => pc = target as usize,
@@ -1465,6 +1540,15 @@ impl Machine {
                 }
             }
         }
+    }
+
+    fn kind_text(&mut self, kind: &'static str) -> Text {
+        if let Some((_, text)) = self.kinds.iter().find(|(known, _)| *known == kind) {
+            return text.clone();
+        }
+        let text = Text::from(kind);
+        self.kinds.push((kind, text.clone()));
+        text
     }
 
     fn outside(&self, function: Ref) -> Rc<[Ref]> {
