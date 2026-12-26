@@ -42,7 +42,7 @@
     get styleSheets() { return listed(d.select(this, "style", false).map((style) => style.sheet)); }
     get adoptedStyleSheets() { return own(this).sheets ?? []; }
     set adoptedStyleSheets(sheets) { own(this).sheets = sheets; }
-    get fonts() { return { ready: Promise.resolve(), status: "loaded", load: async () => [], check: () => true, add: nothing, addEventListener: nothing }; }
+    get fonts() { return once(this, "fonts", () => new FontFaceSet()); }
     get forms() { return living(() => d.select(this, "form", false)); }
     get images() { return living(() => d.select(this, "img", false)); }
     get links() { return living(() => d.select(this, "a[href]", false)); }

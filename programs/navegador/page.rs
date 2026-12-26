@@ -11,6 +11,7 @@ use super::bend::{self, Bend};
 use super::boxes;
 use super::css::look::{Backdrop, Case, Gradient, Look, Shadow, TextAlign};
 use super::css::{Change, Looks, Styles, View};
+use super::faces::Set;
 use super::html::Document;
 use super::layout;
 use super::selector::Now;
@@ -76,6 +77,8 @@ impl Panel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dress {
     pub size: i32,
+    /// As letras que a página trouxe, se não forem as do vibeOS.
+    pub set: Option<Set>,
     pub bold: bool,
     pub color: u32,
     /// O espaço à volta do que lá está escrito: cima, direita, baixo, esquerda.
@@ -90,7 +93,8 @@ pub struct Dress {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool },
+    /// Um texto, com as letras que a página trouxe se não forem as do vibeOS.
+    Text { text: String, size: i32, bold: bool, color: u32, struck: bool, under: bool, set: Option<Set> },
     /// Um retângulo de uma cor.
     Fill(u32),
     /// O fundo de uma caixa.
@@ -619,15 +623,18 @@ pub type Spot = (usize, usize);
 pub fn spot(layout: &Layout, x: i32, y: i32) -> Option<Spot> {
     let away = |from: i32, size: i32, at: i32| (from - at).max(at - from - size).max(0);
     let texts = layout.items.iter().enumerate().filter_map(|(index, item)| match &item.kind {
-        Kind::Text { text, size, .. } => Some((index, item, text, *size)),
+        Kind::Text { text, size, set, .. } => Some((index, item, text, *size, set)),
         _ => None,
     });
     // Primeiro a linha, e só depois o sítio dela.
-    let (index, item, text, size) = texts.min_by_key(|(_, item, ..)| (away(item.y - 2, item.h + 4, y), away(item.x, item.w, x)))?;
+    let (index, item, text, size, set) = texts.min_by_key(|(_, item, ..)| (away(item.y - 2, item.h + 4, y), away(item.x, item.w, x)))?;
     let column = match y {
         _ if y < item.y - item.h => 0,
         _ if y > item.y + 2 * item.h => usize::MAX,
-        _ => ((x - item.x + size / 4) / (size / 2)).max(0) as usize,
+        _ => match set {
+            Some(set) => set.nearest(text, (x - item.x) as f32),
+            None => ((x - item.x + size / 4) / (size / 2)).max(0) as usize,
+        },
     };
     Some((index, column.min(text.chars().count())))
 }

@@ -2,8 +2,24 @@
 //! Chromium a pôs, e com as mesmas cores (os `.txt` ao lado). Lá, as letras foram trocadas por
 //! outras com a mesma largura das nossas.
 
+use std::rc::Rc;
+
 use crate::dom::World;
+use crate::faces::Face;
 use crate::html::Document;
+
+/// Dá à página as letras que ela pede, das que vêm com os exemplos.
+pub fn fetch_letters(world: &mut World) {
+    while let Some(key) = world.styles.book.next() {
+        let data: &[u8] = match &key.1[..] {
+            "caveat.woff2" => include_bytes!("../programs/exemplos/caveat.woff2"),
+            "fraunces.woff2" => include_bytes!("../programs/exemplos/fraunces.woff2"),
+            _ => &[],
+        };
+        world.styles.book.add(key, Face::open(data).map(Rc::new));
+        world.arrange();
+    }
+}
 
 /// O que se diz de cada etiqueta: o nome, onde está e as cores.
 fn told(source: &str) -> Vec<String> {
@@ -16,6 +32,7 @@ fn told_in(source: &str, width: i32, height: i32) -> Vec<String> {
     let mut world = World::new(document);
     (world.width, world.height, world.size) = (width, height, 16);
     world.settle();
+    fetch_letters(&mut world);
     let body = world.document.find("body").unwrap();
     let nodes = world.document.inside(body);
     let mut lines = Vec::new();
@@ -60,6 +77,7 @@ fn boxes_are_where_chromium_puts_them() {
         ("filas", include_str!("paginas/estilos/filas.html"), include_str!("paginas/estilos/filas.txt")),
         ("grelhas", include_str!("paginas/estilos/grelhas.html"), include_str!("paginas/estilos/grelhas.txt")),
         ("icones", include_str!("paginas/estilos/icones.html"), include_str!("paginas/estilos/icones.txt")),
+        ("letras", include_str!("paginas/estilos/letras.html"), include_str!("paginas/estilos/letras.txt")),
         ("soltas", include_str!("paginas/estilos/soltas.html"), include_str!("paginas/estilos/soltas.txt")),
         ("tabelas", include_str!("paginas/estilos/tabelas.html"), include_str!("paginas/estilos/tabelas.txt")),
         ("tortas", include_str!("paginas/estilos/tortas.html"), include_str!("paginas/estilos/tortas.txt")),
@@ -67,7 +85,8 @@ fn boxes_are_where_chromium_puts_them() {
     let mut wrong = Vec::new();
     for (name, source, theirs) in pages {
         // As bordas juntas das tabelas não se partem ao meio, e o que sobra reparte-se de outra maneira.
-        let most = if name == "tabelas" { 3 } else { 1 };
+        // E as linhas com partes de um ponto vão empurrando as de baixo.
+        let most = match name { "tabelas" => 3, "letras" => 2, _ => 1 };
         let ours = told(source);
         let theirs: Vec<&str> = theirs.lines().collect();
         assert_eq!(ours.len(), theirs.len(), "{name}");

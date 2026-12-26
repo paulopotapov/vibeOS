@@ -7,13 +7,13 @@
     isContextLost() { return false; }
     getTransform() { return new DOMMatrix(d.matrix(this)); }
     measureText(text) {
-      const [width, size, base] = d.measure(this, text);
+      const [width, size, up, down, base] = d.measure(this, text);
       const start = { center: width / 2, right: width, end: width }[this.textAlign] ?? 0;
       return create(TextMetrics.prototype, Object.getOwnPropertyDescriptors({
         width, actualBoundingBoxLeft: start, actualBoundingBoxRight: width - start,
-        actualBoundingBoxAscent: (base - 0.2) * size, actualBoundingBoxDescent: Math.max(0, 0.75 - base) * size,
-        fontBoundingBoxAscent: base * size, fontBoundingBoxDescent: (1 - base) * size,
-        emHeightAscent: base * size, emHeightDescent: (1 - base) * size, alphabeticBaseline: (base - 0.75) * size,
+        actualBoundingBoxAscent: 0.55 * size - base, actualBoundingBoxDescent: Math.max(0, base),
+        fontBoundingBoxAscent: up - base, fontBoundingBoxDescent: down + base,
+        emHeightAscent: up - base, emHeightDescent: down + base, alphabeticBaseline: -base,
       }));
     }
     createImageData(width, height) {

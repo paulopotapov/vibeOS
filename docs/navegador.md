@@ -119,6 +119,20 @@ abrir /exemplos/cafe.html
 - Se encolheres a janela, as colunas passam para baixo umas das outras, se o site estiver preparado para isso.
 - `ler` continua a dar o mesmo texto limpo, seja qual for o aspeto da página.
 
+## As letras de cada site
+
+Um site pode trazer as letras dele: um jornal, umas que pareçam de jornal; um convite, umas à mão. O navegador vai buscá-las e escreve a página com elas. Enquanto não chegam, lês o texto com as do vibeOS, e depois troca-se tudo de uma vez.
+
+![Um jornal escrito com as letras que vieram com ele](imagens/navegador-letras.png)
+
+Para experimentar sem internet:
+
+```
+abrir /exemplos/jornal.html
+```
+
+O botão Engrossar mostra que o mesmo ficheiro sabe desenhar letras finas, grossas e tudo o que há no meio. As duas letras do jornal estão ao lado dele, em `/exemplos/fraunces.woff2` e `/exemplos/caveat.woff2`: podes usá-las nas tuas páginas. Foram feitas por outras pessoas, que as deixam usar a toda a gente (`/exemplos/letras-licenca.txt`).
+
 ## Jogos e desenhos
 
 Muitos sites têm um sítio onde os programas deles pintam o que quiserem: um jogo, um gráfico, um quadro para desenhar. Aqui também funciona.
@@ -159,7 +173,8 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 ## O que ainda falta
 
 - As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
-- As letras próprias de cada site: aqui usam-se sempre as do vibeOS.
+- O que escreves nos campos aparece sempre com as letras do vibeOS, mesmo que o site traga outras.
+- As letras de línguas que se escrevem da direita para a esquerda, ou em que cada letra muda com a do lado, como o árabe.
 - Vídeo e som dentro das páginas, e jogos em três dimensões.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.
 - O cadeado das páginas seguras foi feito aqui e ninguém de fora o conferiu. Serve para ler e experimentar. **Não o uses com palavras-passe a sério.**

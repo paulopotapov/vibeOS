@@ -1,7 +1,9 @@
 //! Desenha o que se vê de uma página, já com o que a pessoa escreveu nos campos.
 
 use super::bend::Sheet;
+use super::css::dots;
 use super::css::look::{Fit, Shadow, TextAlign};
+use super::faces::Set;
 use super::page::{Area, Dress, Panel};
 use super::*;
 
@@ -86,9 +88,9 @@ impl Painter<'_> {
                 window.clip(clip.x, clip.y, clip.w, clip.h);
             }
             match &item.kind {
-                Kind::Text { text, size, bold, color, struck, under } => {
-                    self.behind(index, item, y, *size, text);
-                    window.styled(item.x, y, *size, *color, *bold, text);
+                Kind::Text { text, size, bold, color, struck, under, set } => {
+                    self.behind(index, item, y, text);
+                    self.text(set.as_ref(), (item.x, y), *size, *color, *bold, text);
                     if *under {
                         // Sem folhas de estilo, o risco das ligações é mais claro do que elas.
                         let color = if item.node.is_some() && !self.page.styles.is_dressed { 0xb9b3ee } else { *color };
@@ -135,10 +137,22 @@ impl Painter<'_> {
         }
     }
 
+    /// Escreve com as letras da página, ou com as do vibeOS se ela não trouxe nenhumas.
+    fn text(&self, set: Option<&Set>, (x, y): (i32, i32), size: i32, color: u32, bold: bool, text: &str) {
+        let Some(set) = set else { return self.window.styled(x, y, size, color, bold, text) };
+        if let Some((x, y, width, pixels)) = set.paint(text, (x, y + size * 3 / 4), color, bold) {
+            self.window.sprite(x, y, width as i32, &pixels);
+        }
+    }
+
     /// O que vai por trás das letras: o que se encontrou e o que está escolhido.
-    fn behind(&self, index: usize, item: &Item, y: i32, size: i32, text: &str) {
+    fn behind(&self, index: usize, item: &Item, y: i32, text: &str) {
         let window = self.window;
-        let width = |letters: usize| letters as i32 * size / 2;
+        let Kind::Text { size, set, .. } = &item.kind else { return };
+        let width = |letters: usize| match set {
+            Some(set) => dots(set.reach(text, letters)),
+            None => letters as i32 * size / 2,
+        };
         let marks = &self.search.marks;
         for mark in &marks[marks.partition_point(|mark| mark.item < index)..] {
             if mark.item != index {
@@ -470,13 +484,17 @@ impl Painter<'_> {
                 return;
             }
             let label = boxes::cased(&page::drawn_label(document, index), dress.case).into_owned();
-            let room = own.w - page::width(&label, size);
+            let room = own.w - dress.set.as_ref().map_or_else(|| page::width(&label, size), |set| dots(set.width(&label)));
             let start = x + left + match dress.align {
                 TextAlign::Start => 0,
                 TextAlign::Center | TextAlign::AllCenter => room / 2,
                 TextAlign::End => room,
             };
-            window.styled(start.max(x), middle, size, ink, dress.bold, &label);
+            let middle = match dress.set.as_ref().and_then(|set| set.heights()) {
+                Some((up, down, _)) => y + above + dots((h - above - below) as f32 / 2.0 + (up - down) / 2.0) - size * 3 / 4,
+                None => middle,
+            };
+            self.text(dress.set.as_ref(), (start.max(x), middle), size, ink, dress.bold, &label);
             return;
         }
         let is_box = matches!(kind, Field::Check | Field::Radio);

@@ -305,6 +305,17 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.move(x + 600, y + 400)
         eventually("e volta ao que era", lambda: size(0xa1b213) == 40 * 40)
 
+        # As letras que a página traz: a primeira falta, a segunda serve, e a terceira ninguém a usa.
+        PAGES["/letras"] = ("text/html", """<style>* { margin: 0 } body { font: 100px/1.2 A; color: #7a1fa2 } @font-face { font-family: A; src: url(/falta.woff2), url(/letra.woff2) }
+            @font-face { font-family: B; src: url(/nunca.woff2) }</style><span id=s>olá</span><script src=/codigo.js></script>
+            <script>diz("antes", s.offsetWidth); document.fonts.ready.then(() => diz("depois", s.offsetWidth));</script>""")
+        PAGES["/letra.woff2"] = ("font/woff2", (pathlib.Path(__file__).parent.parent / "programs/exemplos/caveat.woff2").read_bytes())
+        went("uma página com letras dela", "/letras", lambda: address(f"{home}/letras"))
+        eventually("lê-se com as do vibeOS até elas chegarem", lambda: "/diz?antes=150" in asked)
+        eventually("e depois com as dela", lambda: "/diz?depois=96" in asked)
+        check("só pede as que usa", "/nunca.woff2" not in asked and asked.count("/letra.woff2") == 1, str(asked))
+        eventually("e veem-se", lambda: 300 < size(0x7a1fa2) < 2500)
+
         # Um jogo: a folha pinta-se por programas, que sabem quando se carrega e quando se larga.
         PAGES["/jogo"] = ("text/html", """<style>* { margin: 0 } body { height: 400px }</style><canvas id=c width=400 height=200></canvas><img id=i><script>
             const p = c.getContext("2d"), down = new Set(); let x = 20, w = 40, at = null;

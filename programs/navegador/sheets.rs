@@ -3,11 +3,14 @@
 use super::css::look::{Backdrop, Fit};
 use super::css::{self, Sheet, View};
 use super::easel::Easel;
+use super::faces::{self, Face};
 use super::selector::Now;
 use super::*;
 
 /// Quantas folhas ficam guardadas, que as páginas de um site usam quase sempre as mesmas.
 const MAX_KEPT: usize = 12;
+/// E quantos ficheiros de letras.
+const MAX_FACES: usize = 8;
 /// Quantas folhas pode uma pedir, umas atrás das outras.
 const MAX_IMPORTS: usize = 24;
 /// Quantos pontos podem ter os fundos todos de uma página, e as imagens já no tamanho certo.
@@ -384,6 +387,41 @@ impl Browser {
         if !nodes.is_empty() {
             self.arrange_around(self.page.scroll);
             self.tell_sheets(nodes);
+        }
+    }
+
+    /// Vai buscar umas letras que a página apresenta. Até chegarem lê-se com as do vibeOS.
+    pub fn load_face(&mut self, key: faces::Key) {
+        let place = Place::known(&key.0).map_or_else(|| self.page.join(&key.1), |sheet| sheet.join(&key.1));
+        let address = place.as_ref().map(|place| place.show());
+        let known = address.as_ref().and_then(|address| self.faces.iter().find(|(other, _)| other == address));
+        let face = match known {
+            Some((_, face)) => Some(face.clone()),
+            None => {
+                let data = match place {
+                    Some(Place::Data(link)) => page::unpack(&link),
+                    Some(Place::File(path)) if matches!(self.page.place, Place::File(_)) => system::read_file(&path).ok(),
+                    Some(Place::Web(url)) => match self.ask(url, None, Errand::Shy) {
+                        Err(http::Error::Network(GAVE_UP)) => return,
+                        answer => answer.ok().filter(|(_, response)| response.status < 400).map(|(_, response)| response.body),
+                    },
+                    _ => None,
+                };
+                let face = data.and_then(|data| Face::open(&data)).map(Rc::new);
+                if let (Some(face), Some(address)) = (&face, address.filter(|address| address.len() < 1024)) {
+                    if self.faces.len() >= MAX_FACES {
+                        self.faces.remove(0);
+                    }
+                    self.faces.push((address, face.clone()));
+                }
+                face
+            }
+        };
+        self.page.styles.book.add(key, face);
+        // Arruma-se tudo de uma vez, com as que faltavam já todas cá.
+        if self.page.styles.book.next().is_none() {
+            self.arrange_around(self.page.scroll);
+            self.is_old = true;
         }
     }
 

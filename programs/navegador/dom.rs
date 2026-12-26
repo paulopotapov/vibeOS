@@ -24,6 +24,7 @@ const DOM: &str = concat!(
     include_str!("dom/nodes.js"),
     include_str!("dom/elements.js"),
     include_str!("dom/canvas.js"),
+    include_str!("dom/fonts.js"),
     include_str!("dom/document.js"),
     include_str!("dom/network.js"),
     include_str!("dom/window.js"),

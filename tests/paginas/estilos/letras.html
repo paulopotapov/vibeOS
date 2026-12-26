@@ -1,0 +1,25 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+@font-face { font-family: Fraunces; src: url(fraunces.woff2) format("woff2"); font-weight: 100 900 }
+@font-face { font-family: "Caveat"; src: url(nada.woff2x) format("nada"), url("caveat.woff2") }
+body { font: 16px/1.5 Fraunces; margin: 20px; color: #222 }
+h1 { font-size: 40px; font-weight: 900; line-height: normal; margin: 0 0 10px }
+.hand { font-family: "Não há", Caveat, serif; font-size: 27px }
+.wide { letter-spacing: .1em } .thin { font-weight: 100 } b { font-weight: 750 }
+.box { display: inline-block; border: 1px solid #000; padding: 3px 9px }
+.row { display: flex; gap: 12px; align-items: center } .narrow { width: 210px; background: #eee }
+.center { text-align: center } .right { text-align: right } .icon { vertical-align: middle; font-size: 30px }
+table { border-spacing: 4px } td { background: #ddd; padding: 2px 5px }
+button { font: 600 17px Fraunces; padding: 9px 20px; border: 0; background: #333; color: #fff }
+.break { word-break: break-all; width: 100px } .pre { white-space: pre }
+</style></head><body>
+<h1 id="title">Vá, AVATA e <span>Tostão</span></h1>
+<p class="narrow">O <b>i</b> ocupa <b>menos</b> do que o <b>m</b>, e as <span class="hand">palavras à mão</span> misturam-se com <i class="thin">as finas</i> na mesma linha.</p>
+<p><span class="wide">Afastadas</span> <span class="box">Numa caixa</span> <span class="box hand">Outra caixa</span> <span class="icon">x</span> <sub>baixo</sub> <sup>alto</sup> fim</p>
+<div class="row"><div class="box">Um</div><div class="box hand">Dois três</div><div>Quatro cinco seis</div><button>Botão</button></div>
+<p class="center"><span>Ao meio</span></p>
+<p class="right"><span>À direita, 3,50 €</span></p>
+<table><tr><td>Café</td><td>Pastel de nata</td></tr><tr><td class="hand">Galão morno</td><td>1</td></tr></table>
+<div class="narrow break"><span>Palavramuitocomprida</span></div>
+<div class="pre"><span>a   b</span></div>
+<div class="hand"><span>Uma linha à altura dela</span></div>
+</body></html>

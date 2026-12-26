@@ -12,6 +12,7 @@ use core::cell::RefCell;
 
 use super::css::look::{Cap, Join, Pen};
 use super::css::values;
+use super::faces::{Hand, Set};
 use super::font::{self, Glyph};
 use super::maths::{atan2, cos, floor32, sin, sqrt32};
 use super::shapes::{around, Lines, Matrix, Paint, Point, Sheet, Tile, Tracer, TURN};
@@ -255,6 +256,11 @@ pub enum Align {
 #[derive(Clone)]
 pub struct Letters {
     pub name: String,
+    /// Que famílias, que grossura e se vão inclinadas, para se ver se a página as trouxe.
+    pub families: Rc<str>,
+    pub weight: u16,
+    pub is_slanted: bool,
+    pub hand: Option<Rc<Hand>>,
     pub size: f32,
     pub is_bold: bool,
     pub align: &'static str,
@@ -270,7 +276,7 @@ pub const ALIGNS: [(&str, Align); 5] = [("start", Align::Start), ("left", Align:
 impl Letters {
     /// Lê `bold 20px Arial`. Fica como estava se não se perceber.
     pub fn read(&mut self, text: &str) {
-        let mut is_bold = false;
+        let (mut weight, mut is_slanted) = (400, false);
         for word in text.split_whitespace() {
             let low = word.to_ascii_lowercase();
             let size = low.split('/').next().unwrap_or("");
@@ -281,21 +287,48 @@ impl Letters {
                 "em" | "rem" => 16.0,
                 "%" => 0.16,
                 _ => {
-                    is_bold |= low.starts_with("bold") || low.parse::<u32>().is_ok_and(|weight| weight >= 600);
+                    is_slanted |= low == "italic" || low == "oblique";
+                    weight = if low.starts_with("bold") { 700 } else { low.parse().unwrap_or(weight) };
                     continue;
                 }
             };
             let Ok(size) = size[..size.len() - unit.len()].parse::<f32>() else { return };
             // As letras de cada computador são outras: sem o nome delas, o pedido está a meio.
             if size.is_finite() && !text.trim_end().ends_with(word) {
-                (self.name, self.size, self.is_bold) = (text.trim().to_string(), size * times, is_bold);
+                let after = word.as_ptr() as usize + word.len() - text.as_ptr() as usize;
+                (self.name, self.size, self.is_bold) = (text.trim().to_string(), size * times, weight >= 600);
+                (self.families, self.weight, self.is_slanted) = (text[after..].trim().into(), weight, is_slanted);
             }
             return;
         }
     }
 
     pub fn width(&self, text: &str) -> f32 {
-        text.chars().count() as f32 * (self.size / 2.0 + self.gap)
+        self.set().map_or_else(|| text.chars().count() as f32 * (self.size / 2.0 + self.gap), |set| set.width(text))
+    }
+
+    /// As letras da página, se forem dela.
+    fn set(&self) -> Option<Set> {
+        self.hand.clone().map(|hand| Set { hand, size: self.size, track: self.gap })
+    }
+
+    /// Quanto sobem e descem as letras, e a que distância da linha delas fica a altura pedida.
+    pub fn heights(&self) -> (f32, f32, f32) {
+        let Some((up, down, _)) = self.set().and_then(|set| set.heights()) else {
+            let base = BASES.iter().find(|(name, _)| *name == self.base).map_or(BASELINE, |found| found.1);
+            return (BASELINE * self.size, (1.0 - BASELINE) * self.size, (BASELINE - base) * self.size);
+        };
+        // Em cima, a meio e em baixo contam-se na altura que se pediu, como faz o Chromium.
+        let whole = self.size / (up + down).max(1.0);
+        let base = match self.base {
+            "top" => up * whole,
+            "hanging" => up * 0.8,
+            "middle" => (up - down) * whole / 2.0,
+            "ideographic" => -down,
+            "bottom" => -down * whole,
+            _ => 0.0,
+        };
+        (up, down, base)
     }
 }
 
@@ -340,7 +373,7 @@ impl Default for State {
             blur: 0.0,
             shift: (0.0, 0.0),
             is_smooth: true,
-            letters: Letters { name: String::from("10px sans-serif"), size: 10.0, is_bold: false, align: "start", base: "alphabetic", gap: 0.0 },
+            letters: Letters { name: String::from("10px sans-serif"), size: 10.0, families: "sans-serif".into(), weight: 400, is_slanted: false, hand: None, is_bold: false, align: "start", base: "alphabetic", gap: 0.0 },
             clip: None,
         }
     }
@@ -767,14 +800,18 @@ impl Easel {
             return;
         }
         let align = ALIGNS.iter().find(|(name, _)| *name == letters.align).map_or(Align::Start, |found| found.1);
-        let base = BASES.iter().find(|(name, _)| *name == letters.base).map_or(BASELINE, |found| found.1);
         let x = x - wide * squeeze * match align {
             Align::Start => 0.0,
             Align::Middle => 0.5,
             Align::End => 1.0,
         };
-        let y = y - base * letters.size;
+        let y = y + letters.heights().2;
         let color = if is_stroke { self.now.stroke.clone() } else { self.now.fill.clone() };
+        if let Some(set) = letters.set() {
+            let mask = self.lettered(&set, text, (x, y), squeeze, is_stroke);
+            return self.paint(mask, &color);
+        }
+        let y = y - BASELINE * letters.size;
         // Direitas e de um tamanho certo, as letras já estão prontas.
         let [a, b, c, d, _, _] = self.now.matrix.0;
         let height = letters.size * a;
@@ -822,6 +859,28 @@ impl Easel {
             trace(pen)
         };
         self.paint(mask, &color);
+    }
+
+    /// Uma linha escrita com as letras da página, que assenta em `y`.
+    fn lettered(&self, set: &Set, text: &str, (x, y): Point, squeeze: f32, is_stroke: bool) -> Option<Mask> {
+        let is_bold = self.now.letters.is_bold;
+        let [a, b, c, d, _, _] = self.now.matrix.0;
+        let limits = self.limits();
+        if b != 0.0 || c != 0.0 || a != d || squeeze != 1.0 || is_stroke || !(6.0..=120.0).contains(&(set.size * a)) {
+            let lines = set.trace(text, self.now.matrix.with(Matrix([squeeze, 0.0, 0.0, 1.0, x, y])), is_bold);
+            return Mask::of(if is_stroke { self.thick(lines) } else { lines }, false, limits);
+        }
+        // Direitas, as letras já estão prontas.
+        let (left, top, width, ink) = Set { size: set.size * a, track: set.track * a, ..set.clone() }.ink(text, is_bold)?;
+        let round = |value: f32| floor32(value.clamp(-1.0e6, 1.0e6) + 0.5) as i32;
+        let at = self.now.matrix.at((x, y));
+        let (left, top) = (left + round(at.0), top + round(at.1));
+        let (right, low) = (left + width as i32, top + (ink.len() / width) as i32);
+        let mut mask = Mask::new((limits.0.max(left), limits.1.max(top), limits.2.min(right), limits.3.min(low)))?;
+        let (skip, wide) = ((mask.x - left) as usize, mask.w as usize);
+        let rows = ink.chunks(width).skip((mask.y - top) as usize);
+        mask.dots.chunks_mut(wide).zip(rows).for_each(|(to, from)| to.copy_from_slice(&from[skip..skip + wide]));
+        Some(mask)
     }
 
     /// Uma linha de letras já desenhadas, com o canto em (x, y).

@@ -13,6 +13,7 @@ pub mod moves;
 pub mod turn;
 pub mod values;
 
+use super::faces::{Book, Hand, Kit};
 use super::html::Document;
 use super::page::colors;
 use super::selector::{Now, Path, Pseudo, Selector};
@@ -77,6 +78,8 @@ pub struct Sheet {
     layers: Vec<String>,
     /// As animações que descreve.
     frames: Vec<Frames>,
+    /// As letras que apresenta, e a condição de cada uma.
+    kits: Vec<(Kit, Option<u32>)>,
     /// As variáveis que valem na página toda antes de alguém lhes mexer.
     initial: Vec<(Rc<str>, Rc<str>)>,
 }
@@ -285,7 +288,17 @@ impl Sheet {
                 self.frames(text, rest.trim_matches(['"', '\'']), from, to, scope);
                 return;
             }
-            // As letras próprias e o papel não se usam.
+            "font-face" => {
+                let first = self.declarations.len();
+                self.declare(text, from, to, deeper);
+                let read = |span: Span| &text[span.0 as usize..span.1 as usize];
+                let find = |name: &str| self.declarations[first..].iter().rev().find(|one| read(one.name) == name).map(|one| read(one.value));
+                let kit = kit(find, &self.base);
+                self.declarations.truncate(first);
+                self.kits.extend(kit.map(|kit| (kit, scope.condition)));
+                return;
+            }
+            // O papel não se usa.
             _ => return,
         };
         match scope.parent {
@@ -623,6 +636,8 @@ pub struct Styles {
     /// A página traz estilos dela.
     pub is_dressed: bool,
     moves: Moves,
+    /// As letras que a página trouxe.
+    pub book: Book,
 }
 
 fn sum(text: &str) -> u64 {
@@ -636,6 +651,44 @@ pub fn wanted(document: &Document, node: usize) -> Option<&str> {
     let is_sheet = kinds.split_ascii_whitespace().any(|kind| kind.eq_ignore_ascii_case("stylesheet")) && !kinds.to_ascii_lowercase().contains("alternate");
     let is_off = element.attribute("disabled").is_some();
     element.attribute("href").map(str::trim).filter(|link| is_sheet && !is_off && !link.is_empty())
+}
+
+/// O que diz um `@font-face`. Nada se não trouxer um ficheiro que se saiba abrir.
+fn kit<'a>(find: impl Fn(&str) -> Option<&'a str>, base: &Rc<str>) -> Option<Kit> {
+    let family = find("font-family")?.trim_matches(['"', '\'']).to_lowercase();
+    let weigh = |word: &str| match word {
+        "normal" => Some(400.0),
+        "bold" => Some(700.0),
+        _ => word.parse::<f32>().ok(),
+    };
+    let weights: Vec<f32> = find("font-weight").unwrap_or("").split_ascii_whitespace().filter_map(weigh).collect();
+    let weight = (weights.first().copied().unwrap_or(400.0), weights.last().copied().unwrap_or(400.0));
+    let mut links = Vec::new();
+    for source in parts(find("src")?, b',') {
+        let mut link = None;
+        let mut is_known = true;
+        for word in words(source) {
+            match function(word) {
+                Some(("url", _)) => link = look::url(word),
+                Some(("format", kind)) => is_known = matches!(kind.trim_matches(['"', '\'']), "woff2" | "woff" | "truetype" | "opentype" | "woff2-variations" | "woff-variations" | "truetype-variations" | "opentype-variations"),
+                _ => {}
+            }
+        }
+        let Some(link) = link.filter(|link| is_known && !link.is_empty()) else { continue };
+        // Os que só o Internet Explorer percebia, e as letras que eram desenhos.
+        let name = link.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+        if !name.ends_with(".eot") && !name.ends_with(".svg") {
+            links.push((base.clone(), Rc::from(link)));
+        }
+    }
+    let range = |one: &str| {
+        let (from, to) = one.trim().strip_prefix(['U', 'u'])?.strip_prefix('+')?.split_once('-').unwrap_or((&one.trim()[2..], ""));
+        let read = |text: &str, any: &str| u32::from_str_radix(&text.replace('?', any), 16).ok();
+        Some((read(from, "0")?, read(if to.is_empty() { from } else { to }, "F")?))
+    };
+    let ranges = find("unicode-range").map_or(Vec::new(), |list| list.split(',').filter_map(range).collect());
+    let is_slanted = find("font-style").is_some_and(|way| way.starts_with("italic") || way.starts_with("oblique"));
+    (!links.is_empty() && !family.is_empty()).then(|| Kit { family, weight, is_slanted, links, ranges })
 }
 
 /// O que mudou numa página onde há coisas a mexer-se.
@@ -710,6 +763,9 @@ impl Styles {
         }
         let first = self.sheets.len();
         self.sheets.extend(now.into_iter().map(|(_, sheet, _)| sheet));
+        let kits = self.sheets.iter().flat_map(|sheet| sheet.kits.iter().filter(|(_, condition)| sheet.applies(*condition, &view)));
+        let kits = kits.map(|(kit, _)| kit.clone()).collect();
+        self.book.set(kits);
         self.arrange(first);
     }
 
@@ -934,6 +990,12 @@ impl Styles {
         }
     }
 
+    /// As letras que estas famílias dão. Nada se forem as do vibeOS, sem mais nada.
+    fn hand(&self, letters: &Letters) -> Option<Rc<Hand>> {
+        let found = self.book.hand(&letters.families, letters.weight, letters.is_slanted);
+        found.or_else(|| (letters.track != 0.0).then(|| self.book.plain.clone()))
+    }
+
     /// Os passos de uma animação, para uma etiqueta que sem ela tem este aspeto.
     fn tracks(&self, name: &str, aim: &Look, view: &View, root: f32) -> Vec<Track> {
         let mut all = self.sheets.iter().rev().flat_map(|sheet| sheet.frames.iter().rev().map(move |frames| (sheet, frames)));
@@ -1069,6 +1131,7 @@ impl Styles {
             }
         }
         look.is_dressed &= usual < all.len();
+        look.letters.hand = self.hand(&look.letters);
         look.finish(Some(parent));
         look
     }
@@ -1078,7 +1141,7 @@ impl Styles {
 fn is_passed(name: &str) -> bool {
     matches!(
         name,
-        "color" | "font" | "font-size" | "font-weight" | "font-style" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
+        "color" | "font" | "font-size" | "font-weight" | "font-style" | "font-family" | "letter-spacing" | "line-height" | "text-align" | "text-transform" | "text-indent" | "white-space"
             | "word-break" | "visibility" | "list-style" | "list-style-type" | "border-collapse" | "border-spacing"
     )
 }

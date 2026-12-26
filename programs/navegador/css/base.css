@@ -32,7 +32,7 @@ ul ul, ol ul { list-style-type: circle }
 ul ul, ul ol, ol ul, ol ol { margin: 0 }
 dd { margin-left: 40px }
 pre, listing, xmp { white-space: pre; margin: 1em 0 }
-code, kbd, samp, tt, pre { font-size: .8125em }
+code, kbd, samp, tt, pre { font-size: .8125em; font-family: monospace }
 pre code, pre kbd, pre samp, code code { font-size: 1em }
 small { font-size: smaller }
 big { font-size: larger }
@@ -47,7 +47,7 @@ q::after { content: close-quote }
 a:link { color: #0000ee; text-decoration: underline; cursor: pointer }
 label { cursor: default }
 fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
-input, textarea, select, button { font-size: 13.3333px; font-weight: 400; color: black; text-align: start; line-height: normal; text-indent: 0; text-transform: none; box-sizing: border-box; white-space: nowrap }
+input, textarea, select, button { font-size: 13.3333px; font-family: sans-serif; letter-spacing: 0; font-weight: 400; color: black; text-align: start; line-height: normal; text-indent: 0; text-transform: none; box-sizing: border-box; white-space: nowrap }
 button { white-space: normal }
 input, textarea { padding: 1px 2px; border: 1px solid #767676; background-color: white }
 select { padding: 1px 4px; border: 1px solid #767676; background-color: white; border-radius: 3px }

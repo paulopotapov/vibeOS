@@ -38,6 +38,8 @@ mod layout;
 mod line;
 #[path = "navegador/easel.rs"]
 mod easel;
+#[path = "navegador/faces/mod.rs"]
+mod faces;
 #[path = "../src/font.rs"]
 #[allow(dead_code)]
 mod font;
@@ -390,6 +392,8 @@ struct Browser {
     said: String,
     /// As últimas folhas de estilo, e de onde vieram.
     sheets: Vec<(String, Rc<Sheet>)>,
+    /// As letras que os sites trouxeram, por endereço.
+    faces: Vec<(String, Rc<faces::Face>)>,
 }
 
 /// O que fazer a seguir a um clique ou a uma tecla.
@@ -608,6 +612,7 @@ impl Browser {
             visits: 0,
             said: String::new(),
             sheets: Vec::new(),
+            faces: Vec::new(),
         };
         browser.page = browser.build(Place::Home, HOME);
         browser
@@ -1591,7 +1596,8 @@ impl Browser {
             }
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
-            let is_loading = !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
+            let next_face = self.page.styles.book.next();
+            let is_loading = next_face.is_some() || !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
             let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()) })) else {
                 if !self.is_felt {
@@ -1612,6 +1618,8 @@ impl Browser {
                     self.is_old = false;
                     self.draw();
                     drawn = system::time();
+                } else if let Some(key) = next_face {
+                    self.load_face(key);
                 } else if self.page.waiting.is_empty() && is_loading {
                     self.load_backdrop();
                     self.is_old = true;

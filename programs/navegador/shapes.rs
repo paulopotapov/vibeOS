@@ -590,11 +590,16 @@ pub struct Sheet {
 
 impl Sheet {
     /// Diz a `paint` quanto se tapa de cada ponto dentro destas linhas, de 0 a 1.
-    pub fn cover(&self, lines: &Lines, is_even_odd: bool, mut paint: impl FnMut(usize, usize, f32)) {
-        let fine = FINE as f32;
+    pub fn cover(&self, lines: &Lines, is_even_odd: bool, paint: impl FnMut(usize, usize, f32)) {
+        self.cover_finely(lines, is_even_odd, FINE, paint);
+    }
+
+    /// O mesmo, com cada linha partida em tantas como `count`.
+    pub fn cover_finely(&self, lines: &Lines, is_even_odd: bool, count: usize, mut paint: impl FnMut(usize, usize, f32)) {
+        let fine = count as f32;
         // Cada lado, de cima para baixo: onde começa e acaba, em linhas finas, e onde está.
         let mut sides: Vec<(i32, i32, f32, f32, i32)> = Vec::new();
-        let last = (self.height * FINE) as i32;
+        let last = (self.height * count) as i32;
         for (points, _) in &lines.0 {
             for at in 0..points.len() {
                 let (p, q) = (points[at], points[(at + 1) % points.len()]);
@@ -609,14 +614,14 @@ impl Sheet {
             }
         }
         sides.sort_unstable_by_key(|side| side.0);
-        let Some(first) = sides.first().map(|side| side.0 / FINE as i32) else { return };
+        let Some(first) = sides.first().map(|side| side.0 / count as i32) else { return };
         let mut next = 0;
         let mut active: Vec<(i32, f32, f32, i32)> = Vec::new();
         let mut row = alloc::vec![0.0f32; self.width + 1];
         let width = self.width as f32;
         for y in first..self.height as i32 {
             let (mut low, mut high) = (self.width, 0);
-            for line in y * FINE as i32..(y + 1) * FINE as i32 {
+            for line in y * count as i32..(y + 1) * count as i32 {
                 active.retain(|side| side.0 > line);
                 while let Some(side) = sides.get(next).filter(|side| side.0 <= line) {
                     active.push((side.1, side.2, side.3, side.4));

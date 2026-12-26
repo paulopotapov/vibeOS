@@ -9,7 +9,7 @@ use core::cell::RefCell;
 
 use super::css::look::{Cap, Join};
 use super::dom::{node_of, world, wrap};
-use super::easel::{self, Color, Easel, Fade, Path, Pattern, State, Step, Way, ALIGNS, BASELINE, BASES, MODES};
+use super::easel::{self, Color, Easel, Fade, Path, Pattern, State, Step, Way, ALIGNS, BASES, MODES};
 use super::js::library::Methods;
 use super::js::machine::{Call, Machine};
 use super::js::value::*;
@@ -178,11 +178,19 @@ fn draw(machine: &mut Machine, call: &Call) -> Answer {
     Ok(Value::Undefined)
 }
 
+/// Vê se as letras que o pincel quer são das que a página trouxe. As que ainda não chegaram
+/// ficam pedidas.
+fn find_letters(machine: &mut Machine, canvas: &Canvas) {
+    let letters = &mut canvas.borrow_mut().now.letters;
+    letters.hand = world(machine).styles.book.hand(&letters.families, letters.weight, letters.is_slanted);
+}
+
 fn write(machine: &mut Machine, call: &Call, is_stroke: bool) -> Answer {
     // Uma linha é uma linha: o que a partia passa a espaço.
     let text = machine.text_argument(call, 0)?.show().replace(['\n', '\r', '\t', '\u{c}'], " ");
     let widest = if call.count > 3 && !matches!(machine.argument(call, 3), Value::Undefined) { Some(machine.number_argument(call, 3)? as f32) } else { None };
     let canvas = this(machine, call)?;
+    find_letters(machine, &canvas);
     if let Some([x, y]) = floats_from(machine, call, 1)? {
         world(machine).is_wet = true;
         canvas.borrow_mut().write(&text, (x, y), widest, is_stroke);
@@ -609,13 +617,27 @@ pub const BRIDGE: Methods<'static> = &[
         let numbers = canvas.borrow().now.matrix.0.iter().map(|value| f64::from(*value).into()).collect();
         Ok(machine.list(numbers).into())
     }),
-    // A largura de um texto, a altura das letras e onde elas ficam em relação à linha.
+    // Se há letras por chegar. As que o texto dado usa, se houver algum, passam a fazer falta.
+    ("missing", 2, |machine, call| {
+        let mut letters = Easel::new(1, 1).now.letters;
+        letters.read(&machine.text_argument(call, 0)?.show());
+        let text = machine.text_argument(call, 1)?.show();
+        let page = world(machine);
+        page.settle();
+        if let Some(hand) = page.styles.book.hand(&letters.families, letters.weight, letters.is_slanted).filter(|_| call.count > 1) {
+            hand.line(&text, letters.size, 0.0);
+        }
+        Ok(page.styles.book.next().is_some().into())
+    }),
+    // A largura de um texto, quanto sobem e descem as letras dele, e a que distância da linha
+    // delas fica a altura pedida.
     ("measure", 2, |machine, call| {
         let Some(canvas) = held::<Canvas>(machine, &machine.argument(call, 0)) else { return Ok(Value::Null) };
         let text = machine.text_argument(call, 1)?.show();
+        find_letters(machine, &canvas);
         let letters = canvas.borrow().now.letters.clone();
-        let base = BASES.iter().find(|(name, _)| *name == letters.base).map_or(BASELINE, |found| found.1);
-        let numbers = [letters.width(&text), letters.size, base].map(|value| number(value).into());
+        let (up, down, base) = letters.heights();
+        let numbers = [letters.width(&text), letters.size, up, down, base].map(|value| number(value).into());
         Ok(machine.list(numbers.into()).into())
     }),
     ("dots", 5, |machine, call| {

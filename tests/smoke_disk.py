@@ -22,7 +22,7 @@ def disk(path: Path) -> tuple[str, ...]:
 def new_disk(folder: Path, name: str) -> Path:
     path = folder / name
     with path.open("wb") as file:
-        file.truncate(8 << 20)
+        file.truncate(10 << 20)
     return path
 
 

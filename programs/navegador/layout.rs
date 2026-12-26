@@ -14,6 +14,7 @@ use super::css::look::{Align, Display, Level, Line, Look, Overflow, Position, Si
 use super::css::values::{fade, over, Length};
 use super::css::{dots, measure, View};
 use super::html::Document;
+use super::maths::floor32;
 use super::bend::Bend;
 use super::page::{self, colors, is_space, Area, Dress, Field, Hold, Item, Kind, Layout, Panel, Pin};
 
@@ -577,13 +578,18 @@ impl<'a> Layouter<'a> {
         let color = self.ink(look.letters.color);
         match mark {
             Marker::Dot => {
-                let area = Area { x: left - size * 3 / 4, y: line - size * 3 / 16, w: (size / 8).max(1), h: 0 };
+                // As contas do Chromium, que as faz pela altura das letras.
+                let above = dots(look.letters.heights().0);
+                let small = above * 2 / 3;
+                let radius = ((small + 1) / 4).max(1);
+                let area = Area { x: left - small - 8 + radius, y: line - above + 3 * (above - small) / 2 + radius, w: radius, h: 0 };
                 whole.items.push(self.item(area, None, node, Kind::Dot(color)));
             }
             Marker::Text(text) => {
-                let w = page::width(text, size);
-                let kind = Kind::Text { text: text.clone(), size, bold: false, color, struck: false, under: false };
-                whole.items.push(self.item(Area { x: left - size / 4 - w, y: line - size * 3 / 4, w, h: size }, None, node, kind));
+                let w = dots(look.letters.width(text));
+                let space = look.letters.set().map_or(size / 4, |set| dots(set.width(" ")));
+                let kind = Kind::Text { text: text.clone(), size, bold: false, color, struck: false, under: false, set: look.letters.set() };
+                whole.items.push(self.item(Area { x: left - space - w, y: line - size * 3 / 4, w, h: size }, None, node, kind));
             }
         }
     }
@@ -670,7 +676,7 @@ impl<'a> Layouter<'a> {
             }
             Field::Submit | Field::Button => {
                 let label = cased_label(self.document, shape);
-                (page::width(&label, size), line)
+                (whole(shape.look.letters.width(&label)), line)
             }
         }
     }
@@ -678,6 +684,7 @@ impl<'a> Layouter<'a> {
     fn dress(&self, look: &Look, edges: &Edges, width: i32, is_plain: bool) -> Dress {
         Dress {
             size: letter_size(look),
+            set: look.letters.set(),
             bold: look.letters.weight >= 600,
             color: self.ink(look.letters.color),
             padding: [0, 1, 2, 3].map(|side| edges.side(side)),
@@ -956,77 +963,78 @@ impl<'a> Layouter<'a> {
 
     fn line_sizes(&self, bits: &[Bit]) -> (i32, i32) {
         // A palavra que se está a medir, a linha, e o que está encostado aos lados.
-        let (mut least, mut most, mut word, mut line, mut aside) = (0, 0, 0, 0, 0);
-        let mut space = 0;
+        let (mut least, mut most, mut word, mut line, mut aside) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0);
+        let mut space = 0.0;
         macro_rules! end_word {
             () => {
                 least = least.max(word);
-                word = 0;
+                word = 0.0;
             };
         }
         for bit in bits {
             match bit {
                 Bit::Text { text, look, .. } => {
-                    let step = letter_size(look) / 2;
                     let letters = &look.letters;
+                    let step = letters.width(" ");
                     let text = cased(text, letters.case);
                     for (number, row) in text.split(|letter| letters.keeps_lines && letter == '\n').enumerate() {
                         if number > 0 {
                             end_word!();
-                            (most, line, space) = (most.max(line), 0, 0);
+                            (most, line, space) = (most.max(line), 0.0, 0.0);
                         }
                         if letters.keeps_spaces {
-                            let w = row.chars().map(|letter| if letter == '\t' { 4 } else { 1 }).sum::<i32>() * step;
+                            let row = row.replace('\t', "    ");
+                            let w = letters.width(&row);
                             line += w;
-                            word += if letters.wraps { row.split(' ').map(|word| word.chars().count() as i32 * step).max().unwrap_or(0) } else { w };
+                            word += if letters.wraps { row.split(' ').map(|word| letters.width(word)).fold(0.0, f32::max) } else { w };
                             continue;
                         }
-                        if row.starts_with(is_space) && line > 0 {
+                        if row.starts_with(is_space) && line > 0.0 {
                             space = step;
                         }
                         for one in row.split(is_space).filter(|word| !word.is_empty()) {
-                            if space > 0 && letters.wraps {
+                            if space > 0.0 && letters.wraps {
                                 end_word!();
                             }
-                            let w = one.chars().count() as i32 * step;
+                            let w = letters.width(one);
                             line += space + w;
                             word += if letters.wraps { w } else { space + w };
                             space = step;
                         }
                         if !row.ends_with(is_space) && !row.is_empty() {
-                            space = 0;
+                            space = 0.0;
                         }
                     }
                 }
                 Bit::Open { look, .. } | Bit::Close { look } => {
                     let side = if matches!(bit, Bit::Open { .. }) { 3 } else { 1 };
                     let extra = dots(look.margin[side].or_zero(0.0) + look.padding[side].or_zero(0.0) + look.edge(side));
-                    line += extra;
-                    word += extra;
+                    line += extra as f32;
+                    word += extra as f32;
                 }
                 Bit::Box(shape) if shape.look.is_away() => {}
                 Bit::Box(shape) => {
                     let (small, large) = self.outer_sizes(shape);
                     if shape.look.float != Side::None {
-                        least = least.max(small);
+                        least = least.max(small as f32);
                         aside += large;
                         continue;
                     }
                     end_word!();
-                    least = least.max(small);
-                    line += space + large;
-                    space = 0;
+                    least = least.max(small as f32);
+                    line += space + large as f32;
+                    space = 0.0;
                 }
                 Bit::Break { .. } => {
                     end_word!();
-                    (most, line, space) = (most.max(line), 0, 0);
+                    (most, line, space) = (most.max(line), 0.0, 0.0);
                 }
                 Bit::Chance => {
                     end_word!();
                 }
             }
         }
-        (least.max(word), most.max(line) + aside)
+        (whole(least.max(word)), whole(most.max(line)) + aside)
     }
 
     /// Uma caixa que tem de ficar com esta altura.
@@ -2016,12 +2024,26 @@ impl<'b> Table<'b> {
     }
 }
 
-/// Um bocado da linha que se está a encher.
+/// O espaço inteiro onde isto cabe.
+fn whole(width: f32) -> i32 {
+    -(floor32(SLACK - width) as i32)
+}
+
+/// O ponto onde se põe o que fica a meio de dois.
+fn put(x: f32) -> i32 {
+    floor32(x + 0.49) as i32
+}
+
+/// O que as contas com partes de um ponto se podem enganar.
+const SLACK: f32 = 0.02;
+
+/// Um bocado da linha que se está a encher. As letras medem partes de um ponto, e só se
+/// arredondam no fim.
 struct Run<'b> {
     /// O espaço antes dele, e se a linha pode mudar aí.
-    gap: i32,
+    gap: f32,
     can_break: bool,
-    w: i32,
+    w: f32,
     what: What<'b>,
 }
 
@@ -2051,9 +2073,9 @@ struct Liner<'s, 'f, 'b> {
     out: Fragment<'b>,
     y: i32,
     runs: Vec<Run<'b>>,
-    used: i32,
+    used: f32,
     /// Há um espaço por pôr antes da próxima palavra: quanto mede, e se a linha pode mudar aí.
-    space: Option<(i32, bool)>,
+    space: Option<(f32, bool)>,
     /// A linha pode mudar aqui, mesmo sem espaço.
     chance: bool,
     /// As etiquetas com fundo que vêm da linha de cima.
@@ -2064,6 +2086,8 @@ struct Liner<'s, 'f, 'b> {
     is_first: bool,
     /// O que falta às linhas de cima para um ponto inteiro.
     part: f32,
+    /// Onde acaba ao certo o último texto que se pôs nesta linha.
+    end: Option<f32>,
 }
 
 impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
@@ -2076,7 +2100,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
             out: Fragment { is_empty: true, ..Fragment::default() },
             y: 0,
             runs: Vec::new(),
-            used: 0,
+            used: 0.0,
             space: None,
             chance: false,
             open: Vec::new(),
@@ -2084,6 +2108,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
             before: "\n",
             is_first: true,
             part: 0.0,
+            end: None,
         }
     }
 
@@ -2114,10 +2139,10 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         (left - x, right - x)
     }
 
-    fn room(&self) -> i32 {
+    fn room(&self) -> f32 {
         let (left, right) = self.bounds();
         let indent = if self.is_first { measure(&self.look.letters.indent, Some(self.width)).unwrap_or(0) } else { 0 };
-        right - left - indent.clamp(-10_000, 10_000)
+        (right - left - indent.clamp(-10_000, 10_000)) as f32
     }
 
     fn has_solid(&self) -> bool {
@@ -2126,7 +2151,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
 
     fn text(&mut self, text: &'b str, look: &'b Rc<Look>, node: usize, link: Option<usize>) {
         let letters = &look.letters;
-        let step = letter_size(look) / 2;
+        let step = letters.width(" ");
         let text = cased(text, letters.case);
         for (number, row) in text.split(|letter| letters.keeps_lines && letter == '\n').enumerate() {
             if number > 0 {
@@ -2150,7 +2175,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
                 continue;
             }
             // Um espaço logo depois de outro, ainda que entre os dois comece uma etiqueta, não conta.
-            let is_doubled = || self.runs.iter().rev().take_while(|run| !matches!(run.what, What::Text { .. } | What::Box { .. })).any(|run| run.gap > 0);
+            let is_doubled = || self.runs.iter().rev().take_while(|run| !matches!(run.what, What::Text { .. } | What::Box { .. })).any(|run| run.gap > 0.0);
             if row.starts_with(is_space) && !is_doubled() {
                 self.space = self.space.or(Some((step, letters.wraps)));
             }
@@ -2166,36 +2191,35 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
 
     /// Junta uma palavra à linha, ou começa outra se já não couber.
     fn word(&mut self, word: &str, look: &'b Rc<Look>, node: usize, link: Option<usize>) {
-        let size = letter_size(look);
-        let step = size / 2;
         let letters = &look.letters;
-        if step == 0 {
+        if letter_size(look) < 2 {
             return;
         }
         let mut rest = word;
         while !rest.is_empty() {
             let has_solid = self.has_solid();
             let (gap, can_break) = self.next_gap(has_solid, letters.wraps);
-            let count = rest.chars().count() as i32;
-            let room = self.room() - self.used - gap;
-            let mut taken = count;
+            let room = self.room() - self.used - gap + SLACK;
+            let mut w = letters.width(rest);
+            let mut end = rest.len();
             // Um texto que não se parte sai pela borda, mas o dos programas parte-se à força.
-            if count * step > room && (letters.wraps || letters.keeps_spaces) {
+            if w > room && (letters.wraps || letters.keeps_spaces) {
                 if has_solid && self.wrap(can_break) {
                     continue;
                 }
-                if !has_solid && self.go_below(count * step) {
+                if !has_solid && self.go_below(w) {
                     continue;
                 }
                 // Uma palavra maior do que a linha parte-se onde for preciso.
-                taken = count.min((room / step).max(1));
-                if letters.wraps && !letters.breaks && has_solid && room < step {
+                let fitting = letters.fitting(rest, room);
+                if letters.wraps && !letters.breaks && has_solid && fitting == 0 {
                     self.end_line("");
                     continue;
                 }
+                end = rest.char_indices().nth(fitting.max(1)).map_or(rest.len(), |(at, _)| at);
+                w = letters.width(&rest[..end]);
             }
-            let end = rest.char_indices().nth(taken as usize).map_or(rest.len(), |(at, _)| at);
-            self.push(Run { gap, can_break, w: taken * step, what: What::Text { text: rest[..end].to_string(), look, node, link } });
+            self.push(Run { gap, can_break, w, what: What::Text { text: rest[..end].to_string(), look, node, link } });
             rest = &rest[end..];
             if !rest.is_empty() {
                 self.end_line("");
@@ -2204,10 +2228,10 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
     }
 
     /// O espaço antes do que vem a seguir, e se a linha pode mudar aí.
-    fn next_gap(&self, has_solid: bool, wraps: bool) -> (i32, bool) {
+    fn next_gap(&self, has_solid: bool, wraps: bool) -> (f32, bool) {
         match self.space {
             Some((gap, can_break)) if has_solid => (gap, can_break),
-            _ => (0, has_solid && self.chance && wraps),
+            _ => (0.0, has_solid && self.chance && wraps),
         }
     }
 
@@ -2233,16 +2257,16 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let space = self.space;
         self.end_line(" ");
         self.space = space;
-        (tail[0].gap, tail[0].can_break) = (0, false);
+        (tail[0].gap, tail[0].can_break) = (0.0, false);
         self.used = tail.iter().map(|run| run.gap + run.w).sum();
         self.runs = tail;
         true
     }
 
     /// Se é o que está encostado aos lados que tira o espaço, desce até haver mais.
-    fn go_below(&mut self, needed: i32) -> bool {
+    fn go_below(&mut self, needed: f32) -> bool {
         let (left, right) = self.bounds();
-        if right - left >= self.width || right - left - self.used >= needed {
+        if right - left >= self.width || (right - left) as f32 - self.used + SLACK >= needed {
             return false;
         }
         let Some(next) = self.stream.floats.next(self.stream.y + self.y) else { return false };
@@ -2253,12 +2277,12 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
     fn edge(&mut self, node: usize, look: &'b Rc<Look>, is_start: bool) {
         let side = if is_start { 3 } else { 1 };
         let whole = self.width as f32;
-        let w = dots(look.margin[side].or_zero(whole) + look.padding[side].or_zero(whole) + look.edge(side));
+        let w = dots(look.margin[side].or_zero(whole) + look.padding[side].or_zero(whole) + look.edge(side)) as f32;
         let what = if is_start { What::Open { node, look } } else { What::Close { look } };
-        if !is_start || w == 0 && self.space.is_none() {
+        if !is_start || w == 0.0 && self.space.is_none() {
             // O espaço fica para a palavra a seguir.
             let (space, chance) = (self.space, self.chance);
-            self.push(Run { gap: 0, can_break: false, w, what });
+            self.push(Run { gap: 0.0, can_break: false, w, what });
             (self.space, self.chance) = (space, chance);
             return;
         }
@@ -2271,8 +2295,8 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let look = &shape.look;
         if look.is_away() {
             let (left, _) = self.bounds();
-            let space = self.space.filter(|_| self.has_solid()).map_or(0, |(space, _)| space);
-            self.out.away.push(Away { shape, x: left + self.used + space, y: self.y });
+            let space = self.space.filter(|_| self.has_solid()).map_or(0.0, |(space, _)| space);
+            self.out.away.push(Away { shape, x: left + put(self.used + space), y: self.y });
             return;
         }
         if look.float != Side::None {
@@ -2281,7 +2305,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let room = Room { width: self.width, shrinks: true, ..Room::default() };
         let one = self.layouter.block(shape, &room, None);
         let margin = margins(look, self.width);
-        let w = one.w + margin[1] + margin[3];
+        let w = (one.w + margin[1] + margin[3]) as f32;
         // As de um ponto só servem para contar quem passa.
         if one.w <= 2 && one.h <= 2 && matches!(shape.content, Content::Picture(_)) {
             return;
@@ -2290,7 +2314,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
             let has_solid = self.has_solid();
             self.chance |= has_solid;
             let (gap, can_break) = self.next_gap(has_solid, self.look.letters.wraps);
-            if self.used + gap + w > self.room() && self.look.letters.wraps && (has_solid && self.wrap(can_break) || !has_solid && self.go_below(w)) {
+            if self.used + gap + w > self.room() + SLACK && self.look.letters.wraps && (has_solid && self.wrap(can_break) || !has_solid && self.go_below(w)) {
                 continue;
             }
             self.push(Run { gap, can_break, w, what: What::Box { shape, one, margin } });
@@ -2308,7 +2332,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let one = self.layouter.block(shape, &Room { width: self.width, shrinks: true, ..Room::default() }, None);
         let margin = margins(look, self.width);
         let (w, h) = (one.w + margin[1] + margin[3], one.h + margin[0] + margin[2]);
-        if self.has_solid() && self.used + w > self.room() {
+        if self.has_solid() && self.used + w as f32 > self.room() + SLACK {
             return self.waiting.push(shape);
         }
         let mut y = self.y + self.stream.y;
@@ -2357,7 +2381,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
     /// Passa a linha para a página, com as letras todas assentes na mesma linha.
     fn finish_line(&mut self) {
         let runs = core::mem::take(&mut self.runs);
-        self.used = 0;
+        (self.used, self.end) = (0.0, None);
         if !runs.iter().any(|run| run.what.is_solid()) {
             // Uma etiqueta vazia continua aberta, e um sítio com nome fica aqui.
             for run in &runs {
@@ -2369,22 +2393,27 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let (left, right) = self.bounds();
         let indent = if self.is_first { measure(&self.look.letters.indent, Some(self.width)).unwrap_or(0).clamp(-10_000, 10_000) } else { 0 };
         self.is_first = false;
-        let total: i32 = runs.iter().map(|run| run.gap + run.w).sum::<i32>() + indent;
-        let free = (right - left - total).max(0);
-        let start = left + indent + match self.look.letters.align {
-            TextAlign::Start => 0,
-            TextAlign::Center | TextAlign::AllCenter => free / 2,
+        let total = runs.iter().map(|run| run.gap + run.w).sum::<f32>() + indent as f32;
+        let free = ((right - left) as f32 - total).max(0.0);
+        let start = (left + indent) as f32 + match self.look.letters.align {
+            TextAlign::Start => 0.0,
+            TextAlign::Center | TextAlign::AllCenter => free / 2.0,
             TextAlign::End => free,
         };
         // Quanto cada um sobe e desce a partir da linha onde assentam as letras.
         let of_text = |look: &Look| {
             let (size, line) = (look.letters.size, look.letters.line());
-            let above = (line - size) / 2.0 + size * 0.75;
+            let (up, down) = look.letters.heights();
+            // As letras das páginas assentam sempre num ponto inteiro.
+            let space = (line - up - down) / 2.0;
+            let above = up + if look.letters.hand.is_some() { floor32(space) } else { space };
             let raise = match look.vertical {
                 _ if look.display != Display::Inline => 0.0,
                 Level::Super => size * 0.4,
                 Level::Sub => size * -0.2,
                 Level::Raised(points) => points,
+                // A meio da altura de um x das letras de fora.
+                Level::Middle => self.look.letters.size / 4.0 + line / 2.0 - above,
                 _ => 0.0,
             };
             (above + raise, line - above - raise, raise)
@@ -2436,30 +2465,31 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         self.out.is_empty = false;
         // Primeiro os fundos, para as letras ficarem por cima deles.
         let mut x = start;
-        let mut open: Vec<(usize, &'b Rc<Look>, i32)> = self.open.iter().map(|(node, look)| (*node, *look, start)).collect();
+        let mut open: Vec<(usize, &'b Rc<Look>, i32)> = self.open.iter().map(|(node, look)| (*node, *look, put(start))).collect();
         let mut panels: Vec<(usize, &'b Rc<Look>, i32, i32, bool)> = Vec::new();
         for run in &runs {
             x += run.gap;
             match &run.what {
-                What::Open { node, look } => open.push((*node, look, x + dots(look.margin[3].or_zero(0.0)))),
+                What::Open { node, look } => open.push((*node, look, put(x) + dots(look.margin[3].or_zero(0.0)))),
                 What::Close { look } => {
                     if let Some((node, _, from)) = open.pop() {
-                        panels.push((node, look, from, x + run.w - dots(look.margin[1].or_zero(0.0)), true));
+                        panels.push((node, look, from, put(x + run.w) - dots(look.margin[1].or_zero(0.0)), true));
                     }
                 }
                 _ => {}
             }
             x += run.w;
         }
-        panels.extend(open.iter().map(|(node, look, from)| (*node, *look, *from, x, false)));
+        panels.extend(open.iter().map(|(node, look, from)| (*node, *look, *from, put(x), false)));
         for (node, look, from, to, _) in panels.into_iter().rev() {
             if !boxes::is_drawn(look) && look.backdrop.is_none() && look.gradient.is_none() {
                 continue;
             }
             let edges = Edges::new(look, self.width);
             let size = look.letters.size;
-            let top = line - dots(size * 0.85) - edges.side(0);
-            let h = dots(size * 1.15) + edges.down();
+            let (up, down) = look.letters.set().and_then(|set| set.heights()).map_or((size * 0.85, size * 0.3), |(up, down, _)| (up, down));
+            let top = line - dots(up) - edges.side(0);
+            let h = dots(up + down) + edges.down();
             if let Some(panel) = layouter.panel(look, &edges, to - from) {
                 self.out.items.push(layouter.item(Area { x: from, y: top, w: to - from, h }, None, node, panel));
             }
@@ -2467,7 +2497,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let mut x = start;
         for (run, up) in runs.into_iter().zip(sits) {
             x += run.gap;
-            self.follow(&run, x);
+            self.follow(&run, put(x));
             let w = run.w;
             match run.what {
                 What::Text { text, look, node, link } => {
@@ -2484,7 +2514,8 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
                         _ => line - up,
                     };
                     one.items.iter_mut().for_each(|item| if item.y < item.h.max(1) && item.before == "\n" { item.before = self.before });
-                    self.out.take(one, x + margin[3], y + margin[0]);
+                    self.end = None;
+                    self.out.take(one, put(x) + margin[3], y + margin[0]);
                 }
                 _ => {}
             }
@@ -2496,7 +2527,7 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
     }
 
     /// Junta letras à página, ou ao texto que lá está se for a continuação dele.
-    fn write(&mut self, text: String, look: &Look, node: usize, link: Option<usize>, (x, y, w, size): (i32, i32, i32, i32), gap: i32) {
+    fn write(&mut self, text: String, look: &Look, node: usize, link: Option<usize>, (x, y, w, size): (f32, i32, f32, i32), gap: f32) {
         let letters = &look.letters;
         let layouter = self.layouter;
         if !letters.is_visible || layouter.fade.get() <= 0.02 || size < 4 || letters.color >> 24 == 0 {
@@ -2510,19 +2541,23 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
         let color = layouter.ink(letters.color);
         layouter.behind.set(behind);
         let (bold, struck, under) = (letters.weight >= 600, letters.is_struck, letters.is_under);
-        if let Some(Item { x: before, y: other_y, w: other_w, node: other_link, source, kind: Kind::Text { text: old, size: other, bold: was_bold, color: old_color, struck: was_struck, under: was_under }, bend: 0, .. }) = self.out.items.last_mut() {
-            let is_same = (*other_y, *other_link, *source, *other, *was_bold, *old_color, *was_struck, *was_under) == (y, link, node, size, bold, color, struck, under);
-            if is_same && *before + *other_w + gap == x && (gap == 0 || gap == size / 2) {
-                if gap > 0 {
+        if let Some(Item { x: before, y: other_y, w: other_w, node: other_link, source, kind: Kind::Text { text: old, size: other, bold: was_bold, color: old_color, struck: was_struck, under: was_under, set: old_set }, bend: 0, .. }) = self.out.items.last_mut() {
+            let is_same = (*other_y, *other_link, *source, *other, *was_bold, *old_color, *was_struck, *was_under) == (y, link, node, size, bold, color, struck, under) && *old_set == letters.set();
+            let is_near = |a: f32, b: f32| (a - b).abs() < SLACK;
+            if is_same && self.end.is_some_and(|end| is_near(end + gap, x)) && (gap == 0.0 || is_near(gap, letters.width(" "))) {
+                if gap > 0.0 {
                     old.push(' ');
                 }
                 old.push_str(&text);
-                *other_w += gap + w;
+                *other_w = put(x + w) - *before;
+                self.end = Some(x + w);
                 return;
             }
         }
-        let kind = Kind::Text { text, size, bold, color, struck, under };
-        let item = Item { before: self.before, ..layouter.item(Area { x, y, w, h: size }, link, node, kind) };
+        self.end = Some(x + w);
+        let kind = Kind::Text { text, size, bold, color, struck, under, set: letters.set() };
+        let area = Area { x: put(x), y, w: put(x + w) - put(x), h: size };
+        let item = Item { before: self.before, ..layouter.item(area, link, node, kind) };
         self.out.items.push(item);
     }
 

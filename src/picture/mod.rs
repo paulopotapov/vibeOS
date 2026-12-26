@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-mod bits;
+pub mod bits;
 mod gif;
 pub mod inflate;
 mod jpeg;

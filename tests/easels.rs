@@ -14,14 +14,16 @@ fn inks(dot: u32) -> [i32; 4] {
 
 #[test]
 fn canvases_look_like_chromium_paints_them() {
-    let all: [(&str, &str, &[u8]); 2] = [
+    let all: [(&str, &str, &[u8]); 3] = [
         ("formas", include_str!("paginas/telas/formas.html"), include_bytes!("paginas/telas/formas.png")),
+        ("letras", include_str!("paginas/telas/letras.html"), include_bytes!("paginas/telas/letras.png")),
         ("tintas", include_str!("paginas/telas/tintas.html"), include_bytes!("paginas/telas/tintas.png")),
     ];
     with_room(move || {
         for (name, source, theirs) in all {
             let theirs = picture::decode(theirs, 1 << 20).unwrap();
             let mut page = Page::open(source, 1 << 20);
+            page.wait(200.0);
             assert_eq!(page.said, Vec::<String>::new());
             let world = dom::world(&mut page.machine);
             let node = world.document.nodes.iter().position(|node| node.attribute("id") == Some("tela")).unwrap();

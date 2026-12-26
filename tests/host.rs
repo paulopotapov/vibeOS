@@ -19,6 +19,10 @@ mod boxes;
 mod brush;
 #[path = "../programs/navegador/easel.rs"]
 mod easel;
+#[path = "../programs/navegador/faces/mod.rs"]
+mod faces;
+#[path = "faces.rs"]
+mod face_tests;
 #[path = "../programs/navegador/css/mod.rs"]
 mod css;
 #[path = "../programs/navegador/layout.rs"]

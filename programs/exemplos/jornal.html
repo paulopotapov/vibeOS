@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<title>A Gazeta do vibeOS</title>
+<style>
+/* As letras desta página vêm com ela, em dois ficheiros aqui ao lado. */
+@font-face { font-family: Fraunces; src: url(fraunces.woff2) format("woff2"); font-weight: 100 900 }
+@font-face { font-family: Caveat; src: url(caveat.woff2) format("woff2") }
+* { box-sizing: border-box }
+body { margin: 0; background: #f6f1e7; color: #2a241d; font: 400 17px/1.6 Fraunces, serif }
+main { max-width: 820px; margin: 0 auto; padding: 28px 32px 48px }
+header { text-align: center; border-bottom: 3px double #2a241d; padding-bottom: 14px }
+header small { letter-spacing: .18em; font-size: 12px; text-transform: uppercase; color: #8a7a63 }
+h1 { font-size: 64px; font-weight: 900; line-height: 1.05; margin: 6px 0 2px; letter-spacing: -.01em }
+.hand { font-family: Caveat; font-size: 28px; line-height: 1.2; color: #b5432a }
+h2 { font-size: 34px; font-weight: 700; line-height: 1.15; margin: 26px 0 10px }
+.cols { display: flex; gap: 32px }
+.cols > div { flex: 1 }
+p { margin: 0 0 12px }
+.cols > .note { background: #fff7c9; padding: 16px 20px; transform: rotate(-2deg); box-shadow: 0 4px 12px rgba(60, 40, 0, .2); flex: 0 0 240px; align-self: flex-start }
+.steps { display: flex; justify-content: space-between; align-items: baseline; border-top: 1px solid #cdbfa8; margin-top: 18px; padding-top: 12px; font-size: 44px; line-height: 1.2 }
+button { font: 600 17px Fraunces; padding: 9px 20px; border: 0; border-radius: 20px; background: #2a241d; color: #f6f1e7; cursor: pointer }
+button:hover { background: #b5432a }
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>Número um, dezembro de 2026</small>
+<h1>A Gazeta do vibeOS</h1>
+<div class="hand">escrita com letras que vieram com a página</div>
+</header>
+<h2>Cada site já pode trazer as suas letras</h2>
+<div class="cols">
+<div>
+<p>Até agora, todas as páginas se liam com as mesmas letras, as do vibeOS, em que o <b>i</b> ocupa tanto como o <b>m</b>. A partir de hoje, cada página usa as que o autor escolheu.</p>
+<p>Enquanto não chegam, o texto lê-se na mesma com as da casa. Depois troca-se tudo de uma vez.</p>
+<button id="more">Engrossar</button>
+</div>
+<div class="note hand">Não esquecer:<br>leite, pão, café e um sistema operativo!</div>
+</div>
+<div class="steps"><span style="font-weight:100">Vá</span><span style="font-weight:300">Vá</span><span style="font-weight:500">Vá</span><span style="font-weight:700">Vá</span><span style="font-weight:900">Vá</span></div>
+</main>
+<script>
+// O mesmo ficheiro sabe desenhar as letras finas, grossas e tudo o que há no meio.
+let weight = 400;
+document.getElementById("more").onclick = event => {
+    weight = weight >= 900 ? 100 : weight + 100;
+    document.querySelector(".cols p").style.fontWeight = weight;
+    event.target.textContent = weight >= 900 ? "Afinar" : "Engrossar";
+};
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ use crate::html::Document;
 use crate::http::Url;
 use crate::js::machine::Machine;
 use crate::js::value::{Ref, Value};
+use crate::styles::fetch_letters;
 
 const START: f64 = 1_766_000_000_000.0;
 
@@ -81,7 +82,7 @@ impl Page {
     }
 
     /// Deixa passar este tempo, e faz de site.
-    fn wait(&mut self, time: f64) {
+    pub fn wait(&mut self, time: f64) {
         let end = NOW.get() + time;
         loop {
             for wish in std::mem::take(&mut dom::world(&mut self.machine).wishes) {
@@ -95,6 +96,7 @@ impl Page {
                 return NOW.set(end);
             }
             NOW.set(NOW.get() + left);
+            fetch_letters(dom::world(&mut self.machine));
             self.ask("tick", &[]);
         }
     }

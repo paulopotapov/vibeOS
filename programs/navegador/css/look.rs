@@ -7,6 +7,8 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::super::faces::{Hand, Set};
+use super::super::page;
 use super::moves::Motion;
 use super::turn::{self, Matrix, Step};
 use super::values::{self, color, function, length, parts, plain, words, Color, Length, Units, CLEAR};
@@ -435,6 +437,11 @@ pub struct Letters {
     pub cursor: Cursor,
     pub pen: Rc<Pen>,
     pub names: Names,
+    /// As famílias pedidas, tal como a página as escreveu, e as letras que isso deu.
+    pub families: Rc<str>,
+    pub hand: Option<Rc<Hand>>,
+    /// Quanto se afastam as letras umas das outras, a mais.
+    pub track: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -535,13 +542,50 @@ impl Letters {
             cursor: Cursor::Auto,
             pen: Rc::default(),
             names: Names::default(),
+            families: "".into(),
+            hand: None,
+            track: 0.0,
         }
+    }
+
+    /// As letras da página, se não forem as do vibeOS.
+    pub fn set(&self) -> Option<Set> {
+        self.hand.clone().map(|hand| Set { hand, size: self.size, track: self.track })
+    }
+
+    /// Quanto mede um texto escrito com estas letras.
+    pub fn width(&self, text: &str) -> f32 {
+        match &self.hand {
+            Some(hand) => hand.line(text, self.size, self.track).width,
+            None => page::width(text, super::dots(self.size).clamp(0, 200)) as f32,
+        }
+    }
+
+    /// Quantas letras do texto cabem neste espaço.
+    pub fn fitting(&self, text: &str, room: f32) -> usize {
+        let count = text.chars().count();
+        match self.set() {
+            Some(set) => {
+                let (mut low, mut high) = (0, count);
+                while low < high {
+                    let middle = (low + high).div_ceil(2);
+                    if set.reach(text, middle) <= room { low = middle } else { high = middle - 1 }
+                }
+                low
+            }
+            None => count.min((room / self.width(" ").max(1.0)) as usize),
+        }
+    }
+
+    /// Quanto sobem e descem as letras a partir da linha onde assentam.
+    pub fn heights(&self) -> (f32, f32) {
+        self.set().and_then(|set| set.heights()).map_or((self.size * 0.75, self.size * 0.25), |(above, below, _)| (above, below))
     }
 
     /// Quanto mede uma linha destas letras.
     pub fn line(&self) -> f32 {
         match self.tall {
-            Tall::Normal => self.size * 1.2,
+            Tall::Normal => self.set().and_then(|set| set.heights()).map_or(self.size * 1.2, |(above, below, gap)| above + below + gap),
             Tall::Times(times) => self.size * times,
             Tall::Points(points) => points,
         }
@@ -930,11 +974,17 @@ impl Look {
                 }
             }
             "font-style" => self.letters.is_slanted = value.starts_with("italic") || value.starts_with("oblique"),
+            "font-family" => self.letters.families = value.into(),
+            "letter-spacing" => self.letters.track = if value == "normal" { 0.0 } else { measure(value)?.of(Some(units.em))? },
             "font" => {
                 let words = words(value);
                 self.letters.tall = Tall::Normal;
                 self.letters.weight = 400;
                 self.letters.is_slanted = words.contains(&"italic");
+                // As famílias vêm depois do tamanho.
+                let after = words.iter().position(|word| word.starts_with(|letter: char| letter.is_ascii_digit() || letter == '.' || letter == 'c') && plain(word).is_none() && length(word.split('/').next().unwrap_or(word), units).is_some());
+                let after = after.and_then(|at| words.get(at + 1)).map(|next| next.as_ptr() as usize - value.as_ptr() as usize);
+                self.letters.families = after.map_or("", |at| &value[at..]).into();
                 for word in words {
                     // `16px/1.5`: o tamanho, que já se leu, e a altura da linha.
                     if let Some((_, tall)) = word.split_once('/') {
@@ -1431,7 +1481,9 @@ impl Look {
             "font-size" => to.size = from.size,
             "font-weight" => to.weight = from.weight,
             "font-style" => to.is_slanted = from.is_slanted,
-            "font" => (to.size, to.weight, to.is_slanted, to.tall) = (from.size, from.weight, from.is_slanted, from.tall),
+            "font" => (to.size, to.weight, to.is_slanted, to.tall, to.families) = (from.size, from.weight, from.is_slanted, from.tall, from.families.clone()),
+            "font-family" => to.families = from.families.clone(),
+            "letter-spacing" => to.track = from.track,
             "line-height" => to.tall = from.tall,
             "text-align" => to.align = from.align,
             "text-transform" => to.case = from.case,
@@ -1593,6 +1645,8 @@ impl Look {
             "font-size" => points(letters.size),
             "font-weight" => letters.weight.to_string(),
             "font-style" => text(if letters.is_slanted { "italic" } else { "normal" }),
+            "font-family" => text(if letters.families.is_empty() { "sans-serif" } else { &letters.families }),
+            "letter-spacing" => if letters.track == 0.0 { text("normal") } else { points(letters.track) },
             "line-height" => match letters.tall {
                 Tall::Normal => text("normal"),
                 _ => points(letters.line()),
