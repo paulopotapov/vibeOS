@@ -840,17 +840,21 @@ def pulled(vm: Desktop) -> None:
     letter = lambda line, column: (left + 40 + column * 8 + 4, top + FIRST_LINE + line * 19 + 9)
     wide = lambda color: vm.picture().count(color, (x, y + 90, 200, 1))
     check("o programa está à vista", wide(0x2060C0) == 50, wide(0x2060C0))
-    vm.click(*letter(1, 12))
-    time.sleep(0.2)
     # O risco fica por baixo do número: 40 pontos são 12 passos.
     handle = (left + 40 + 12 * 8 - 8 + 85, top + FIRST_LINE + 2 * 19 + 4 + 14)
+    around = (handle[0] - 40, handle[1] - 8, 80, 16)
+    before = vm.picture().part(around)
+    vm.click(*letter(1, 12))
+    eventually("carregar num número mostra o risco", lambda: vm.picture().part(around) != before)
     vm.drag(handle, (handle[0] + 40, handle[1]))
     eventually("puxar pelo número alarga-o", lambda: wide(0x2060C0) == 62)
     eventually("e fica guardado", lambda: "let largo = 62\n" in vm.run("cat puxa.vibe"))
-    vm.click(*letter(0, 12))
-    time.sleep(0.2)
     # O canto de cima à direita do quadrado é a cor mais viva; o risco de baixo muda o tom.
     corner = (left + 40 + 10 * 8 - 8 + 10, top + FIRST_LINE + 19 + 4 + 10)
+    around = (corner[0], corner[1], 192, 128)
+    before = vm.picture().part(around)
+    vm.click(*letter(0, 12))
+    eventually("e numa cor mostra as cores", lambda: vm.picture().part(around) != before)
     vm.click(corner[0] + 191, corner[1])
     eventually("escolher a cor pinta-o", lambda: wide(0x0066FF) == 62)
     vm.click(corner[0], corner[1] + 128 + 10 + 8)
@@ -861,6 +865,27 @@ def pulled(vm: Desktop) -> None:
     close(vm, "vibe")
     close(vm, "Editor")
     close(vm, "Terminal")
+
+
+def hurried(vm: Desktop) -> None:
+    """Uma mudança que chega enquanto a anterior ainda se compila também conta."""
+    long = "".join(f"fn f{i}(a: int) -> int {{\nlet b = a * {i} + 1\nreturn b - a\n}}\n" for i in range(1200))
+    for name, color in ("longo", "0x2060c0"), ("um", "0x30a040"), ("dois", "0xc02060"):
+        vm.save(f"{name}.vibe", f'{long}let cor = {color}\nwindow("Longo", 200, 100)\nwhile frame(16) {{\nclear(cor)\n}}')
+    opening(vm, "Editor", lambda: vm.run("open longo.vibe"))
+    x, y = opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    shown = lambda color: vm.picture().count(color, (x, y + 20, 200, 1)) == 200
+    eventually("o programa comprido corre", lambda: shown(0x2060C0))
+    # O programa vê se mudou quatro vezes por segundo, e não se sabe quando.
+    for wait in range(0, 300, 25):
+        vm.run("cp um.vibe longo.vibe")
+        time.sleep(wait / 1000)
+        vm.run("cp dois.vibe longo.vibe")
+        time.sleep(0.8)
+        eventually(f"fica a última de duas mudanças, com {wait} ms entre elas", lambda: shown(0xC02060))
+    close(vm, "vibe")
+    close(vm, "Terminal")
+    close(vm, "Editor")
 
 
 def own_menus(vm: Desktop) -> None:
@@ -1159,6 +1184,7 @@ def main() -> None:
         values(vm)
         swapped(vm)
         pulled(vm)
+        hurried(vm)
         own_menus(vm)
         assembly(vm)
         walking(vm)

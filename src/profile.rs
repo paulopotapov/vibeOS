@@ -24,7 +24,7 @@ pub struct Profile {
     /// Os ficheiros de que o programa é feito, e como estavam quando começou.
     files: Vec<(String, Option<Node>)>,
     /// Como estava o disco, e estes ficheiros, da última vez que se viu se mudaram.
-    seen: Mutex<(u32, Vec<Option<Node>>)>,
+    seen: Mutex<(Option<u32>, Vec<Option<Node>>)>,
     code: Range<u64>,
     /// Em que instrução começa cada linha, por ordem.
     places: Vec<(u32, u32)>,
@@ -72,20 +72,15 @@ impl Heat {
 }
 
 impl Watch {
-    /// `line` tem de se poder ler enquanto o programa existir.
-    pub unsafe fn new(names: Vec<String>, code: Range<u64>, mut places: Vec<(u32, u32)>, line: *const u64) -> Self {
+    /// `files` traz como estava cada ficheiro quando o programa o leu, e `line` tem de se
+    /// poder ler enquanto ele existir.
+    pub unsafe fn new(files: Vec<(String, Option<Node>)>, code: Range<u64>, mut places: Vec<(u32, u32)>, line: *const u64) -> Self {
         places.sort_by_key(|(start, _)| *start);
         let mut lines: Vec<u32> = places.iter().map(|(_, line)| *line).collect();
         lines.sort_unstable();
         lines.dedup();
-        let generation = files::generation();
-        let files = names.into_iter().map(|name| {
-            let node = files::with(|fs| fs.stat(&name)).ok();
-            (name, node)
-        });
-        let files: Vec<_> = files.collect();
         let profile = Arc::new(Profile {
-            seen: Mutex::new((generation, files.iter().map(|(_, node)| *node).collect())),
+            seen: Mutex::new((None, files.iter().map(|(_, node)| *node).collect())),
             files,
             code,
             places,
@@ -181,12 +176,12 @@ impl Profile {
     pub fn has_changed(&self) -> bool {
         let mut seen = self.seen.lock();
         let generation = files::generation();
-        if seen.0 == generation {
+        if seen.0 == Some(generation) {
             return false;
         }
         let now: Vec<_> = self.files.iter().map(|(name, _)| files::with(|fs| fs.stat(name)).ok()).collect();
         let changed = now != seen.1;
-        *seen = (generation, now);
+        *seen = (Some(generation), now);
         changed
     }
 

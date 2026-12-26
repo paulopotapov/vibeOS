@@ -17,6 +17,7 @@ use crate::canvas::Canvas;
 use crate::debug::{self, Order, Register, Stopped};
 use crate::desktop::Window;
 use crate::elf;
+use crate::fs::Node;
 use crate::line::History;
 use crate::network::{Line, Server};
 use crate::paging::{Access, Pages, Space, PAGE, PROGRAMS};
@@ -120,6 +121,8 @@ pub struct Program {
     pub menu: Vec<String>,
     /// Para saber onde gasta o tempo.
     pub watch: Option<Watch>,
+    /// Como estavam os últimos ficheiros que leu, no momento em que os leu.
+    pub readings: Vec<(String, Node)>,
     entry: usize,
     heap_end: usize,
     code_end: usize,
@@ -210,6 +213,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         layers: Vec::new(),
         menu: Vec::new(),
         watch: None,
+        readings: Vec::new(),
         entry: program.entry,
         heap_end: HEAP,
         code_end: CODE,

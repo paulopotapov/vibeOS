@@ -26,6 +26,8 @@ use crate::{clipboard, clock, files, memory, orders, random, scheduler, sound};
 const MAX_COPY: usize = 1 << 20;
 const MAX_TEXT: usize = 64 << 10;
 const MAX_FILE: usize = 16 << 20;
+/// Um programa `.vibe` pode ser feito de 200 ficheiros.
+const MAX_READINGS: usize = 200;
 
 type Answer = Result<i64, i64>;
 
@@ -108,9 +110,15 @@ pub fn answer(frame: &mut Frame) -> i64 {
                 if fs.stat(&path)?.size > MAX_FILE as u64 {
                     return Err(fs::Error::TooBig);
                 }
-                fs.read(&path)
+                Ok((fs.stat(&path)?, fs.read(&path)?))
             });
-            program.give(&data.map_err(code)?, c, d)
+            let (node, data) = data.map_err(code)?;
+            program.readings.retain(|(name, _)| *name != path);
+            if program.readings.len() >= MAX_READINGS {
+                program.readings.remove(0);
+            }
+            program.readings.push((path, node));
+            program.give(&data, c, d)
         }),
         FILE_WRITE => program.path(a, b).and_then(|path| {
             permissions::check(program, Wish::Write(&path))?;
@@ -368,8 +376,15 @@ fn watch(program: &mut Program, names: (u64, u64), places: (u64, u64), code: u64
         return Err(BAD_ARGUMENT);
     }
     program.space.read(line as usize, 8, |part| address = part.as_ptr().cast::<u64>()).ok_or(BAD_ARGUMENT)?;
+    // O que conta é o que ele leu: enquanto compilava, alguém pode ter gravado por cima.
+    let files = names.map(|name| {
+        let read = program.readings.iter().find(|(other, _)| *other == name).map(|(_, node)| *node);
+        let node = read.or_else(|| files::with(|fs| fs.stat(&name)).ok());
+        (name, node)
+    });
+    let files = files.collect();
     // A memória de um programa nunca muda de sítio e só se devolve quando ele acaba.
-    let watch = unsafe { Watch::new(names.collect(), code, places.collect(), address) };
+    let watch = unsafe { Watch::new(files, code, places.collect(), address) };
     let old = {
         let _guard = IrqGuard::new();
         program.watch.replace(watch)
