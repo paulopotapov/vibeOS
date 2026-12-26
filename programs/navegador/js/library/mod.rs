@@ -88,6 +88,13 @@ impl Machine {
         }
     }
 
+    /// Uma propriedade que se lê e se escreve com funções.
+    pub fn set_property(&mut self, object: Ref, name: &str, get: Native, set: Native) {
+        let key = self.names.intern(&name.into());
+        let (get, set) = (self.native(key, 0, get, Vec::new()), self.native(key, 1, set, Vec::new()));
+        self.heap[object].properties.set(key, Value::Accessor(Some(get), Some(set)), CONFIGURABLE | ENUMERABLE);
+    }
+
     pub fn set_getter(&mut self, object: Ref, key: Key, function: Native) {
         let getter = self.native(key, 0, function, Vec::new());
         self.heap[object].properties.set(key, Value::Accessor(Some(getter), None), CONFIGURABLE);

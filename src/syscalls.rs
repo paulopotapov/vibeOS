@@ -123,6 +123,10 @@ pub fn answer(frame: &mut Frame) -> i64 {
             window.show();
             0
         }),
+        WINDOW_SHOW_PART => program.window().map(|window| {
+            window.show_part(Rect::new(a as i32, (a >> 32) as i32, b as i32, (b >> 32) as i32));
+            0
+        }),
         DRAW => draw(program, a, (b as i32, (b >> 32) as i32), (c as i32, (c >> 32) as i32), d as u32 & 0xff_ffff, e, f),
         RANDOM => Ok((random::number() >> 1) as i64),
         CODE => program.copy(a, b, MAX_FILE).and_then(|code| {
@@ -260,6 +264,29 @@ impl Program {
         data.try_reserve_exact(len).map_err(|_| NO_ROOM)?;
         self.space.read(address as usize, len, |part| data.extend_from_slice(part)).ok_or(BAD_ARGUMENT)?;
         Ok(data)
+    }
+
+    /// Os pontos de uma imagem, que podem não estar alinhados na memória do programa.
+    fn dots(&self, address: u64, count: usize) -> Result<Vec<u32>, i64> {
+        if count > MAX_FILE / 4 {
+            return Err(BAD_ARGUMENT);
+        }
+        let mut dots: Vec<u32> = Vec::new();
+        dots.try_reserve_exact(count).map_err(|_| NO_ROOM)?;
+        let mut filled = 0;
+        self.space
+            .read(address as usize, count * 4, |part| {
+                let to = dots.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+                // Os bocados somam `count * 4`, que é o que se pediu acima.
+                unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), to.add(filled), part.len()) };
+                filled += part.len();
+            })
+            .ok_or(BAD_ARGUMENT)?;
+        if filled != count * 4 {
+            return Err(BAD_ARGUMENT);
+        }
+        unsafe { dots.set_len(count) };
+        Ok(dots)
     }
 
     fn text(&self, address: u64, len: u64) -> Result<String, i64> {
@@ -480,15 +507,12 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
             if area.is_empty() || len != w as u64 * h as u64 {
                 return Err(BAD_ARGUMENT);
             }
-            let data = program.copy(data, len * 4, MAX_FILE)?;
-            let mut pixels = Vec::new();
-            pixels.try_reserve_exact(len as usize).map_err(|_| NO_ROOM)?;
-            let top = if shape == SPRITE { 0xffff_ffff } else { 0xff_ffff };
-            pixels.extend(data.chunks_exact(4).map(|dot| u32::from_le_bytes([dot[0], dot[1], dot[2], dot[3]]) & top));
+            let mut pixels = program.dots(data, len as usize)?;
             let canvas = program.surface()?;
             if shape == SPRITE {
                 canvas.blend(&pixels, w, x, y);
             } else {
+                pixels.iter_mut().for_each(|dot| *dot &= 0xff_ffff);
                 canvas.copy(&Canvas::from_pixels(w, h, pixels), x, y);
             }
         }

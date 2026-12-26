@@ -40,6 +40,15 @@ impl Painter<'_> {
         window.clip(0, 0, window.width, window.height);
     }
 
+    /// Só o que está neste bocado da janela, que tem de ficar dentro da página.
+    pub fn part(&self, view: Area) {
+        let window = self.window;
+        window.clip(view.x, view.y, view.w, view.h);
+        window.fill(view.x, view.y, view.w, view.h, plain(self.page.layout.paper));
+        self.items(0, view);
+        window.clip(0, 0, window.width, window.height);
+    }
+
     /// O mesmo retângulo da folha, a contar do canto da janela.
     fn in_window(&self, area: Area) -> Area {
         Area { y: area.y - self.page.scroll + BAR, ..area }

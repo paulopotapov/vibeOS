@@ -16,10 +16,10 @@ thread_local! {
     static NOW: Cell<f64> = const { Cell::new(START) };
 }
 
-struct Page {
-    machine: Machine,
+pub struct Page {
+    pub machine: Machine,
     bridge: Ref,
-    said: Vec<String>,
+    pub said: Vec<String>,
     /// Por onde os programas andaram, e em que sítio se vai.
     trail: Vec<String>,
     step: usize,
@@ -27,7 +27,7 @@ struct Page {
 
 impl Page {
     /// `every` é de quantos em quantos objetos se deita o lixo fora.
-    fn open(source: &str, every: usize) -> Self {
+    pub fn open(source: &str, every: usize) -> Self {
         let mut document = Document::parse(source);
         document.complete(0);
         let mut world = World::new(document);
@@ -134,6 +134,17 @@ impl Page {
                 let body = self.machine.bytes(answer.into_bytes()).into();
                 self.ask("answered", &[id.into(), status.into(), headers, body, address[..].into()]);
             }
+            Wish::Picture(node) => {
+                let world = dom::world(&mut self.machine);
+                let data = crate::page::unpack(world.document.nodes[node].attribute("src").unwrap_or("")).unwrap_or_default();
+                let picture = crate::picture::decode(&data, 1 << 20);
+                if let Some(picture) = &picture {
+                    world.sizes.insert(node, (picture.width as i32, picture.height as i32));
+                    world.originals.insert(node, picture.clone().into());
+                }
+                let node = dom::wrap(&mut self.machine, node);
+                self.ask("pictured", &[node, picture.is_some().into()]);
+            }
             _ => {}
         }
     }
@@ -146,14 +157,14 @@ impl Page {
 }
 
 /// Os programas das páginas gastam muita pilha, mais do que os testes costumam ter.
-fn with_room(work: impl FnOnce() + Send + 'static) {
+pub fn with_room(work: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().stack_size(8 << 20).spawn(work).unwrap().join().unwrap();
 }
 
 #[test]
 fn pages_say_what_they_say_in_chromium() {
     // Com o lixo a passar a toda a hora, nada do que faz falta pode desaparecer.
-    let all = ["nos", "eventos", "formularios", "janela"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
+    let all = ["nos", "eventos", "formularios", "janela", "tela"].into_iter().flat_map(|name| [(name, 10), (name, 100_000)]);
     for (name, every) in all {
         with_room(move || {
             let read = |kind: &str| std::fs::read_to_string(format!("tests/paginas/{name}.{kind}")).unwrap();
@@ -188,18 +199,26 @@ fn pages_hear_what_the_person_does() {
             let selector = crate::selector::Selector::parse(id).unwrap();
             let node = dom::world(&mut page.machine).document.select(0, &selector, true, Default::default())[0];
             let node = dom::wrap(&mut page.machine, node);
-            let all: Vec<Value> = if name == "key" { rest.to_vec() } else { [&[node], rest].concat() };
-            let answer = page.ask(name, &all).is_true();
+            let all: Vec<Value> = if matches!(name, "key" | "lift") { rest.to_vec() } else { [&[node], rest].concat() };
+            // Um clique inteiro é carregar e largar no mesmo sítio.
+            if name == "press" {
+                page.ask("down", &all);
+            }
+            let answer = page.ask(if name == "press" { "up" } else { name }, &all).is_true();
             (page.said.join("; "), answer)
         };
         let at = [Value::from(5.0), Value::from(5.0)];
         assert_eq!(act("press", "#b", &at).0, "pointerdown b  true; mousedown b  true; focus b  true; mouseup b  true; click b  true");
         assert_eq!(act("press", "#a", &at).0, "pointerdown a  true; mousedown a  true; blur b  true; focus a  true; mouseup a  true; click a  true");
-        assert_eq!(act("key", "#a", &["o".into(), false.into()]), ("keydown a o true; keyup a o true".into(), true));
+        assert_eq!(act("key", "#a", &["o".into(), false.into()]), ("keydown a o true".into(), true));
+        assert_eq!(act("lift", "#a", &["o".into()]).0, "keyup a o true");
+        assert_eq!(act("lift", "#a", &["o".into()]).0, "", "já estava em cima");
         assert_eq!(act("typed", "#a", &["o".into(), "o".into()]).0, "beforeinput a o true; input a o true");
         assert_eq!(act("key", "#a", &["z".into(), false.into()]).1, false, "a página não quer esta letra");
         assert_eq!(act("press", "#c", &at).0, "pointerdown c  true; mousedown c  true; change a  true; blur a  true; focus c  true; mouseup c  true; click c  true; input c  true; change c  true");
         assert_eq!(act("press", "#l", &at).1, false, "a ligação fica por seguir");
+        act("down", "#l", &at);
+        assert_eq!(act("up", "#t", &at).0, "mouseup t  true; click BODY  true", "largou-se noutro sítio");
         act("enter", "#q", &[]);
         act("typed", "#q", &["x".into(), "x".into()]);
         assert!(act("confirm", "#q", &[]).0.ends_with("submit f  true"));

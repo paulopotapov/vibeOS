@@ -11,6 +11,8 @@ const HEADER: usize = 16;
 const MIN_BLOCK: usize = HEADER + 16;
 const USED: usize = 1;
 const LISTS: usize = 48;
+/// Entre quantos blocos livres se escolhe o mais justo.
+const CHOICES: usize = 32;
 
 #[repr(C, align(16))]
 struct Block {
@@ -51,6 +53,8 @@ pub struct Heap {
     used: usize,
     peak: usize,
     blocks: usize,
+    /// Onde acaba a última memória que foi entregue.
+    end: usize,
 }
 
 // Os apontadores são todos para dentro da memória que `add` entregou a este heap.
@@ -62,7 +66,7 @@ fn list_of(size: usize) -> usize {
 
 impl Heap {
     pub const fn new() -> Self {
-        Self { lists: [ptr::null_mut(); LISTS], capacity: 0, used: 0, peak: 0, blocks: 0 }
+        Self { lists: [ptr::null_mut(); LISTS], capacity: 0, used: 0, peak: 0, blocks: 0, end: 0 }
     }
 
     pub fn capacity(&self) -> usize {
@@ -83,7 +87,8 @@ impl Heap {
         self.blocks
     }
 
-    /// Entrega ao heap a memória de `start` a `end`.
+    /// Entrega ao heap a memória de `start` a `end`. Se vier encostada à última que
+    /// foi entregue, ficam as duas como uma só.
     ///
     /// # Safety
     /// Ninguém mais pode usar essa memória a partir daqui.
@@ -91,6 +96,17 @@ impl Heap {
         let start = start.next_multiple_of(HEADER);
         let end = end & !(HEADER - 1);
         if end < start + MIN_BLOCK + HEADER {
+            return;
+        }
+        if start == self.end {
+            // O bloco vazio que marcava o fim passa a ser o cabeçalho da memória nova.
+            let block = (start - HEADER) as *mut Block;
+            unsafe {
+                (*block).size = end - start;
+                Block::after(block).write(Block { previous: end - start, size: HEADER | USED });
+                self.release(block);
+            }
+            (self.capacity, self.end) = (self.capacity + end - start, end);
             return;
         }
         let size = end - start - HEADER;
@@ -101,7 +117,7 @@ impl Heap {
             Block::after(block).write(Block { previous: size, size: HEADER | USED });
             self.insert(block);
         }
-        self.capacity += size;
+        (self.capacity, self.end) = (self.capacity + size, end);
     }
 
     unsafe fn insert(&mut self, block: *mut Block) {
@@ -193,19 +209,35 @@ impl Heap {
         }
     }
 
+    /// Fica com o bloco mais justo de entre os primeiros que servem. Se calhasse um
+    /// qualquer, os pedaços pequenos iam partir os blocos grandes que acabaram de ficar
+    /// livres, e um programa que pede e devolve uma imagem de cada vez nunca os
+    /// encontrava inteiros.
+    ///
     /// `align` tem de ser uma potência de dois.
     pub fn allocate(&mut self, size: usize, align: usize) -> Option<NonNull<u8>> {
         let need = Self::block_size(size)?;
         unsafe {
             for list in list_of(need)..LISTS {
                 let mut block = self.lists[list];
-                while !block.is_null() {
-                    let padding = Self::padding(block, align);
-                    if Block::size(block) >= need.checked_add(padding)? {
-                        self.remove(block);
-                        return Some(self.take(block, padding, need));
+                let mut best: Option<(*mut Block, usize)> = None;
+                let mut choices = CHOICES;
+                while !block.is_null() && choices > 0 {
+                    let (size, padding) = (Block::size(block), Self::padding(block, align));
+                    if size >= need.checked_add(padding)? {
+                        choices -= 1;
+                        if best.is_none_or(|(best, _)| size < Block::size(best)) {
+                            best = Some((block, padding));
+                        }
+                        if size == need {
+                            break;
+                        }
                     }
                     block = (*Block::links(block)).next;
+                }
+                if let Some((block, padding)) = best {
+                    self.remove(block);
+                    return Some(self.take(block, padding, need));
                 }
             }
         }

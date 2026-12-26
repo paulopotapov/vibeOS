@@ -119,6 +119,24 @@ abrir /exemplos/cafe.html
 - Se encolheres a janela, as colunas passam para baixo umas das outras, se o site estiver preparado para isso.
 - `ler` continua a dar o mesmo texto limpo, seja qual for o aspeto da página.
 
+## Jogos e desenhos
+
+Muitos sites têm um sítio onde os programas deles pintam o que quiserem: um jogo, um gráfico, um quadro para desenhar. Aqui também funciona.
+
+![Um jogo de apanhar estrelas dentro do navegador](imagens/navegador-jogo.png)
+
+Para experimentar sem internet:
+
+```
+abrir /exemplos/estrelas.html
+```
+
+Carrega no jogo para começar e leva a nave com o rato ou com as setas. O teu recorde fica guardado. O jogo inteiro está nesse ficheiro: abre-o no Editor, muda a velocidade ou o número de vidas logo ao princípio, guarda, e carrega no `R` do navegador.
+
+- As teclas podem ficar em baixo, e o rato pode arrastar coisas.
+- Só se volta a pintar o bocado que mudou, para o jogo andar fluido.
+- Os jogos em três dimensões (WebGL) ainda não funcionam.
+
 ## O que os sites guardam
 
 Muitos sites lembram-se de coisas: o tema escuro, o que puseste no carrinho, onde ias num jogo. No vibeOS isso fica na pasta `/sites`, num ficheiro de texto para cada site, que podes abrir e ler.
@@ -142,7 +160,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 
 - As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
 - As letras próprias de cada site: aqui usam-se sempre as do vibeOS.
-- Vídeo e som dentro das páginas.
+- Vídeo e som dentro das páginas, e jogos em três dimensões.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.
 - O cadeado das páginas seguras foi feito aqui e ninguém de fora o conferiu. Serve para ler e experimentar. **Não o uses com palavras-passe a sério.**
 - A IA. Quando houver uma, és tu que decides o que ela pode fazer e que contas pode usar. Essa parte ainda não está feita.

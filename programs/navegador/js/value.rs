@@ -5,6 +5,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::any::Any;
 
 use super::code::Code;
 use super::index::Index;
@@ -405,6 +406,8 @@ pub enum Class {
     Cell(Value),
     /// Algo da página, pelo número que quem trata dela lhe deu.
     Host { kind: u8, id: usize },
+    /// Uma coisa feita em Rust que só vive enquanto alguém lhe pegar.
+    Held(Rc<dyn Any>),
 }
 
 pub struct Object {
@@ -502,7 +505,7 @@ impl Heap {
 
     fn mark_class(&mut self, class: &Class) {
         match class {
-            Class::Plain | Class::Error | Class::Date(_) | Class::Regex(_) | Class::Buffer(_) | Class::Host { .. } => {}
+            Class::Plain | Class::Error | Class::Date(_) | Class::Regex(_) | Class::Buffer(_) | Class::Host { .. } | Class::Held(_) => {}
             Class::Array(items) | Class::Native { data: items, .. } => self.mark_all(items),
             Class::Closure(closure) => closure.outside.iter().chain(&closure.home).chain(&closure.fields).for_each(|object| self.mark(*object)),
             Class::Bound { target, this, arguments } => {

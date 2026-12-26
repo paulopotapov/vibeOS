@@ -305,6 +305,33 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.move(x + 600, y + 400)
         eventually("e volta ao que era", lambda: size(0xa1b213) == 40 * 40)
 
+        # Um jogo: a folha pinta-se por programas, que sabem quando se carrega e quando se larga.
+        PAGES["/jogo"] = ("text/html", """<style>* { margin: 0 } body { height: 400px }</style><canvas id=c width=400 height=200></canvas><img id=i><script>
+            const p = c.getContext("2d"), down = new Set(); let x = 20, w = 40, at = null;
+            onkeydown = (event) => { down.add(event.key); if (event.key === " ") { i.src = c.toDataURL(); } };
+            onkeyup = (event) => { down.delete(event.key); fetch("/diz?largou=" + event.key); };
+            c.onmousedown = (event) => { at = event.offsetX; };
+            onmousemove = (event) => { if (event.buttons && at !== null) [w, at] = [w + event.offsetX - at, event.offsetX]; };
+            onmouseup = () => { at = null; };
+            requestAnimationFrame(function step() {
+              if (down.has("ArrowRight")) x = Math.min(x + 2, 200);
+              p.fillStyle = "#0a5b1c"; p.fillRect(0, 0, 400, 200); p.fillStyle = "#e1a27d"; p.fillRect(x, 50, w, 40);
+              requestAnimationFrame(step);
+            });</script>""")
+        went("um jogo", "/jogo", lambda: address(f"{home}/jogo"))
+        place = lambda color: vm.picture().find(color)[0] - x
+        eventually("pinta-se", lambda: size(0xe1a27d) == 40 * 40 and place(0xe1a27d) == 20)
+        vm.hold("right", True)
+        eventually("com uma seta em baixo, anda", lambda: place(0xe1a27d) == 200)
+        check("e ainda não a largou", "/diz?largou=ArrowRight" not in asked)
+        vm.hold("right", False)
+        eventually("sabe quando se larga", lambda: "/diz?largou=ArrowRight" in asked)
+        vm.drag((x + 220, y + 46 + 70), (x + 270, y + 46 + 70))
+        vm.move(x + 600, y + 400)
+        eventually("e arrasta-se com o rato", lambda: size(0xe1a27d) == 90 * 40)
+        vm.keys("spc")
+        eventually("e a folha também serve de imagem", lambda: size(0xe1a27d) == 2 * 90 * 40)
+
         # Os programas das páginas.
         told = lambda what: lambda: f"/diz?{what}" in asked
         PAGES["/programa"] = ("text/html", PROGRAM.replace("OUTRO", f"https://{secure}"))

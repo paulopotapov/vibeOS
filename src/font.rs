@@ -302,7 +302,8 @@ pub const fn width(height: usize) -> usize {
     height / 2
 }
 
-pub fn draw(letter: char, height: usize, bold: bool) -> Glyph {
+/// Os riscos de uma letra, na grelha de 10 por 20.
+pub fn lines(letter: char) -> Vec<(Point, Point)> {
     let mut lines = Vec::new();
     match accented(letter) {
         Some((base, accent)) => {
@@ -312,10 +313,20 @@ pub fn draw(letter: char, height: usize, bold: bool) -> Glyph {
         }
         None => segments(strokes(letter).unwrap_or(UNKNOWN), 0.0, &mut lines),
     }
+    lines
+}
+
+/// A largura da caneta, em pontos. Engrossa com a altura das letras, mas nunca fica mais fina
+/// do que um ponto.
+pub fn pen(height: f32, bold: bool) -> f32 {
+    (height / 20.0 * if bold { 2.1 } else { 1.35 }).max(if bold { 1.7 } else { 1.1 })
+}
+
+pub fn draw(letter: char, height: usize, bold: bool) -> Glyph {
+    let lines = lines(letter);
     let width = width(height);
     let scale = height as f32 / 20.0;
-    // A caneta engrossa com o tamanho, mas nunca fica mais fina do que um ponto.
-    let pen = (scale * if bold { 2.1 } else { 1.35 }).max(if bold { 1.7 } else { 1.1 });
+    let pen = pen(height as f32, bold);
     let mut ink = vec![0; width * height];
     for (index, spot) in ink.iter_mut().enumerate() {
         let x = (index % width) as f32 + 0.5;

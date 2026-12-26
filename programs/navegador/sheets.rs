@@ -2,6 +2,7 @@
 
 use super::css::look::{Backdrop, Fit};
 use super::css::{self, Sheet, View};
+use super::easel::Easel;
 use super::selector::Now;
 use super::*;
 
@@ -38,6 +39,9 @@ pub fn is_readable(link: &str) -> bool {
 impl Page {
     /// Onde vai dar uma ligação desta página, a contar com o que ela diz em `<base>`.
     pub fn join(&self, link: &str) -> Option<Place> {
+        if link.starts_with("blob:") {
+            return self.lent.get(link).cloned().map(Place::Data);
+        }
         self.base().as_ref().unwrap_or(&self.place).join(link)
     }
 
@@ -70,10 +74,30 @@ impl Page {
     }
 
     /// Pinta os desenhos que a página traz escritos nela, se mudaram.
-    fn draw_shapes(&mut self) {
+    /// Diz onde estão os que foram pintados por programas e mudaram.
+    pub fn draw_shapes(&mut self) -> Option<Area> {
         let layout = &self.layout;
+        let mut wet: Option<Area> = None;
         for item in &layout.items {
             let Kind::Picture(node) = item.kind else { continue };
+            if let Some(easel) = self.easels.get(&node).filter(|_| item.w > 0 && item.h > 0) {
+                let mut easel = easel.borrow_mut();
+                let is_same = self.drawn.get(&node) == Some(&(0, item.w, item.h)) && self.pictures.contains_key(&node);
+                if easel.is_wet || !is_same {
+                    let look = layout.looks.get(node).and_then(Option::as_ref);
+                    // Por dentro da borda, os cantos são mais apertados.
+                    let radius = look.map_or(0, |look| look.corners(item.w).0 - look.edge(0) as i32);
+                    let old = self.pictures.remove(&node).and_then(|old| Rc::try_unwrap(old).ok());
+                    let old = old.map_or(Vec::new(), |old| old.pixels);
+                    let shown = Shown::easel(&easel, (item.w, item.h), radius.max(0), old);
+                    self.pictures.insert(node, Rc::new(shown));
+                    self.drawn.insert(node, (0, item.w, item.h));
+                    easel.is_wet = false;
+                    let place = layout.seen(Area { x: item.x, y: item.y, w: item.w, h: item.h }, bend::NEAR, item.bend, 0);
+                    wet = Some(wet.map_or(place, |wet| wet.join(place)));
+                }
+                continue;
+            }
             if self.document.nodes[node].name != "svg" || item.w <= 0 || item.h <= 0 || item.w as usize * item.h as usize > MAX_DOTS {
                 continue;
             }
@@ -84,6 +108,7 @@ impl Page {
             self.pictures.insert(node, Rc::new(Shown::new(item.w, svg::draw(&self.document, &layout.looks, node, (item.w, item.h)))));
             self.drawn.insert(node, (sum, item.w, item.h));
         }
+        wet
     }
 
     /// As folhas de estilo que a página pede e ainda cá não estão.
@@ -169,6 +194,18 @@ impl Image {
         }
     }
 
+    /// Todos os pontos dela, para quem a quiser pintar noutro lado.
+    pub fn whole(self) -> Rc<Picture> {
+        Rc::new(match self {
+            Image::Dots(picture) => picture,
+            Image::Drawing(drawing) => {
+                let (w, h) = drawing.size();
+                let (w, h) = (w.clamp(1, 4096), h.clamp(1, 4096));
+                Picture { width: w as usize, height: h as usize, pixels: drawing.draw((w, h)) }
+            }
+        })
+    }
+
     fn weight(&self) -> usize {
         match self {
             Image::Dots(picture) => picture.pixels.len(),
@@ -197,6 +234,23 @@ impl Shown {
         Shown { width, is_clear: pixels.iter().any(|dot| dot >> 24 != 255), pixels }
     }
 
+    /// Uma folha de um `<canvas>`, no tamanho em que se vê. `pixels` é a memória da
+    /// imagem anterior, que se aproveita: um jogo pinta uma destas a cada instante.
+    pub fn easel(easel: &Easel, (w, h): (i32, i32), radius: i32, mut pixels: Vec<u32>) -> Self {
+        let is_same = (easel.width, easel.height) == (w as usize, h as usize);
+        if is_same {
+            pixels.clear();
+            pixels.extend_from_slice(&easel.dots);
+        } else {
+            let mut other = Easel::new(w as usize, h as usize);
+            other.draw(&easel.dots, (easel.width, easel.height), [0.0, 0.0, easel.width as f32, easel.height as f32], [0.0, 0.0, w as f32, h as f32]);
+            pixels = other.dots;
+        }
+        pixels.resize((w * h) as usize, 0);
+        round_off(&mut pixels, (w, h), radius);
+        Shown::new(w, pixels)
+    }
+
     /// Uma imagem da página, no tamanho em que se vê e com os cantos que a página quer.
     pub fn fitted(picture: &Picture, (w, h): (i32, i32), fit: Fit, radius: i32, zoom: f32) -> Self {
         let (real_w, real_h) = (picture.width as f32, picture.height as f32);
@@ -210,23 +264,28 @@ impl Shown {
         let (wide, tall) = if fit == Fit::Fill { (real_w as i32, real_h as i32) } else { ((w as f32 * scale + 0.5) as i32, (h as f32 * scale + 0.5) as i32) };
         let from = ((real_w as i32 - wide) / 2, (real_h as i32 - tall) / 2, wide.max(1), tall.max(1));
         let mut pixels = picture.part(from, w as usize, h as usize);
-        let radius = radius.min(w.min(h) / 2);
-        for y in 0..if radius > 0 { h } else { 0 } {
-            let down = (radius - y).max(y + 1 + radius - h).max(0);
-            if down == 0 {
-                continue;
-            }
-            for x in (0..radius).chain(w - radius..w) {
-                let across = (radius - x).max(x + 1 + radius - w);
-                // Quanto deste ponto fica dentro do canto.
-                let far = maths::sqrt32((across * across + down * down) as f32 - (across + down) as f32 + 0.5);
-                let inside = (radius as f32 - far + 0.5).clamp(0.0, 1.0);
-                let dot = &mut pixels[(y * w + x) as usize];
-                let alpha = ((*dot >> 24) as f32 * inside) as u32;
-                *dot = alpha << 24 | *dot & 0xff_ffff;
-            }
-        }
+        round_off(&mut pixels, (w, h), radius);
         Shown::new(w, pixels)
+    }
+}
+
+/// Corta os cantos de uma imagem.
+fn round_off(pixels: &mut [u32], (w, h): (i32, i32), radius: i32) {
+    let radius = radius.min(w.min(h) / 2);
+    for y in 0..if radius > 0 { h } else { 0 } {
+        let down = (radius - y).max(y + 1 + radius - h).max(0);
+        if down == 0 {
+            continue;
+        }
+        for x in (0..radius).chain(w - radius..w) {
+            let across = (radius - x).max(x + 1 + radius - w);
+            // Quanto deste ponto fica dentro do canto.
+            let far = maths::sqrt32((across * across + down * down) as f32 - (across + down) as f32 + 0.5);
+            let inside = (radius as f32 - far + 0.5).clamp(0.0, 1.0);
+            let dot = &mut pixels[(y * w + x) as usize];
+            let alpha = ((*dot >> 24) as f32 * inside) as u32;
+            *dot = alpha << 24 | *dot & 0xff_ffff;
+        }
     }
 }
 

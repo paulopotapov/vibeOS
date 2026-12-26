@@ -18,8 +18,11 @@ pub extern "C" fn run(argument: usize) {
         return desktop::notify(format_args!("O Navegador nao cabe na memoria"));
     };
     scheduler::join(id);
-    if let Ending::Failed(reason) = outcome.get() {
-        desktop::notify(format_args!("O Navegador parou: {}", reason.as_str()));
+    match outcome.get() {
+        Ending::Failed(reason) => desktop::notify(format_args!("O Navegador parou: {}", reason.as_str())),
+        Ending::Exited(0) | Ending::Killed => {}
+        // Quase sempre é por falta de memória. Não se pode é fechar sem dizer nada.
+        Ending::Exited(_) => desktop::notify(format_args!("O Navegador parou: a pagina pediu mais do que ele aguenta")),
     }
 }
 

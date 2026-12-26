@@ -194,7 +194,10 @@ impl Browser {
         let page = &self.page;
         let middle = page.numbers.parts(&page.document, &page.layout, node).first().map(|item| (item.x + item.w / 2, item.y + item.h.min(40) / 2));
         let (x, y) = middle.ok_or("já não está à vista na página")?;
-        let next = self.click(x, y - self.page.scroll + BAR);
+        let y = y - self.page.scroll + BAR;
+        let pressed = self.click(x, y);
+        // O que um clique faz pode ser ao carregar, nas páginas sem programas, ou ao largar.
+        let next = if self.pressed.is_some() { self.release_page(x, y) } else { pressed };
         // Ninguém fica a arrastar o rato.
         (self.dragging, self.selecting, self.selection) = (None, false, None);
         self.follow_up(next);
@@ -228,7 +231,9 @@ impl Browser {
                     if !matches!(self.focus, Focus::Field(_)) {
                         break;
                     }
+                    self.has_shift = letter.is_uppercase();
                     self.key(Key::Char(letter));
+                    self.lift(Key::Char(letter));
                 }
             }
             Some(Field::Text | Field::Secret | Field::Area) => return Err(String::from("esse campo é só para ler")),
@@ -244,6 +249,7 @@ impl Browser {
         self.focus_on(Focus::Field(node));
         self.tell();
         let next = if self.is_area() { self.submit_from(node, None) } else { self.key(Key::Enter) };
+        self.lift(Key::Enter);
         self.follow_up(next);
         Ok(())
     }

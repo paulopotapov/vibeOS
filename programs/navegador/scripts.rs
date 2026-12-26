@@ -184,6 +184,8 @@ impl Browser {
         swap(&mut page.layout, &mut world.layout);
         swap(&mut page.styles, &mut world.styles);
         swap(&mut page.scroll, &mut world.scroll);
+        swap(&mut page.easels, &mut world.easels);
+        swap(&mut page.lent, &mut world.lent);
         swap(&mut self.session.cookies, &mut world.cookies);
         swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
     }
@@ -236,6 +238,7 @@ impl Browser {
         self.lend(world);
         let (is_old, is_changed) = (core::mem::take(&mut world.is_old), core::mem::take(&mut world.is_changed));
         let is_unsaved = core::mem::take(&mut world.is_unsaved);
+        let is_wet = core::mem::take(&mut world.is_wet);
         let (wishes, focus) = (core::mem::take(&mut world.wishes), world.focus);
         for text in machine.complaints.drain(..) {
             println!("{text}");
@@ -250,6 +253,12 @@ impl Browser {
         }
         if is_old {
             self.lay();
+        } else if is_wet {
+            let wet = self.page.draw_shapes();
+            self.wet = match (self.wet, wet) {
+                (Some(old), Some(new)) => Some(old.join(new)),
+                (old, new) => old.or(new),
+            };
         }
         if is_changed {
             self.refresh();
@@ -735,16 +744,29 @@ impl Browser {
         }
         let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll);
         let Some(target) = hit.or_else(|| self.page.document.find("body")) else { return Next::Nothing };
-        let choice = Some(target).filter(|node| page::field(&self.page.document, *node) == Some(Field::Choice));
-        let is_text = hit.is_none_or(|_| self.pointed_at(x, y).is_none());
+        let is_text = hit.is_none_or(|node| self.pointed_at(x, y).is_none() && self.page.document.nodes[node].name != "canvas");
+        self.pressed = Some(target);
         let is_allowed = self.script(|machine, bridge| {
             let node = dom::wrap(machine, target);
-            Ok(dom::ask(machine, bridge, "press", &[node, x.into(), (y - BAR).into()])?.is_true())
+            Ok(dom::ask(machine, bridge, "down", &[node, x.into(), (y - BAR).into()])?.is_true())
         });
-        match choice {
-            Some(node) if is_allowed == Some(true) => self.choose_next(node),
-            None if is_text => self.press_text(x, y),
-            _ => {}
+        if is_text && is_allowed == Some(true) {
+            self.press_text(x, y);
+        }
+        Next::Draw
+    }
+
+    /// Largou-se o botão que se tinha carregado na página.
+    pub fn release_page(&mut self, x: i32, y: i32) -> Next {
+        let Some(target) = self.pressed.take() else { return Next::Nothing };
+        let hit = page::at(&self.page.document, &self.page.layout, x, y - BAR + self.page.scroll).filter(|_| y >= BAR);
+        let choice = Some(target).filter(|node| hit == Some(*node) && page::field(&self.page.document, *node) == Some(Field::Choice));
+        let is_allowed = self.script(|machine, bridge| {
+            let node = hit.map_or(Thing::Null, |node| dom::wrap(machine, node));
+            Ok(dom::ask(machine, bridge, "up", &[node, x.into(), (y - BAR).into()])?.is_true())
+        });
+        if let Some(node) = choice.filter(|_| is_allowed == Some(true)) {
+            self.choose_next(node);
         }
         Next::Draw
     }
@@ -780,7 +802,15 @@ impl Browser {
             return true;
         }
         let Some((name, is_ctrl)) = name_of(key) else { return true };
-        self.script(|machine, bridge| Ok(dom::ask(machine, bridge, "key", &[name[..].into(), is_ctrl.into()])?.is_true())).unwrap_or(true)
+        let has_shift = self.has_shift;
+        self.script(|machine, bridge| Ok(dom::ask(machine, bridge, "key", &[name[..].into(), is_ctrl.into(), has_shift.into()])?.is_true())).unwrap_or(true)
+    }
+
+    /// Largou-se uma tecla.
+    pub fn lift(&mut self, key: Key) {
+        if let Some((name, _)) = name_of(key) {
+            self.script(|machine, bridge| dom::ask(machine, bridge, "lift", &[name[..].into()]));
+        }
     }
 
     /// Enter num campo. Falso se a página não tiver programas.
@@ -823,8 +853,20 @@ impl Browser {
         true
     }
 
-    pub fn tell_picture(&mut self, nodes: &[usize], is_good: bool) {
+    /// Com ela inteira, se a página a puder querer pintar numa folha.
+    pub fn tell_picture(&mut self, nodes: &[usize], is_good: bool, picture: Option<Rc<Picture>>) {
         self.script(|machine, bridge| {
+            let world = dom::world(machine);
+            // As que os programas foram buscar sem as pôr na página são quase sempre para isso.
+            let parent = |node: &usize| world.document.nodes[*node].parent;
+            let is_free = |node: &usize| core::iter::successors(Some(*node), parent).last() != Some(0);
+            let has_easel = !world.easels.is_empty() || world.document.nodes.iter().any(|element| element.name == "canvas");
+            let kept: Vec<usize> = nodes.iter().copied().filter(|node| has_easel || is_free(node)).collect();
+            if let Some(picture) = picture {
+                kept.into_iter().for_each(|node| {
+                    world.originals.insert(node, picture.clone());
+                });
+            }
             for node in nodes {
                 let node = dom::wrap(machine, *node);
                 dom::ask(machine, bridge, "pictured", &[node, is_good.into()])?;

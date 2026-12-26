@@ -335,6 +335,12 @@ impl Window {
         call(WINDOW_SHOW, [0; 6]);
     }
 
+    /// Só este bocado: poupa muito quando o resto está na mesma.
+    #[allow(dead_code)]
+    pub fn show_part(&self, x: i32, y: i32, width: i32, height: i32) {
+        call(WINDOW_SHOW_PART, [pair(x, y), pair(width, height), 0, 0, 0, 0]);
+    }
+
     /// Como se vê o rato por cima da janela, uma de `POINTER_`. A partir daqui chegam os
     /// `EVENT_POINT`.
     #[allow(dead_code)]

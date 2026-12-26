@@ -9,6 +9,7 @@
     if (name.startsWith("on")) handlers.get(node)?.delete(name.slice(2));
     if (observers.size) tell("attributes", node, { attributeName: name, oldValue });
     if (isWatched) call(node, "attributeChangedCallback", name, oldValue, value === null ? null : String(value), null);
+    if ((name === "width" || name === "height") && d.name(node) === "canvas") d.resize(node);
     if (name !== "src" || value === null) return;
     // Uma imagem que ainda não está na página também se vai buscar.
     if (d.name(node) === "img") { own(node).isBroken = false; if (!isConnected(node)) d.picture(node); }
@@ -843,11 +844,31 @@
   class HTMLVideoElement extends HTMLMediaElement {}
   class HTMLAudioElement extends HTMLMediaElement {}
   class HTMLCanvasElement extends HTMLElement {
-    getContext() { return null; }
-    toDataURL() { return "data:,"; }
-    toBlob(work) { later(() => work(null)); }
+    get width() { return sizeOf(this, "width", 300); }
+    set width(value) { change(this, "width", Number(value) >>> 0); }
+    get height() { return sizeOf(this, "height", 150); }
+    set height(value) { change(this, "height", Number(value) >>> 0); }
+    getContext(kind, options = {}) {
+      const known = own(this);
+      known.contextKind ??= kind === "2d" ? kind : undefined;
+      if (kind !== "2d") return null;
+      return (known.context ??= brushOf(this, options));
+    }
+    // Só se escrevem PNG; a quem pede outra coisa responde-se com uma destas, como manda a regra.
+    toDataURL() {
+      brushOf(this);
+      const bytes = d.png(this);
+      return bytes ? `data:image/png;base64,${base64(bytes)}` : "data:,";
+    }
+    toBlob(work) {
+      brushOf(this);
+      const bytes = d.png(this);
+      later(() => work(bytes && new global.Blob([bytes], { type: "image/png" })));
+    }
+    convertToBlob() { return new Promise((done) => this.toBlob(done)); }
+    transferToImageBitmap() { return copyOf(this, this.width, this.height); }
+    captureStream() { throw failure("NotSupportedError", "The canvas cannot be captured."); }
   }
-  reflect(HTMLCanvasElement, { numbers: "width height" });
   class HTMLIFrameElement extends HTMLElement {
     get contentWindow() { return null; }
     get contentDocument() { return null; }

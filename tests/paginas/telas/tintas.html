@@ -1,0 +1,40 @@
+<!doctype html><title>Tintas</title><canvas id=tela width=420 height=320></canvas><script>
+const c = document.getElementById("tela").getContext("2d");
+let g = c.createLinearGradient(10, 10, 90, 50);
+g.addColorStop(0, "red"); g.addColorStop(.5, "yellow"); g.addColorStop(1, "rgba(0, 0, 255, .3)");
+c.fillStyle = g; c.fillRect(0, 0, 100, 60);
+g = c.createRadialGradient(140, 25, 5, 150, 30, 30); g.addColorStop(0, "white"); g.addColorStop(1, "darkgreen");
+c.fillStyle = g; c.fillRect(110, 0, 80, 60);
+g = c.createRadialGradient(215, 30, 4, 260, 30, 20); g.addColorStop(0, "cyan"); g.addColorStop(1, "black");
+c.fillStyle = g; c.fillRect(200, 0, 90, 60);
+g = c.createConicGradient(1, 330, 30); for (const [at, color] of ["red", "lime", "blue", "red"].entries()) g.addColorStop(at / 3, color);
+c.fillStyle = g; c.beginPath(); c.arc(330, 30, 28, 0, 7); c.fill();
+c.save(); c.translate(390, 30); c.scale(1, 2); g = c.createLinearGradient(0, -10, 0, 10); g.addColorStop(.2, "#fff"); g.addColorStop(.2, "#000"); c.strokeStyle = g; c.lineWidth = 6; c.strokeRect(-15, -10, 30, 20); c.restore();
+// Uma imagem feita aqui, repetida e desenhada de várias maneiras.
+const tile = document.createElement("canvas"); tile.width = tile.height = 8;
+const t = tile.getContext("2d"); t.fillStyle = "#118ab2"; t.fillRect(0, 0, 8, 8); t.fillStyle = "#ffd166"; t.fillRect(0, 0, 4, 4); t.fillStyle = "rgba(0, 0, 0, .5)"; t.fillRect(4, 4, 3, 3); t.clearRect(5, 1, 2, 2);
+c.fillStyle = c.createPattern(tile, "repeat"); c.fillRect(0, 70, 60, 40);
+c.save(); c.translate(70, 70); c.rotate(.3); c.fillStyle = c.createPattern(tile, "repeat-x"); c.fillRect(0, 0, 50, 40); c.restore();
+c.drawImage(tile, 130, 70);
+c.drawImage(tile, 150, 70, 40, 40);
+c.imageSmoothingEnabled = false; c.drawImage(tile, 200, 70, 40, 40); c.drawImage(tile, 2, 2, 4, 4, 250, 70, 40, 32);
+c.save(); c.translate(330, 90); c.rotate(.5); c.globalAlpha = .7; c.drawImage(tile, -16, -16, 32, 32); c.restore();
+c.imageSmoothingEnabled = true; c.drawImage(tile, -4, -4, 16, 16, 370, 70, 40, 40);
+// Sombras.
+c.save(); c.shadowColor = "rgba(0, 0, 0, .6)"; c.shadowBlur = 8; c.shadowOffsetX = 4; c.shadowOffsetY = 5; c.fillStyle = "white"; c.fillRect(20, 130, 40, 30); c.beginPath(); c.arc(100, 145, 15, 0, 7); c.fill();
+c.shadowBlur = 0; c.shadowColor = "red"; c.lineWidth = 3; c.strokeRect(140, 130, 30, 30); c.shadowOffsetX = 200; c.shadowBlur = 20; c.fillRect(-180, 130, 40, 30); c.drawImage(tile, 200, 135, 20, 20); c.restore();
+// Maneiras de juntar as cores.
+const modes = "source-over source-in source-out source-atop destination-over destination-in destination-out destination-atop lighter copy xor multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion".split(" ");
+const small = document.createElement("canvas"); small.width = small.height = 30; const s = small.getContext("2d");
+modes.forEach((mode, at) => {
+  s.globalCompositeOperation = "source-over"; s.clearRect(0, 0, 30, 30); s.fillStyle = "rgba(200, 80, 20, .9)"; s.fillRect(0, 0, 20, 20); s.globalCompositeOperation = mode; s.fillStyle = "rgba(60, 160, 220, .8)"; s.beginPath(); s.arc(18, 18, 11, 0, 7); s.fill();
+  c.drawImage(small, 5 + at % 11 * 37, 180 + (at / 11 | 0) * 35);
+});
+// Ponto a ponto.
+const image = c.createImageData(40, 40);
+for (let at = 0; at < 1600; at += 1) image.data.set([at % 40 * 6, at / 40 * 6, 128, at % 7 ? 255 : 100], at * 4);
+c.putImageData(image, 10, 260); c.putImageData(image, 60, 260, 10, 10, 20, 15);
+const copy = c.getImageData(0, 0, 60, 40); for (let at = 0; at < copy.data.length; at += 4) copy.data[at] = 255 - copy.data[at]; c.putImageData(copy, 110, 260);
+c.drawImage(c.canvas, 0, 170, 180, 80, 200, 260, 90, 40);
+c.drawImage(c.canvas, 300, 0, 60, 60, 320, 255, 25, 25);
+</script>

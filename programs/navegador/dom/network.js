@@ -29,9 +29,14 @@
     static createObjectURL(blob) {
       const link = `blob:${location.origin}/${crypto.randomUUID()}`;
       blobs.set(link, blob);
+      // Uma imagem destas vai buscá-la o navegador, que não chega às coisas daqui.
+      if (blob.type.startsWith("image/")) d.lend(link, `data:${blob.type};base64,${base64(bytesOf(blob))}`);
       return link;
     }
-    static revokeObjectURL(link) { blobs.delete(link); }
+    static revokeObjectURL(link) {
+      blobs.delete(link);
+      d.lend(link, "");
+    }
     // Um endereço que só diz o que muda em relação a este.
     #join(link) {
       if (!(this.#protocol in USUAL)) return link.startsWith("#") ? this.href.split("#")[0] + link : "";

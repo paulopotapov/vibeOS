@@ -344,11 +344,14 @@
     event.isTrusted = true;
     return event;
   };
+  let last = [0, 0];
   const elementOf = (node) => (d.kind(node) === 1 ? node : d.parent(node) && elementOf(d.parent(node)));
-  let over = null;
+  let [over, buttons] = [null, 0];
   const hover = (node, clientX, clientY) => {
-    const target = node && elementOf(node);
-    const at = { clientX, clientY, screenX: clientX, screenY: clientY };
+    // Com o botão em baixo, a página continua a saber do rato mesmo que ele saia dela.
+    const target = node ? elementOf(node) : buttons ? document.documentElement : null;
+    const at = { clientX, clientY, screenX: clientX, screenY: clientY, buttons, movementX: clientX - last[0], movementY: clientY - last[1] };
+    last = [clientX, clientY];
     const both = (on, type, more) => {
       send(on, trusted(PointerEvent, "pointer" + type, { ...at, ...more }));
       send(on, trusted(MouseEvent, "mouse" + type, { ...at, ...more }));
@@ -370,32 +373,57 @@
     send(node, trusted(Kind, type, { [key]: name, elapsedTime, pseudoElement, cancelable: false }));
   };
   d.point = (node, clientX, clientY) => hover(node, clientX, clientY);
-  // Um clique. Diz se o campo ficou pronto para se escrever nele.
-  d.press = (node, clientX, clientY) => {
+  // O botão do rato desce. Diz se o navegador pode fazer o que costuma, como escolher texto.
+  let pressed = null;
+  d.down = (node, clientX, clientY) => {
     const target = elementOf(node);
+    pressed = null;
     if (!target || isOff(target)) return false;
+    pressed = target;
     const at = { clientX, clientY, screenX: clientX, screenY: clientY, detail: 1 };
     hover(target, clientX, clientY);
-    send(target, trusted(PointerEvent, "pointerdown", { ...at, buttons: 1 }));
-    const mayFocus = send(target, trusted(MouseEvent, "mousedown", { ...at, buttons: 1 }));
-    if (mayFocus && isConnected(target)) {
+    buttons = 1;
+    send(target, trusted(PointerEvent, "pointerdown", { ...at, buttons }));
+    const isAllowed = send(target, trusted(MouseEvent, "mousedown", { ...at, buttons }));
+    if (isAllowed && isConnected(target)) {
       let field = target;
       while (field && d.kind(field) === 1 && !canFocus(field)) field = d.parent(field);
       moveFocus(field && d.kind(field) === 1 ? field : null);
     }
+    return isAllowed;
+  };
+  // E sobe: se foi no mesmo sítio, é um clique. Diz se o campo ficou pronto para se escrever nele.
+  let lastClick = [null, 0];
+  d.up = (node, clientX, clientY) => {
+    const target = (node && elementOf(node)) ?? document.documentElement;
+    const at = { clientX, clientY, screenX: clientX, screenY: clientY, detail: 1 };
+    if (last[0] !== clientX || last[1] !== clientY) hover(node, clientX, clientY);
+    buttons = 0;
     send(target, trusted(PointerEvent, "pointerup", at));
     send(target, trusted(MouseEvent, "mouseup", at));
-    return isConnected(target) && click(target, trusted(PointerEvent, "click", at));
+    // De uma ponta à outra de uma caixa, o clique é da caixa.
+    let clicked = pressed;
+    pressed = null;
+    while (clicked && !d.inside(target, clicked)) clicked = d.parent(clicked);
+    if (!clicked || d.kind(clicked) !== 1 || !isConnected(clicked) || isOff(clicked)) return false;
+    const isAgain = lastClick[0] === clicked && now() - lastClick[1] < 400;
+    lastClick = isAgain ? [null, 0] : [clicked, now()];
+    const isAllowed = click(clicked, trusted(PointerEvent, "click", { ...at, detail: isAgain ? 2 : 1 }));
+    if (isAgain && isConnected(clicked)) send(clicked, trusted(MouseEvent, "dblclick", { ...at, detail: 2 }));
+    return isAllowed;
   };
   const CODES = { Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, " ": 32 };
   const codeOf = (key) => (key === " " ? "Space" : /^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : /^\d$/.test(key) ? "Digit" + key : key);
-  // Uma tecla. Diz se o navegador pode fazer com ela o que costuma.
-  d.key = (key, ctrlKey) => {
-    const here = () => d.focused() ?? document.body ?? document.documentElement;
+  const here = () => d.focused() ?? document.body ?? document.documentElement;
+  // As teclas que estão em baixo, e o que se disse de cada uma.
+  const down = new Map();
+  // Uma tecla desce, ou continua em baixo. Diz se o navegador pode fazer com ela o que costuma.
+  d.key = (key, ctrlKey, shiftKey) => {
     const target = here();
     const isLetter = key.length === 1;
     const keyCode = CODES[key] ?? key.toUpperCase().charCodeAt(0);
-    const options = { key, code: codeOf(key), keyCode, which: keyCode, ctrlKey, shiftKey: isLetter && key !== key.toLowerCase() };
+    const options = { key, code: codeOf(key), keyCode, which: keyCode, ctrlKey, shiftKey, repeat: down.has(key) };
+    down.set(key, { ...options, repeat: false });
     let isAllowed = send(target, trusted(KeyboardEvent, "keydown", options));
     if (isAllowed && !ctrlKey && (isLetter || key === "Enter")) {
       const charCode = isLetter ? key.charCodeAt(0) : 13;
@@ -406,8 +434,11 @@
       click(target, trusted(PointerEvent, "click"));
       isAllowed = false;
     }
-    send(here(), trusted(KeyboardEvent, "keyup", options));
     return isAllowed;
+  };
+  d.lift = (key) => {
+    const options = down.get(key);
+    if (down.delete(key)) send(here(), trusted(KeyboardEvent, "keyup", options));
   };
   // A pessoa escreveu num campo ou escolheu uma opção: `data` é a letra, se foi uma.
   d.typed = (node, text, data) => {

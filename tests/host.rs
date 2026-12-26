@@ -8,12 +8,17 @@ mod dtb;
 mod bitmap;
 mod browser;
 mod drawings;
+mod easels;
 #[path = "../src/crypto/mod.rs"]
 mod crypto;
 #[path = "../programs/navegador/bend.rs"]
 mod bend;
 #[path = "../programs/navegador/boxes.rs"]
 mod boxes;
+#[path = "../programs/navegador/brush.rs"]
+mod brush;
+#[path = "../programs/navegador/easel.rs"]
+mod easel;
 #[path = "../programs/navegador/css/mod.rs"]
 mod css;
 #[path = "../programs/navegador/layout.rs"]
@@ -41,6 +46,8 @@ mod page;
 mod reader;
 #[path = "../programs/navegador/saved.rs"]
 mod saved;
+#[path = "../programs/navegador/shapes.rs"]
+mod shapes;
 #[path = "../programs/navegador/svg.rs"]
 mod svg;
 #[path = "../src/picture/mod.rs"]
@@ -218,6 +225,45 @@ fn heap_survives_random_use() {
     assert_eq!((heap.used(), heap.blocks()), (0, 0));
     // Com tudo devolvido, volta a caber um pedaço do tamanho da memória toda.
     assert!(heap.allocate(heap.capacity() - 16, 16).is_some());
+}
+
+/// Uma imagem nova a cada instante, com coisas pequenas a nascer e a morrer pelo meio,
+/// como num jogo. A memória entregue não pode crescer sem parar.
+#[test]
+fn heap_keeps_big_blocks_whole() {
+    const SIZE: usize = 64 << 20;
+    const BIG: usize = 1_152_000;
+    let mut memory = vec![0u128; SIZE / 16];
+    let start = memory.as_mut_ptr() as usize;
+    let (mut heap, mut end) = (heap::Heap::new(), start);
+    let mut random = Random(7);
+    let mut small = std::collections::VecDeque::new();
+    let mut shown = None;
+    // Tal como os programas: quando não há, pede-se mais.
+    let mut ask = |heap: &mut heap::Heap, size: usize| loop {
+        if let Some(found) = heap.allocate(size, 8) {
+            return found;
+        }
+        let more = (size + 4104).max(256 << 10).next_multiple_of(4096);
+        assert!(end + more <= start + SIZE, "a memória acabou");
+        unsafe { heap.add(end, end + more) };
+        end += more;
+    };
+    for _ in 0..2_000 {
+        let new = ask(&mut heap, BIG);
+        if let Some(old) = shown.replace(new) {
+            unsafe { heap.free(old) };
+        }
+        for _ in 0..200 {
+            small.push_back(ask(&mut heap, 16 + random.below(200)));
+        }
+        while small.len() > 9_000 {
+            let at = random.below(small.len());
+            unsafe { heap.free(small.swap_remove_back(at).unwrap()) };
+        }
+    }
+    heap.check(start);
+    assert!(heap.capacity() < 8 << 20, "{} KiB", heap.capacity() >> 10);
 }
 
 #[test]

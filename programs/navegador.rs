@@ -11,6 +11,10 @@ mod system;
 mod bend;
 #[path = "navegador/boxes.rs"]
 mod boxes;
+#[path = "navegador/brush.rs"]
+mod brush;
+#[path = "../src/crc.rs"]
+mod crc;
 #[path = "navegador/css/mod.rs"]
 #[allow(dead_code)]
 mod css;
@@ -32,6 +36,11 @@ mod layout;
 #[path = "../src/line.rs"]
 #[allow(dead_code)]
 mod line;
+#[path = "navegador/easel.rs"]
+mod easel;
+#[path = "../src/font.rs"]
+#[allow(dead_code)]
+mod font;
 #[path = "../src/maths.rs"]
 #[allow(dead_code)]
 mod maths;
@@ -43,6 +52,9 @@ mod page;
 mod painter;
 #[path = "../src/picture/mod.rs"]
 mod picture;
+#[path = "../src/picture/write.rs"]
+#[allow(dead_code)]
+mod picture_writer;
 #[path = "navegador/reader.rs"]
 mod reader;
 #[path = "navegador/scripts.rs"]
@@ -53,8 +65,12 @@ mod selector;
 mod sheets;
 #[path = "navegador/saved.rs"]
 mod saved;
+#[path = "navegador/shapes.rs"]
+mod shapes;
 #[path = "navegador/svg.rs"]
 mod svg;
+
+core::arch::global_asm!(include_str!("../crc.s"));
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -71,7 +87,7 @@ use http::{Response, Session, Stream, Url};
 use keys::Key;
 use line::Line;
 use orders::Pending;
-use page::{colors, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
+use page::{colors, Area, Field, Item, Kind, Layout, Mark, Sizes, Spot, Value, Values};
 use painter::Painter;
 use picture::Picture;
 use reader::Numbers;
@@ -192,6 +208,10 @@ struct Page {
     pictures: BTreeMap<usize, Rc<Shown>>,
     /// De como estava cada desenho da página quando se pintou, e em que tamanho.
     drawn: BTreeMap<usize, (u64, i32, i32)>,
+    /// As folhas onde os programas dela pintam.
+    easels: BTreeMap<usize, brush::Canvas>,
+    /// As imagens que eles fizeram, pelo endereço que lhes deram.
+    lent: BTreeMap<String, String>,
     dots: usize,
     /// As imagens dos fundos, pelo endereço. Nada se não prestarem.
     backdrops: BTreeMap<String, Option<Rc<Image>>>,
@@ -223,6 +243,8 @@ impl Page {
             sizes: Sizes::new(),
             pictures: BTreeMap::new(),
             drawn: BTreeMap::new(),
+            easels: BTreeMap::new(),
+            lent: BTreeMap::new(),
             dots: 0,
             backdrops: BTreeMap::new(),
             waiting_backdrops: VecDeque::new(),
@@ -345,6 +367,12 @@ struct Browser {
     closed: bool,
     /// O que se vê já não é o que está na janela.
     is_old: bool,
+    /// O nó da página onde se carregou no botão do rato, enquanto não se larga.
+    pressed: Option<usize>,
+    /// Se a última tecla veio com shift.
+    has_shift: bool,
+    /// O bocado da página que os programas dela pintaram de novo, se for só isso que mudou.
+    wet: Option<Area>,
     /// O que cada site guarda, para sempre e só enquanto a janela está aberta.
     stored: BTreeMap<String, [BTreeMap<String, String>; 2]>,
     /// Os sites com coisas que ainda não estão no disco, e quando se guardam.
@@ -568,6 +596,9 @@ impl Browser {
             felt: (None, None),
             closed: false,
             is_old: true,
+            wet: None,
+            pressed: None,
+            has_shift: false,
             stored: BTreeMap::new(),
             unsaved: Vec::new(),
             trip: None,
@@ -640,10 +671,10 @@ impl Browser {
             self.arrange_around(self.page.scroll);
         }
         let is_good = picture.is_some();
-        if let Some(picture) = picture {
-            self.keep(&picture, nodes, room);
+        if let Some(picture) = &picture {
+            self.keep(picture, nodes, room);
         }
-        self.tell_picture(nodes, is_good);
+        self.tell_picture(nodes, is_good, picture.map(|picture| picture.whole()));
     }
 
     /// Guarda a imagem no tamanho em que cada nó a mostra.
@@ -716,7 +747,7 @@ impl Browser {
 
     /// A página é outra: o que estava debaixo do rato já não existe.
     fn lift_pointer(&mut self) {
-        (self.hover, self.felt, self.is_felt) = (None, (None, None), false);
+        (self.hover, self.felt, self.is_felt, self.pressed) = (None, (None, None), false, None);
     }
 
     /// Vê por cima de que é que está o rato, e se isso ou o cursor mudam o aspeto da página.
@@ -873,13 +904,32 @@ impl Browser {
         window.text(x + 286, y + 10, 16, color, &text);
     }
 
+    fn painter(&self) -> Painter<'_> {
+        Painter { window: &self.window, page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }
+    }
+
+    /// Pinta só este bocado da folha. Falso se houver algo por cima dela, e tiver de ser tudo.
+    fn draw_part(&mut self, area: Area) -> bool {
+        if self.shows_numbers || self.glow.is_some() || self.focus == Focus::Find || !self.status.is_empty() || self.hint.is_some() {
+            return false;
+        }
+        let view = Area { x: 0, y: BAR, w: self.window.width - SCROLL, h: self.window.height - BAR };
+        let area = Area { y: area.y - self.page.scroll + BAR, ..area }.meet(view);
+        if area.w > 0 && area.h > 0 {
+            self.painter().part(area);
+            self.window.show_part(area.x, area.y, area.w, area.h);
+        }
+        true
+    }
+
     fn draw(&mut self) {
         self.update_search();
         if self.shows_numbers {
             self.number_things();
         }
+        self.wet = None;
+        self.painter().page();
         let window = &self.window;
-        Painter { window, page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node) }.page();
         window.fill(0, 0, window.width, BAR, PANEL);
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
@@ -1543,18 +1593,22 @@ impl Browser {
             // fica a ver as letras chegarem atrasadas.
             let is_loading = !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()) })) else {
                 if !self.is_felt {
                     self.feel();
                 }
-                let is_time = system::time() >= drawn + FRAME;
+                // Só um bocado custa pouco, e é nos jogos que faz falta depressa.
+                let is_time = system::time() >= drawn + if self.is_old { FRAME } else { FRAME / 2 };
                 if !self.is_old && system::time() >= self.next_move {
                     self.animate();
                 }
-                if !(self.is_old && is_time) && self.work() {
+                if !((self.is_old || self.wet.is_some()) && is_time) && self.work() {
                     continue;
                 }
-                if self.is_old {
+                let wet = self.wet.take();
+                if !self.is_old && wet.is_some_and(|area| self.draw_part(area)) {
+                    drawn = system::time();
+                } else if self.is_old || wet.is_some() {
                     self.is_old = false;
                     self.draw();
                     drawn = system::time();
@@ -1569,8 +1623,19 @@ impl Browser {
             };
             let next = match kind {
                 abi::EVENT_CLOSE => return,
-                abi::EVENT_KEY => key_of(a as u32).map_or(Next::Nothing, |key| self.key(key)),
+                abi::EVENT_KEY => {
+                    self.has_shift = b != 0;
+                    key_of(a as u32).map_or(Next::Nothing, |key| self.key(key))
+                }
+                abi::EVENT_LIFT => {
+                    key_of(a as u32).into_iter().for_each(|key| self.lift(key));
+                    Next::Nothing
+                }
                 abi::EVENT_PRESS => self.click(a, b),
+                abi::EVENT_DRAG if self.pressed.is_some() => {
+                    (self.pointer, self.is_felt) = (Some((a, b)), false);
+                    if self.selecting { self.select_to(a, b) } else { Next::Nothing }
+                }
                 abi::EVENT_DRAG if self.selecting => self.select_to(a, b),
                 abi::EVENT_DRAG => self.drag(b),
                 abi::EVENT_POINT => {
@@ -1585,7 +1650,7 @@ impl Browser {
                 abi::EVENT_CHOSEN => self.chosen(a as usize),
                 abi::EVENT_RELEASE => {
                     (self.dragging, self.selecting) = (None, false);
-                    Next::Nothing
+                    self.release_page(a, b)
                 }
                 abi::EVENT_WHEEL => {
                     self.scroll_by(-a * STEP);

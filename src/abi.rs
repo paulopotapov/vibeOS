@@ -28,6 +28,9 @@ pub const WINDOW_OPEN: u64 = 9;
 pub const WINDOW_EVENT: u64 = 10;
 /// window_show(): mostra o que se desenhou.
 pub const WINDOW_SHOW: u64 = 11;
+/// window_show_part(sítio, tamanho): o mesmo, mas só um retângulo dela, com os dois números de
+/// cada um juntos como no `DRAW`. O resto do que se desenhou fica à espera.
+pub const WINDOW_SHOW_PART: u64 = 40;
 /// draw(forma, x | y << 32, largura | altura << 32, cor, texto ou pontos, tamanho)
 pub const DRAW: u64 = 12;
 /// random(): 63 bits ao acaso.

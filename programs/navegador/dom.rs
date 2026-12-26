@@ -4,9 +4,11 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::brush::{self, Canvas};
 use super::html::{Document, COMMENT, FRAGMENT};
 use super::http::{Cookies, Url};
 use super::js::library;
@@ -14,12 +16,14 @@ use super::js::machine::{Call, Machine};
 use super::js::value::*;
 use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
+use super::picture::Picture;
 use super::selector::{Now, Selector};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
     include_str!("dom/nodes.js"),
     include_str!("dom/elements.js"),
+    include_str!("dom/canvas.js"),
     include_str!("dom/document.js"),
     include_str!("dom/network.js"),
     include_str!("dom/window.js"),
@@ -80,6 +84,13 @@ pub struct World {
     pub is_unsaved: bool,
     pub wishes: Vec<Wish>,
     pub random: Option<fn() -> u64>,
+    /// As folhas dos `<canvas>` em que se pinta, e as imagens inteiras que se podem pintar lá.
+    pub easels: BTreeMap<usize, Canvas>,
+    pub originals: BTreeMap<usize, Rc<Picture>>,
+    /// As imagens feitas pelos programas: o endereço que lhes deram, e elas num `data:`.
+    pub lent: BTreeMap<String, String>,
+    /// Há tinta nova em alguma.
+    pub is_wet: bool,
     /// Os objetos que já se deram para cada nó, e de quem herdam os de cada etiqueta.
     wrappers: Vec<Option<Ref>>,
     parents: BTreeMap<String, Ref>,
@@ -99,6 +110,15 @@ impl World {
         if core::mem::take(&mut self.is_old) {
             self.arrange();
         }
+    }
+
+    /// De quem herdam os objetos de uma espécie.
+    pub fn parent(&self, name: &str) -> Option<Ref> {
+        self.parents.get(name).copied()
+    }
+
+    pub fn set_parent(&mut self, name: &str, parent: Ref) {
+        self.parents.insert(name.to_string(), parent);
     }
 
     pub fn view(&self) -> View {
@@ -217,7 +237,7 @@ const NODES: library::Methods<'static> = &[
         let (name, parent) = (text(machine, call, 0)?, machine.argument(call, 1));
         if let Value::Object(parent) = parent {
             machine.roots.push(parent.into());
-            world(machine).parents.insert(name, parent);
+            world(machine).set_parent(&name, parent);
         }
         Ok(Value::Undefined)
     }),
@@ -600,6 +620,16 @@ const OUTSIDE: library::Methods<'static> = &[
         world(machine).wishes.push(Wish::Picture(node));
         Ok(Value::Undefined)
     }),
+    ("lend", 2, |machine, call| {
+        let (address, data) = (text(machine, call, 0)?, text(machine, call, 1)?);
+        let lent = &mut world(machine).lent;
+        if data.is_empty() {
+            lent.remove(&address);
+        } else {
+            lent.insert(address, data);
+        }
+        Ok(Value::Undefined)
+    }),
     ("push", 2, |machine, call| {
         let (address, is_new) = (text(machine, call, 0)?, machine.argument(call, 1).is_true());
         let page = world(machine);
@@ -701,7 +731,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, brush::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

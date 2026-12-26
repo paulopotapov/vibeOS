@@ -210,6 +210,11 @@ impl Builder<'_> {
         if element.name == "svg" {
             return self.drawing(node, look, link, parts);
         }
+        if element.name == "canvas" {
+            let (w, h) = super::brush::natural(element.attribute("width"), element.attribute("height"));
+            let content = Content::Picture(Some((w as i32, h as i32)));
+            return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
+        }
         let mut inside = self.children(node, &look, link);
         let is_empty = |parts: &[Part]| parts.iter().all(|part| matches!(part, Part::Bit(bit) if is_blank(bit)));
         // Uma ligação que só tem um desenho que aqui não se vê: fica o nome dela.
@@ -239,7 +244,7 @@ impl Builder<'_> {
     fn is_rich(&self, node: usize, look: &Look) -> bool {
         let is_seen = |inner: &usize| self.looks.own.get(*inner).and_then(Option::as_ref).is_some_and(|look| look.display != Display::None);
         let inside = self.document.inside(node);
-        let is_drawing = |inner: &usize| matches!(&self.document.nodes[*inner].name[..], "svg" | "img") && is_seen(inner);
+        let is_drawing = |inner: &usize| matches!(&self.document.nodes[*inner].name[..], "svg" | "img" | "canvas") && is_seen(inner);
         let has_extra = [&self.looks.before, &self.looks.after].iter().any(|all| inside.iter().any(|inner| all.contains_key(inner)));
         inside.iter().any(is_drawing) || look.is_dressed && (has_extra || inside.iter().skip(1).any(is_seen))
     }
