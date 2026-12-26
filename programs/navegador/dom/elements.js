@@ -393,9 +393,6 @@
       const { shadow } = own(this);
       return shadow?.mode === "open" ? shadow : null;
     }
-    setPointerCapture() {}
-    releasePointerCapture() {}
-    hasPointerCapture() { return false; }
     requestFullscreen() { return Promise.reject(new TypeError("Fullscreen is not supported")); }
   }
   const isSheet = (node) => node === document.documentElement || node === document.body;
