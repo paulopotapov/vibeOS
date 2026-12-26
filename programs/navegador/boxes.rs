@@ -255,6 +255,12 @@ impl Builder<'_> {
             let content = Content::Picture(Some(self.grown((w as i32, h as i32))));
             return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
         }
+        // O que está dentro é outra página (`framed.rs`): aqui só se lhe guarda o lugar.
+        if element.name == "iframe" {
+            let side = |name: &str, usual: i32| element.attribute(name).and_then(|side| side.trim().trim_end_matches("px").parse::<i32>().ok()).map_or(usual, |side| side.clamp(0, 4096));
+            let content = Content::Picture(Some(self.grown((side("width", 300), side("height", 150)))));
+            return parts.push(place(Shape { node, link, look, content, is_loose: false, is_button: false, mark: None, sizes: Cell::new(None) }));
+        }
         // O leitor desenha-o o `audio.js`, como um programa da página faria.
         if element.name == "audio" {
             let content = Content::Picture(Some(self.grown((300, 54))));

@@ -26,26 +26,6 @@
 
   // ---- Conversas entre partes da página.
 
-  class MessagePort extends EventTarget {
-    #other;
-    #isOpen = true;
-    static join(a, b) { [a.#other, b.#other] = [b, a]; }
-    postMessage(data) {
-      const to = this.#other;
-      data = structuredClone(data);
-      later(() => { if (to.#isOpen) send(to, new MessageEvent("message", { data })); });
-    }
-    start() {}
-    close() { this.#isOpen = false; }
-  }
-  accessors(MessagePort.prototype, ["message", "messageerror"]);
-  const joinPorts = MessagePort.join;
-  delete MessagePort.join;
-  class MessageChannel {
-    port1 = new MessagePort();
-    port2 = new MessagePort();
-    constructor() { joinPorts(this.port1, this.port2); }
-  }
   // Só há esta janela, por isso ninguém ouve.
   class BroadcastChannel extends EventTarget {
     constructor(name) {
@@ -291,13 +271,12 @@
     prompt(text = "") { d.say(String(text)); return null; },
     print() { d.print(); },
     stop: nothing, focus: nothing, blur: nothing, close: nothing,
-    open(link) {
-      if (link) go(link, true);
-      return null;
-    },
-    postMessage(data) {
-      data = structuredClone(data);
-      later(() => send(global, new MessageEvent("message", { data, origin: location.origin, source: global })));
+    open: openWindow,
+    postMessage(data, options, transfer) {
+      const target = typeof options === "string" ? options : (options?.targetOrigin ?? "/");
+      const [copy, ports] = cloneLocal(data, Array.from((typeof options === "string" ? transfer : options?.transfer) ?? []));
+      if (target !== "*" && target !== "/" && URL.parse(target)?.origin !== location.origin) return;
+      later(() => send(global, new MessageEvent("message", { data: copy, ports, origin: location.origin, source: global })));
     },
     reportError: say,
     Image: built("img", HTMLImageElement, (node, width, height) => {

@@ -250,7 +250,10 @@
       const message = "Uncaught " + (thrown instanceof Error ? String(thrown) : show(thrown));
       try { isTaken = !send(global, new ErrorEvent("error", { cancelable: true, message, error: thrown })); } finally { isSaying = false; }
     }
-    if (!isTaken) d.log("Uncaught " + (thrown instanceof Error ? thrown.stack || String(thrown) : show(thrown)));
+    if (isTaken) return;
+    // Num programa ao lado, quem diz o erro é quem o criou, se não o tratar.
+    if (d.failed) d.failed(thrown instanceof Error ? String(thrown) : show(thrown));
+    else d.log("Uncaught " + (thrown instanceof Error ? thrown.stack || String(thrown) : show(thrown)));
   };
 
   class EventTarget {

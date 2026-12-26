@@ -225,7 +225,7 @@ impl Transfer {
         if is_trusted(&self.url) {
             let site = match &page.url {
                 Some(here) if !is_cross && own_of(here) == own_of(&self.url) => "same-origin",
-                Some(here) if site_of(here) == site_of(&self.url) => "same-site",
+                Some(here) if page.origin != "null" && site_of(here) == site_of(&self.url) => "same-site",
                 _ => "cross-site",
             };
             let mode = match job.manner {
@@ -239,7 +239,7 @@ impl Transfer {
             add(&mut headers, "Sec-Fetch-Dest", if job.manner == Manner::Sound { "audio" } else { "empty" });
         }
         let cookies = if self.has_cookies(page) && !self.is_asking { Share::Home } else { Share::Never };
-        let cross_site = page.url.as_ref().is_none_or(|here| site_of(here) != site_of(&self.url));
+        let cross_site = page.origin == "null" || page.url.as_ref().is_none_or(|here| site_of(here) != site_of(&self.url));
         let body = if self.is_asking { &[] } else { job.body.as_deref().unwrap_or(&[]) };
         let method = if self.is_asking { "OPTIONS" } else { &job.method };
         http::Request { method, headers, body, cookies, cross_site }.write(&self.url, session)
@@ -506,7 +506,7 @@ impl Browser {
         let mut hub = core::mem::take(&mut script.hub);
         hub.next = now + EVERY_MS;
         let url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
-        let page = Page { origin: if url.is_some() { origin(&self.page.place) } else { String::from("null") }, url };
+        let page = Page { origin: if url.is_some() && !self.page.is_opaque { origin(&self.page.place) } else { String::from("null") }, url };
         self.session.cookies.date = system::date();
         self.session.cookies.top = page.url.as_ref().map(site_of).unwrap_or_default();
         self.session.now = now;

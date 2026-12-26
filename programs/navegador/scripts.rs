@@ -9,6 +9,7 @@ use super::dom::{self, Wish, World};
 use super::js::machine::Machine;
 use super::js::value::{Answer, Ref, Value as Thing};
 use super::transfers;
+use super::workers::{self, Letter};
 use super::*;
 
 /// A pilha que tem de sobrar para o que se faz fora dos programas da página.
@@ -21,26 +22,41 @@ const TURN: u64 = 12;
 const SAVE_AFTER: u64 = 1_000;
 
 pub struct Script {
-    machine: Machine,
-    bridge: Ref,
+    pub machine: Machine,
+    pub bridge: Ref,
     /// Quando toca o próximo temporizador.
-    due: Option<u64>,
+    pub due: Option<u64>,
     /// O que ainda falta para a página estar pronta, por ordem.
-    tasks: VecDeque<Task>,
+    pub tasks: VecDeque<Task>,
     /// Os pedidos de dados.
     pub hub: transfers::Hub,
-    is_complete: bool,
+    pub is_complete: bool,
     /// O que os programas já sabem do que a pessoa fez.
     seen: (i32, i32, i32),
+    /// Os programas ao lado que esta página criou.
+    pub crew: workers::Crew,
+    /// Se esta máquina é ela um deles.
+    pub beside: Option<Box<workers::Beside>>,
 }
 
-enum Task {
+pub enum Task {
     /// Um `<script>`.
     Program(usize),
     Stage(&'static str),
     Import { name: String, from: String, promise: Ref },
     /// Chegou a folha de estilo que este nó pedia.
     Sheet(usize),
+    /// Arrancar um programa ao lado.
+    Boot { is_module: bool, source: Option<String> },
+    /// Um recado de outra máquina.
+    Letter { from: f64, letter: Letter },
+}
+
+impl Script {
+    /// A máquina de um programa que corre ao lado: não tem fases de página para passar.
+    pub fn beside(machine: Machine, bridge: Ref, beside: Box<workers::Beside>) -> Self {
+        Script { machine, bridge, due: None, tasks: VecDeque::new(), hub: Default::default(), is_complete: true, seen: (0, 0, 0), crew: Default::default(), beside: Some(beside) }
+    }
 }
 
 /// Para onde um programa quer ir. Quem não conta como passo novo toma o lugar da página.
@@ -65,7 +81,7 @@ unsafe impl Sync for Meanwhile {}
 static MEANWHILE: Meanwhile = Meanwhile { since: Cell::new(0), asked: Cell::new(0), events: RefCell::new(VecDeque::new()), size: Cell::new((0, 0)) };
 
 /// A máquina pergunta isto de vez em quando: é para parar?
-fn is_enough() -> bool {
+pub fn is_enough() -> bool {
     speakers::feed();
     let now = system::time();
     if now < MEANWHILE.since.get() + PATIENCE || now < MEANWHILE.asked.get() + 100 {
@@ -101,7 +117,7 @@ pub fn missed_event() -> Option<system::Event> {
 
 /// Os milésimos desde 1970. O relógio da máquina só dá segundos certos; o resto conta-se
 /// desde que se ligou.
-fn clock() -> f64 {
+pub fn clock() -> f64 {
     struct Start(Cell<u64>);
     unsafe impl Sync for Start {}
     static START: Start = Start(Cell::new(0));
@@ -190,8 +206,11 @@ impl Browser {
         swap(&mut page.scroll, &mut world.scroll);
         swap(&mut page.easels, &mut world.easels);
         swap(&mut page.lent, &mut world.lent);
-        swap(&mut self.session.cookies, &mut world.cookies);
-        swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
+        // Uma página fechada numa caixa de areia não tem cookies nem o que o site guardou.
+        if !page.is_opaque {
+            swap(&mut self.session.cookies, &mut world.cookies);
+            swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
+        }
     }
 
     /// O que este site guardou das outras vezes.
@@ -228,7 +247,12 @@ impl Browser {
         (world.hover, world.active, world.time) = (self.hover, self.active, system::time());
         world.address = full(&self.page.trail[self.page.step]);
         world.url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
-        self.lend(world);
+        world.is_gesture = self.pressed_at.is_some_and(|time| system::time() < time + 5000);
+        // Quem corre ao lado não tem página, e o endereço é o dele.
+        let is_beside = script.beside.as_ref().map(|beside| world.address.clone_from(&beside.address)).is_some();
+        if !is_beside {
+            self.lend(world);
+        }
         MEANWHILE.since.set(system::time());
         MEANWHILE.asked.set(0);
         MEANWHILE.size.set((self.window.width, self.window.height));
@@ -239,7 +263,11 @@ impl Browser {
         script.due = (left >= 0.0).then(|| system::time() + left as u64);
         machine.temps.clear();
         let world = dom::world(machine);
-        self.lend(world);
+        if is_beside {
+            (world.is_old, world.is_changed, world.is_unsaved, world.is_wet) = (false, false, false, false);
+        } else {
+            self.lend(world);
+        }
         let (is_old, is_changed) = (core::mem::take(&mut world.is_old), core::mem::take(&mut world.is_changed));
         let is_unsaved = core::mem::take(&mut world.is_unsaved);
         let is_wet = core::mem::take(&mut world.is_wet);
@@ -252,7 +280,7 @@ impl Browser {
         } else {
             self.page.script = Some(script);
         }
-        if is_unsaved && !self.unsaved.iter().any(|(site, _)| *site == origin(&self.page.place)) {
+        if is_unsaved && !self.page.is_opaque && !self.unsaved.iter().any(|(site, _)| *site == origin(&self.page.place)) {
             self.unsaved.push((origin(&self.page.place), system::time() + SAVE_AFTER));
         }
         if is_old {
@@ -267,7 +295,9 @@ impl Browser {
         if is_changed {
             self.refresh();
         }
-        self.follow_focus(focus);
+        if !is_beside {
+            self.follow_focus(focus);
+        }
         if let Some((node, at)) = caret {
             self.move_caret(node, at);
         }
@@ -278,6 +308,7 @@ impl Browser {
     /// A página mudou por dentro.
     fn refresh(&mut self) {
         self.is_old = true;
+        self.page.wants_frames = true;
         self.selection = None;
         self.look_again = true;
         self.scroll_by(0);
@@ -304,6 +335,9 @@ impl Browser {
         let title = self.page.document.title().unwrap_or_default();
         if title != self.page.title {
             self.page.title = title;
+            if self.depth > 0 {
+                return;
+            }
             self.window.set_title(&title_of(&self.page));
         }
     }
@@ -420,6 +454,10 @@ impl Browser {
                     self.page.waiting.push_back((place, Vec::from([node])));
                 }
             }
+            Wish::Post { to, letter } if to < 0.0 => self.send_window(to, letter),
+            Wish::Frame { node, content } => self.fill_frame(node, content),
+            Wish::Popup(address) => self.popup_window(&address),
+            wish @ (Wish::Worker { .. } | Wish::Post { .. } | Wish::Terminate(_) | Wish::Missing(_)) => self.tend(wish),
             wish => {
                 let Some(script) = &mut self.page.script else { return };
                 match wish {
@@ -467,7 +505,7 @@ impl Browser {
         self.page.hall = dom::world(&mut machine).hall.clone();
         self.lend(dom::world(&mut machine));
         let seen = (self.window.width, self.window.height, self.page.scroll);
-        self.page.script = Some(Script { machine, bridge, due: None, tasks: VecDeque::new(), hub: Default::default(), is_complete: false, seen }.into());
+        self.page.script = Some(Script { machine, bridge, due: None, tasks: VecDeque::new(), hub: Default::default(), is_complete: false, seen, crew: Default::default(), beside: None }.into());
         let tasks = self.script(|machine, bridge| {
             let list = dom::ask(machine, bridge, "scripts", &[])?;
             let all = machine.items(&list)?;
@@ -508,18 +546,23 @@ impl Browser {
     /// Quanto tempo se pode esperar pela pessoa sem deixar os programas à espera.
     pub fn spare_time(&self) -> u64 {
         const LONG: u64 = 60_000;
-        let Some(script) = &self.page.script else { return LONG };
+        let Some(script) = &self.page.script else { return if self.page.frames_busy() { 0 } else { self.page.frames_due().map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG)) } };
+        if script.crew.is_busy() || self.page.frames_busy() {
+            return 0;
+        }
+        let crew = [script.crew.due(), self.page.frames_due()].into_iter().flatten().min().map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG));
         if !script.tasks.is_empty() || !script.is_complete {
             return 0;
         }
-        script.due.map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG)).min(self.transfer_nap())
+        script.due.map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG)).min(crew).min(self.transfer_nap())
     }
 
     /// Se os programas da página ainda têm que fazer, e quando toca o próximo temporizador.
     /// Nada, se ela não os tiver.
     pub fn pace(&self) -> Option<(bool, Option<u64>)> {
         let script = self.page.script.as_ref()?;
-        Some((!script.tasks.is_empty() || script.hub.is_busy(), script.due))
+        let due = [script.due, script.crew.due()].into_iter().flatten().min();
+        Some((!script.tasks.is_empty() || script.hub.is_busy() || script.crew.is_busy(), due))
     }
 
     /// Destes nós, os que fazem alguma coisa quando se carrega neles.
@@ -535,6 +578,17 @@ impl Browser {
 
     /// Faz um bocadinho do que há para fazer. Falso se não havia nada.
     pub fn work(&mut self) -> bool {
+        // À vez, para nem a página nem quem corre ao lado ficar à espera do outro.
+        self.page.turn = self.page.turn.wrapping_add(1);
+        match self.page.turn % 3 {
+            0 => self.work_beside() || self.work_own() || self.work_frames(),
+            1 => self.work_own() || self.work_frames() || self.work_beside(),
+            _ => self.work_frames() || self.work_beside() || self.work_own(),
+        }
+    }
+
+    /// Um bocadinho do que tem para fazer a máquina que está em `page.script`.
+    pub fn work_own(&mut self) -> bool {
         // Os pedidos vão primeiro: há páginas com um temporizador sempre a tocar.
         let had_news = self.pump();
         let Some(script) = &mut self.page.script else { return false };
@@ -561,6 +615,8 @@ impl Browser {
         match task {
             Task::Stage(name) => drop(self.script(|machine, bridge| dom::ask(machine, bridge, "stage", &[name.into()]))),
             Task::Program(node) => self.run_program(node),
+            Task::Boot { is_module, source } => self.boot(is_module, source),
+            Task::Letter { from, letter } => drop(self.script(|machine, bridge| workers::deliver(machine, bridge, from, letter))),
             Task::Sheet(node) => drop(self.script(|machine, bridge| {
                 let link = dom::wrap(machine, node);
                 dom::ask(machine, bridge, "ended", &[link, true.into()])
@@ -642,7 +698,7 @@ impl Browser {
         })?
     }
 
-    fn fetch_program(&mut self, address: &str) -> Result<String, String> {
+    pub fn fetch_program(&mut self, address: &str) -> Result<String, String> {
         self.status = String::from("A carregar os programas da página. Escape para desistir.");
         self.draw();
         let answer = match (place_of(address), &self.page.place) {
@@ -669,7 +725,7 @@ impl Browser {
 
     // Os módulos.
 
-    fn add_module(&mut self, address: &str, text: &str) -> Result<usize, String> {
+    pub fn add_module(&mut self, address: &str, text: &str) -> Result<usize, String> {
         self.script(|machine, _| machine.add_module(address, text)).ok_or_else(|| format!("Failed to read {address}"))
     }
 
@@ -694,7 +750,7 @@ impl Browser {
     }
 
     /// Vai buscar tudo o que este módulo pede, e o que esses pedirem.
-    fn link(&mut self, module: usize) -> Result<(), String> {
+    pub fn link(&mut self, module: usize) -> Result<(), String> {
         loop {
             let Some(script) = &self.page.script else { return Err(String::from("Stopped")) };
             // Os que se pedem uns aos outros em círculo já cá estão quando se chega a eles.

@@ -20,6 +20,8 @@ use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::picture::Picture;
 use super::selector::{Now, Selector};
+use super::framed;
+use super::workers::{self, Letter};
 use super::{motion, scrolls, studio};
 
 const DOM: &str = concat!(
@@ -35,6 +37,8 @@ const DOM: &str = concat!(
     include_str!("dom/network.js"),
     include_str!("dom/sockets.js"),
     include_str!("dom/audio.js"),
+    include_str!("dom/workers.js"),
+    include_str!("dom/framed.js"),
     include_str!("dom/window.js"),
 );
 /// A espécie dos objetos que são nós da página.
@@ -95,6 +99,17 @@ pub enum Wish {
     Print,
     /// Abrir o que um campo tem para se escolher.
     Pick(usize),
+    /// Um programa ao lado (`workers.rs`), com o texto dele se já cá estava.
+    Worker { id: f64, address: String, is_module: bool, name: String, source: Option<String> },
+    /// Um recado para outra máquina: 0 é quem criou esta.
+    Post { to: f64, letter: Letter },
+    Terminate(f64),
+    /// Um `importScripts` que pediu o que ainda não cá está.
+    Missing(String),
+    /// Abrir outra janela do navegador.
+    Popup(String),
+    /// O que se escreveu de fora numa página em branco que está num `<iframe>`.
+    Frame { node: usize, content: framed::Content },
 }
 
 /// A página, enquanto os programas mexem nela.
@@ -135,6 +150,8 @@ pub struct World {
     pub is_unsaved: bool,
     pub wishes: Vec<Wish>,
     pub random: Option<fn() -> u64>,
+    /// A pessoa acabou de carregar em alguma coisa.
+    pub is_gesture: bool,
     /// As folhas dos `<canvas>` em que se pinta, e as imagens inteiras que se podem pintar lá.
     pub easels: BTreeMap<usize, Canvas>,
     pub originals: BTreeMap<usize, Rc<Picture>>,
@@ -879,7 +896,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, scrolls::BRIDGE, brush::BRIDGE, studio::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, scrolls::BRIDGE, brush::BRIDGE, studio::BRIDGE, workers::BRIDGE, framed::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

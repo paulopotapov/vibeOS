@@ -51,6 +51,10 @@ mod papers;
 use crypto::hash;
 #[path = "../programs/navegador/dom.rs"]
 mod dom;
+#[path = "../programs/navegador/workers.rs"]
+mod workers;
+#[path = "../programs/navegador/framed.rs"]
+mod framed;
 #[path = "../src/editor.rs"]
 mod editor;
 #[path = "../src/elf.rs"]
