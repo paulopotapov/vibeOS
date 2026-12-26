@@ -1,0 +1,13 @@
+-1,3,5 -1 bigint 18446744073709551615
+18446744073709551614 NaN
+1.3369140625,65504,Infinity,5.960464477539063e-8,0,Infinity 1.3369140625
+true 0 0 undefined 8 7
+true 8 6 6
+corpo
+largo 2
+largo 1
+largo 3
+ai
+dentro
+largo z
+fora

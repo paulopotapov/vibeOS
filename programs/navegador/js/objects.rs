@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::machine::{Machine, Proto};
 use super::names::{self, Key};
 use super::tree::Sort;
+use super::bigint::Big;
 use super::value::*;
 
 /// O tamanho máximo de uma lista: mais do que isto não cabe na memória.
@@ -90,7 +91,7 @@ impl Machine {
                 None if key == names::LENGTH => Some((text.len().into(), 0)),
                 None => None,
             },
-            Class::View { .. } => key.position().and_then(|at| self.view_get(object, at as usize)).map(|number| (number.into(), OPEN)),
+            Class::View { .. } => key.position().and_then(|at| self.view_get(object, at as usize)).map(|value| (value, OPEN)),
             _ => None,
         };
         if let Some((value, flags)) = special {
@@ -257,8 +258,9 @@ impl Machine {
                     }
                 }
                 Class::View { .. } if key.position().is_some() => {
-                    let number = self.to_number(&value)?;
-                    self.view_set(at, key.position().unwrap_or(0) as usize, number);
+                    let Class::View { kind, .. } = self.heap[at].class else { return Ok(true) };
+                    let element = self.element(kind, &value)?;
+                    self.view_set(at, key.position().unwrap_or(0) as usize, &element);
                     return Ok(true);
                 }
                 _ => {}
@@ -493,7 +495,7 @@ impl Machine {
         let mut positions: Vec<Key> = match &inside.class {
             Class::Array(items) => items.iter().enumerate().filter(|(_, item)| !matches!(item, Value::Empty)).map(|(at, _)| Key::at(at as u32)).collect(),
             Class::Boxed(Value::Text(text)) => (0..text.len()).map(|at| Key::at(at as u32)).collect(),
-            Class::View { len, .. } => (0..*len).map(|at| Key::at(at as u32)).collect(),
+            Class::View { buffer, kind, start, len } => (0..self.view_len(*buffer, *kind, *start, *len)).map(|at| Key::at(at as u32)).collect(),
             _ => Vec::new(),
         };
         let mut texts = Vec::new();
@@ -658,23 +660,42 @@ impl Machine {
 
     // As listas de números.
 
-    pub fn view_get(&self, view: Ref, at: usize) -> Option<f64> {
-        let Class::View { buffer, kind, start, len } = &self.heap[view].class else { return None };
-        let Class::Buffer(bytes) = &self.heap[*buffer].class else { return None };
-        let size = kind.size();
-        let from = start + at * size;
-        let bytes = bytes.get(from..from + size).filter(|_| at < *len)?;
-        kind.read(bytes)
+    /// Quantos números tem agora: nenhum se o `ArrayBuffer` foi levado ou encolheu;
+    /// `usize::MAX` acompanha o tamanho de um que muda.
+    pub fn view_len(&self, buffer: Ref, kind: Number, start: usize, len: usize) -> usize {
+        let Class::Buffer(bytes) = &self.heap[buffer].class else { return 0 };
+        let room = bytes.len().saturating_sub(start) / kind.size();
+        if len == usize::MAX { room } else if len <= room { len } else { 0 }
     }
 
-    pub fn view_set(&mut self, view: Ref, at: usize, number: f64) {
+    pub fn view_get(&self, view: Ref, at: usize) -> Option<Value> {
+        let Class::View { buffer, kind, start, len } = &self.heap[view].class else { return None };
+        let len = self.view_len(*buffer, *kind, *start, *len);
+        let Class::Buffer(bytes) = &self.heap[*buffer].class else { return None };
+        let size = kind.size();
+        let from = start + at.min(len) * size;
+        let bytes = bytes.get(from..from + size).filter(|_| at < len)?;
+        kind.value(bytes)
+    }
+
+    /// O valor já tem de ser da espécie da lista (vê `element`).
+    pub fn view_set(&mut self, view: Ref, at: usize, value: &Value) {
         let Class::View { buffer, kind, start, len } = &self.heap[view].class else { return };
-        let (buffer, kind, start, len) = (*buffer, *kind, *start, *len);
+        let (buffer, kind, start) = (*buffer, *kind, *start);
+        let len = self.view_len(buffer, kind, start, *len);
         let Class::Buffer(bytes) = &mut self.heap[buffer].class else { return };
-        let from = start + at * kind.size();
+        let from = start + at.min(len) * kind.size();
         if let Some(place) = bytes.get_mut(from..from + kind.size()).filter(|_| at < len) {
-            kind.write(number, place);
+            kind.put(value, place);
         }
+    }
+
+    /// Converte para o que uma lista desta espécie guarda.
+    pub fn element(&mut self, kind: Number, value: &Value) -> Answer<Value> {
+        Ok(match kind {
+            Number::BigInt64 | Number::BigUint64 => Value::BigInt(self.to_big(value)?),
+            _ => Value::Number(self.to_number(value)?),
+        })
     }
 
     // O que é da página, e não da linguagem: quem trata disso pendura aqui as respostas.
@@ -750,7 +771,8 @@ impl Number {
             Number::Int8 | Number::Uint8 | Number::Clamped => 1,
             Number::Int16 | Number::Uint16 => 2,
             Number::Int32 | Number::Uint32 | Number::Float32 => 4,
-            Number::Float64 => 8,
+            Number::Float16 => 2,
+            Number::Float64 | Number::BigInt64 | Number::BigUint64 => 8,
         }
     }
 
@@ -764,6 +786,8 @@ impl Number {
             Number::Uint32 => f64::from(u32::from_le_bytes(bytes.try_into().ok()?)),
             Number::Float32 => f64::from(f32::from_le_bytes(bytes.try_into().ok()?)),
             Number::Float64 => f64::from_le_bytes(bytes.try_into().ok()?),
+            Number::Float16 => from_half(u16::from_le_bytes(bytes.try_into().ok()?)),
+            Number::BigInt64 | Number::BigUint64 => return None,
         })
     }
 
@@ -777,6 +801,57 @@ impl Number {
             Number::Int32 | Number::Uint32 => place.copy_from_slice(&whole.to_le_bytes()),
             Number::Float32 => place.copy_from_slice(&(number as f32).to_le_bytes()),
             Number::Float64 => place.copy_from_slice(&number.to_le_bytes()),
+            Number::Float16 => place.copy_from_slice(&to_half(number).to_le_bytes()),
+            Number::BigInt64 | Number::BigUint64 => {}
         }
     }
+}
+
+impl Number {
+    pub fn is_big(self) -> bool {
+        matches!(self, Number::BigInt64 | Number::BigUint64)
+    }
+
+    pub fn value(self, bytes: &[u8]) -> Option<Value> {
+        if !self.is_big() {
+            return self.read(bytes).map(Value::Number);
+        }
+        let bits = u64::from_le_bytes(bytes.try_into().ok()?);
+        let big = if self == Number::BigInt64 { Big::from_i64(bits as i64) } else { Big::from_u64(bits) };
+        Some(Value::BigInt(alloc::rc::Rc::new(big)))
+    }
+
+    pub fn put(self, value: &Value, place: &mut [u8]) {
+        match value {
+            Value::BigInt(big) if self.is_big() => place.copy_from_slice(&big.low().to_le_bytes()),
+            Value::Number(number) => self.write(*number, place),
+            _ => {}
+        }
+    }
+}
+
+pub fn from_half(bits: u16) -> f64 {
+    let (exponent, fraction) = (i32::from(bits >> 10) & 31, f64::from(bits & 1023));
+    let size = match exponent {
+        0 => fraction / 16_777_216.0,
+        31 if fraction == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1024.0 + fraction) * f64::from_bits(((1023 + exponent - 25) as u64) << 52),
+    };
+    if bits & 0x8000 != 0 { -size } else { size }
+}
+
+/// O mais perto em meia precisão, com o empate para o par.
+pub fn to_half(number: f64) -> u16 {
+    let sign = ((number.to_bits() >> 48) & 0x8000) as u16;
+    let size = f64::from_bits(number.to_bits() & !(1 << 63));
+    if size.is_nan() {
+        return 0x7e00;
+    }
+    if size >= 65520.0 {
+        return sign | 0x7c00;
+    }
+    let exponent = ((size.to_bits() >> 52) as i32 - 1023).max(-14);
+    let steps = super::number::round_even(size * f64::from_bits((1023 - exponent + 10) as u64 * (1 << 52))) as u32;
+    sign | (((exponent + 14) as u32) << 10).wrapping_add(steps) as u16
 }

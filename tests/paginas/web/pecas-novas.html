@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><script>
+const a = new BigInt64Array([5n, -1n, 3n]); console.log(a.sort().join(), String(a[0]), typeof a[0], String(new BigUint64Array(a.buffer)[0]));
+const d = new DataView(new ArrayBuffer(8)); d.setBigInt64(0, -2n); console.log(String(d.getBigUint64(0)), d.getFloat16(0));
+const h = new Float16Array([1.337, 65504, 65520, 6e-8, -0, 100000]); console.log(h.join(), Math.f16round(1.337));
+const b = new ArrayBuffer(4), v = new Uint8Array(b); v[0] = 7; const c = b.transfer(8); console.log(b.detached, b.byteLength, v.length, v[0], c.byteLength, new Uint8Array(c)[0]);
+const r = new ArrayBuffer(2, {maxByteLength: 8}), t = new Uint8Array(r); r.resize(6); console.log(r.resizable, r.maxByteLength, t.length, r.byteLength);
+const thing = (n) => ({ [Symbol.dispose]() { console.log("largo " + n) } });
+(() => { using x = thing(1), y = thing(2); console.log("corpo"); })();
+try { (() => { using x = thing(3); throw new Error("ai") })() } catch (e) { console.log(e.message) }
+(async () => { { await using z = { async [Symbol.asyncDispose]() { await 0; console.log("largo z") } }; console.log("dentro") } console.log("fora"); })();
+</script>

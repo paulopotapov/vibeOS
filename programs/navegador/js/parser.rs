@@ -417,9 +417,70 @@ impl Parser<'_> {
             if self.token.kind == lexer::Kind::End {
                 return self.unexpected();
             }
+            if let Some(is_awaited) = self.is_using()? {
+                body.push(self.using(is_awaited)?);
+                break;
+            }
             body.push(self.statement()?);
         }
         Ok(body)
+    }
+
+    /// Se aqui começa um `using x` (falso) ou um `await using x` (verdadeiro).
+    fn is_using(&mut self) -> Parsed<Option<bool>> {
+        let using = self.names.intern(&"using".into());
+        let is_awaited = self.is_word(names::AWAIT);
+        if !is_awaited && !self.is_word(using) {
+            return Ok(None);
+        }
+        let (at, line) = (self.lexer.at, self.lexer.line);
+        let mut next = self.lexer.next(self.names);
+        if is_awaited && matches!(&next, Ok(token) if token.kind == lexer::Kind::Name(using) && !token.after_line) {
+            next = self.lexer.next(self.names);
+        } else if is_awaited {
+            next = Err("".into());
+        }
+        (self.lexer.at, self.lexer.line) = (at, line);
+        let is_name = matches!(next, Ok(Token { kind: lexer::Kind::Name(name), after_line: false, .. }) if name != names::IN && name != names::INSTANCEOF);
+        Ok(is_name.then_some(is_awaited))
+    }
+
+    /// `using a = b; resto` é `const s = __using(); try { const a = s.use(b); resto }
+    /// catch (e) { s.fail(e) } finally { s.end() }`. Come o `}` do bloco.
+    fn using(&mut self, is_awaited: bool) -> Parsed<Line> {
+        let number = self.token.line;
+        if is_awaited {
+            self.advance()?;
+        }
+        self.advance()?;
+        let [stack, error, make, take, fail, end] = ["\0using", "\0failure", "__using", "use", "fail", "end"].map(|text| self.names.intern(&text.into()));
+        let call = |method, arguments| Expr::Call(Box::new(Expr::Member(Box::new(Expr::Name(stack)), method, false)), arguments, false, number);
+        let line = |statement| Line { number, statement };
+        self.enter();
+        self.declare(stack, Kind::Const);
+        self.enter();
+        let mut all = self.variables(Kind::Const)?;
+        self.semicolon()?;
+        for (_, value) in all.iter_mut() {
+            if let Some(given) = value.take() {
+                *value = Some(call(take, Vec::from([given, if is_awaited { Expr::True } else { Expr::False }])));
+            }
+        }
+        let mut inner = Vec::from([line(Statement::Declare(Kind::Const, all))]);
+        inner.extend(self.lines()?);
+        let body = line(Statement::Block(self.leave(), inner));
+        self.enter();
+        self.declare(error, Kind::Let);
+        let caught = line(Statement::Expr(call(fail, Vec::from([Expr::Name(error)]))));
+        let catch = (self.leave(), Some(Pattern::Name(error)), Box::new(line(Statement::Block(Scope::default(), Vec::from([caught])))));
+        let mut last = call(end, Vec::new());
+        if is_awaited {
+            last = Expr::Await(Box::new(last));
+        }
+        let finally = line(Statement::Block(Scope::default(), Vec::from([line(Statement::Expr(last))])));
+        let start = line(Statement::Declare(Kind::Const, Vec::from([(Pattern::Name(stack), Some(Expr::Call(Box::new(Expr::Name(make)), Vec::new(), false, number)))])));
+        let tried = line(Statement::Try { body: Box::new(body), catch: Some(catch), finally: Some(Box::new(finally)) });
+        Ok(line(Statement::Block(self.leave(), Vec::from([start, tried]))))
     }
 
     fn in_parentheses(&mut self) -> Parsed<Expr> {

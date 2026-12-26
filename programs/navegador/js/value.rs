@@ -383,6 +383,9 @@ pub enum Number {
     Uint32,
     Float32,
     Float64,
+    Float16,
+    BigInt64,
+    BigUint64,
 }
 
 pub enum Class {
