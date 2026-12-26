@@ -1,0 +1,27 @@
+método 1
+campo com seta 2
+em filho 7
+parado 5
+na construção 6
+filho na construção do pai TypeError
+leitor 8
+escritor 9
+opcional nada
+em seta dentro de função 2,4
+eval de classe 10
+em HTMLElement 11
+devolve outro 12
+assíncrono true
+gerador 14
+tag quinze
+in true,false
+proxy TypeError
+super 16
+nome igual fora 18
+troca 39
+atrasado 19
+campo com mesmo nome 20
+campo antes do método 21
+bloco parado 22
+ligada 23
+ERRO TypeError: Cannot read properties of null (reading 'attachShadow')

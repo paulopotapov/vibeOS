@@ -108,6 +108,77 @@ struct Reader<'a> {
     form: Option<usize>,
     /// A última etiqueta acabou em `/>`.
     is_whole: bool,
+    /// Não vem mais nada: o que ficou a meio conta como está.
+    is_last: bool,
+}
+
+/// Uma leitura que se pode retomar, à medida que a página chega. Os nós vão para sempre o
+/// mesmo documento, e o que vem a meio fica à espera do resto.
+#[allow(dead_code)] // O Navegador ainda lê tudo de uma vez.
+pub struct Parser {
+    pending: String,
+    /// O princípio de uma letra cujos bytes ainda não chegaram todos.
+    cut: Vec<u8>,
+    open: Vec<usize>,
+    form: Option<usize>,
+}
+
+#[allow(dead_code)]
+impl Parser {
+    pub fn new(node: usize) -> Self {
+        Self { pending: String::new(), cut: Vec::new(), open: Vec::from([node]), form: None }
+    }
+
+    /// Mais bytes em UTF-8.
+    pub fn push_bytes(&mut self, document: &mut Document, data: &[u8]) {
+        let mut bytes = core::mem::take(&mut self.cut);
+        bytes.extend_from_slice(data);
+        let mut rest = &bytes[..];
+        loop {
+            let Err(error) = core::str::from_utf8(rest) else {
+                self.pending.push_str(&String::from_utf8_lossy(rest));
+                break;
+            };
+            let (good, bad) = rest.split_at(error.valid_up_to());
+            self.pending.push_str(&String::from_utf8_lossy(good));
+            let Some(length) = error.error_len() else {
+                self.cut = bad.to_vec();
+                break;
+            };
+            self.pending.push('\u{fffd}');
+            rest = &bad[length..];
+        }
+        self.advance(document, false);
+    }
+
+    pub fn push(&mut self, document: &mut Document, text: &str) {
+        self.pending.push_str(text);
+        self.advance(document, false);
+    }
+
+    /// A página acabou.
+    pub fn finish(&mut self, document: &mut Document) {
+        if !core::mem::take(&mut self.cut).is_empty() {
+            self.pending.push('\u{fffd}');
+        }
+        self.advance(document, true);
+    }
+
+    fn advance(&mut self, document: &mut Document, is_last: bool) {
+        let pending = core::mem::take(&mut self.pending);
+        let open = core::mem::take(&mut self.open);
+        let mut reader = Reader { rest: &pending, document: core::mem::take(document), open, form: self.form, is_whole: false, is_last };
+        reader.run();
+        (self.open, self.form) = (reader.open, reader.form);
+        if reader.document.has_room() {
+            self.pending = reader.rest.to_string();
+        }
+        *document = reader.document;
+        // Um programa que esvazie um destes não o pode dar a outro: ainda se escreve lá.
+        for node in self.open.iter().chain(&self.form) {
+            document.nodes[*node].is_known = true;
+        }
+    }
 }
 
 impl Document {
@@ -120,10 +191,9 @@ impl Document {
 
     /// Lê mais HTML para dentro de um nó.
     pub fn read(&mut self, source: &str, node: usize) {
-        let mut reader = Reader { rest: source, document: core::mem::take(self), open: Vec::from([node]), form: None, is_whole: false };
-        while !reader.rest.is_empty() && reader.document.has_room() {
-            reader.step();
-        }
+        let open = Vec::from([node]);
+        let mut reader = Reader { rest: source, document: core::mem::take(self), open, form: None, is_whole: false, is_last: true };
+        reader.run();
         *self = reader.document;
     }
 
@@ -376,14 +446,27 @@ impl<'a> Reader<'a> {
         before
     }
 
-    fn step(&mut self) {
+    fn run(&mut self) {
+        while !self.rest.is_empty() && self.document.has_room() && self.step() {}
+    }
+
+    /// Falso se o que vem a seguir ainda não chegou todo; nesse caso não mexe em nada.
+    fn step(&mut self) -> bool {
         let Some(tag) = self.rest.strip_prefix('<') else {
-            let end = self.rest.find('<').unwrap_or(self.rest.len());
+            let end = self.rest.find('<');
+            if end.is_none() && !self.is_last {
+                return false;
+            }
+            let end = end.unwrap_or(self.rest.len());
             let (text, rest) = self.rest.split_at(end);
             self.rest = rest;
             self.add(String::new(), decode(text), Vec::new());
-            return;
+            return true;
         };
+        let end = if tag.starts_with("!--") { "-->" } else { ">" };
+        if !self.is_last && (tag.is_empty() || tag.starts_with(['!', '?', '/']) && !tag.contains(end)) {
+            return false;
+        }
         if let Some(rest) = tag.strip_prefix("!--") {
             self.rest = rest;
             let text = self.until("-->");
@@ -395,19 +478,29 @@ impl<'a> Reader<'a> {
             let name = self.until(">").split_ascii_whitespace().next().unwrap_or("").to_ascii_lowercase();
             self.close(&name);
         } else if tag.starts_with(|letter: char| letter.is_ascii_alphabetic()) {
+            let whole = self.rest;
             self.rest = tag;
-            self.open_tag();
+            if !self.open_tag() {
+                self.rest = whole;
+                return false;
+            }
         } else {
             self.rest = tag;
             self.add(String::new(), "<".to_string(), Vec::new());
         }
+        true
     }
 
-    fn open_tag(&mut self) {
+    fn open_tag(&mut self) -> bool {
+
         let end = self.rest.find(|letter: char| letter.is_ascii_whitespace() || matches!(letter, '/' | '>')).unwrap_or(self.rest.len());
         let name = self.rest[..end].to_ascii_lowercase();
         self.rest = &self.rest[end..];
-        let attributes = self.attributes();
+        let (attributes, is_ended) = self.attributes();
+        // Um programa só entra na página quando já cá está inteiro.
+        if !self.is_last && (!is_ended || is_raw(&name) && !has_end(self.rest, &name)) {
+            return false;
+        }
         // Fecha o que ficou aberto e não pode ter isto dentro.
         while let Some(at) = self.open.iter().rposition(|node| closes(&name, self.name(*node))) {
             if self.open[at + 1..].iter().any(|node| is_wall(&name, self.name(*node))) {
@@ -430,7 +523,7 @@ impl<'a> Reader<'a> {
         // Num desenho, as etiquetas podem fechar-se a si próprias.
         let is_drawing = matches!(&name[..], "svg" | "math") || self.open.iter().any(|node| matches!(self.name(*node), "svg" | "math"));
         if is_empty_element(&name) || self.is_whole && is_drawing {
-            return;
+            return true;
         }
         if self.open.len() < MAX_DEPTH {
             self.open.push(node);
@@ -449,6 +542,7 @@ impl<'a> Reader<'a> {
             self.document.insert(node, text, None);
             self.close(&name);
         }
+        true
     }
 
     /// Tudo até `</nome`.
@@ -484,7 +578,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn attributes(&mut self) -> Vec<(String, String)> {
+    /// Os atributos, e se a etiqueta chegou a fechar.
+    fn attributes(&mut self) -> (Vec<(String, String)>, bool) {
         let mut found: Vec<(String, String)> = Vec::new();
         loop {
             let before = self.rest;
@@ -492,10 +587,10 @@ impl<'a> Reader<'a> {
             self.is_whole = before[..before.len() - self.rest.len()].ends_with('/');
             if let Some(rest) = self.rest.strip_prefix('>') {
                 self.rest = rest;
-                return found;
+                return (found, true);
             }
             if self.rest.is_empty() {
-                return found;
+                return (found, false);
             }
             // Um `=` logo ao princípio conta como parte do nome.
             let stop = |letter: char| letter.is_ascii_whitespace() || matches!(letter, '/' | '>' | '=');
@@ -525,6 +620,14 @@ impl<'a> Reader<'a> {
             }
         }
     }
+}
+
+/// Se o `</nome>` de uma destas já chegou.
+fn has_end(text: &str, name: &str) -> bool {
+    text.as_bytes()
+        .windows(name.len() + 2)
+        .position(|at| at.starts_with(b"</") && at[2..].eq_ignore_ascii_case(name.as_bytes()))
+        .is_some_and(|at| text.as_bytes()[at..].contains(&b'>'))
 }
 
 /// Os nomes que se podem dar a uma letra, separados por espaços: nome e letra.
