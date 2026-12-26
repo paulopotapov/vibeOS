@@ -967,17 +967,22 @@ fn form_field(machine: &mut Machine, object: Ref, key: Key) -> Answer<Option<Val
     let name = name.show();
     let nodes = &world(machine).document.nodes;
     let mut waiting = nodes[id].children.clone();
+    // Se forem vários, quem os junta numa lista é o JavaScript.
+    let mut found = None;
     while let Some(node) = waiting.pop() {
         let element = &nodes[node];
         if matches!(&element.name[..], "input" | "select" | "textarea" | "button" | "img" | "fieldset" | "output" | "object")
             && !name.is_empty()
             && (element.attribute("name") == Some(&name[..]) || element.attribute("id") == Some(&name[..]))
         {
-            return Ok(Some(wrap(machine, node)));
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(node);
         }
         waiting.extend_from_slice(&element.children);
     }
-    Ok(None)
+    Ok(found.map(|node| wrap(machine, node)))
 }
 
 /// O texto de um programa que está escrito na página.
