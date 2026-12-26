@@ -8,4 +8,5 @@ ReferenceError 7 ...............................................................
 TypeError true
 {"x":1,"y":11,"total":3,"sum":18,"note":"um objeto feito por uma seta adiada ........"}
 1,2,3
+2026 b
 depois 81

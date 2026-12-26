@@ -63,3 +63,6 @@ try { fails(); } catch (error) { print(error.constructor.name, error.stack.split
 const table = { "a": (x, y = x + base) => { return { x, y, total, sum: x + y + total + fixed, note: "um objeto feito por uma seta adiada ........" }; } };
 print(JSON.stringify(table.a(1)));
 print([3, 1, 2].sort((a, b) => { const difference = a - b; /* comentário comprido ................................................................. */ return difference; }));
+
+// Nomes repetidos em alternativas diferentes de uma expressão regular.
+print("2026".match(/(?<y>\d{4})-x|(?<y>\d{4})/).groups.y, "a-b".replace(/(?<k>a)-x|a-(?<k>b)/, "$<k>"));

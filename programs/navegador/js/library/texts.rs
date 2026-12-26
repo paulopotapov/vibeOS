@@ -674,7 +674,11 @@ impl Machine {
         self.heap[named].parent = None;
         for (name, index) in &regex.names {
             let key = self.names.key(name);
-            self.heap[named].properties.set(key, groups.get(index - 1).cloned().unwrap_or_default(), OPEN);
+            let value = groups.get(index - 1).cloned().unwrap_or_default();
+            // Com nomes repetidos fica o que apanhou.
+            if !value.is_undefined() || self.heap[named].properties.get(key).is_none() {
+                self.heap[named].properties.set(key, value, OPEN);
+            }
         }
         named.into()
     }

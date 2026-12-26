@@ -29,6 +29,10 @@ struct Live {
     /// Os nomes usados, e se foi numa função lá de dentro.
     seen: Vec<(Key, bool)>,
     is_function: bool,
+    /// O do nome que um `catch` apanha: um `var` pode repeti-lo.
+    is_catch: bool,
+    /// Os nomes que só lá estão por causa de uma função escrita num bloco de dentro.
+    hoisted: Vec<Key>,
 }
 
 /// Até quantos nomes se procura um a um.
@@ -83,6 +87,9 @@ pub struct Parser<'a> {
     wanted: Option<usize>,
     /// A próxima função é chamada logo (`(function(){})()`): não vale a pena adiá-la.
     eager: bool,
+    /// Está-se a declarar com `let`, `const`, `class` ou `var`: repetir pode ser um erro.
+    checking: bool,
+    clash: Option<Key>,
 }
 
 /// Uma função mais curta do que isto compila-se logo: não se ganha nada em adiá-la.
@@ -146,6 +153,8 @@ fn new<'a>(source: &'a str, names: &'a mut Names, mode: Mode, is_module: bool, k
         known,
         wanted: None,
         eager: false,
+        checking: false,
+        clash: None,
     }
 }
 
@@ -283,7 +292,26 @@ impl Parser<'_> {
         }
     }
 
+    /// Um `let` não pode repetir um nome do seu bloco, nem um `var` atravessar um que o tenha.
+    fn clashes(&self, key: Key, kind: Kind) -> bool {
+        if kind != Kind::Var {
+            return self.scopes.last().is_some_and(|scope| scope.find(key).is_some() && !scope.hoisted.contains(&key));
+        }
+        for scope in self.scopes.iter().rev() {
+            if !scope.is_catch && scope.find(key).is_some_and(|at| matches!(scope.names[at].1, Kind::Let | Kind::Const)) {
+                return true;
+            }
+            if scope.is_function {
+                break;
+            }
+        }
+        false
+    }
+
     fn declare(&mut self, key: Key, kind: Kind) {
+        if self.checking && self.clashes(key, kind) {
+            self.clash = Some(key);
+        }
         let mut scopes = self.scopes.iter_mut().rev();
         let scope = if kind == Kind::Var { scopes.find(|scope| scope.is_function) } else { scopes.next() };
         if let Some(scope) = scope {
@@ -308,6 +336,16 @@ impl Parser<'_> {
                 slots.iter().flatten().for_each(|slot| self.declare_all(&slot.pattern, kind));
                 rest.iter().for_each(|rest| self.declare_all(rest, kind));
             }
+        }
+    }
+
+    fn declare_checked(&mut self, pattern: &Pattern, kind: Kind) -> Parsed<()> {
+        self.checking = true;
+        self.declare_all(pattern, kind);
+        self.checking = false;
+        match self.clash.take() {
+            Some(key) => self.error(format!("Identifier '{}' has already been declared", self.names.text(key).show())),
+            None => Ok(()),
         }
     }
 
@@ -430,7 +468,7 @@ impl Parser<'_> {
             names::CLASS => {
                 let class = self.class()?;
                 let Some(name) = class.name else { return self.error("Unexpected token") };
-                self.declare(name, Kind::Let);
+                self.declare_checked(&Pattern::Name(name), Kind::Let)?;
                 Ok(Statement::Class(name, Box::new(class)))
             }
             names::WITH => {
@@ -521,6 +559,11 @@ impl Parser<'_> {
 
     fn function_statement(&mut self, is_async: bool) -> Parsed<Statement> {
         let function = self.function(is_async, true)?;
+        if let Some(at) = self.scopes.iter().rposition(|scope| scope.is_function) {
+            if at + 1 < self.scopes.len() && self.scopes[at].find(function.name).is_none() {
+                self.scopes[at].hoisted.push(function.name);
+            }
+        }
         self.declare(function.name, Kind::Var);
         self.see(function.name);
         Ok(Statement::Function(Rc::new(function)))
@@ -531,7 +574,7 @@ impl Parser<'_> {
         let mut all = Vec::new();
         loop {
             let pattern = self.pattern()?;
-            self.declare_all(&pattern, kind);
+            self.declare_checked(&pattern, kind)?;
             let value = if self.eat("=")? { Some(self.named(&pattern)?) } else { None };
             all.push((pattern, value));
             if !self.eat(",")? {
@@ -619,6 +662,9 @@ impl Parser<'_> {
         let mut catch = None;
         if self.eat_word(names::CATCH)? {
             self.enter();
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.is_catch = true;
+            }
             let mut pattern = None;
             if self.eat("(")? {
                 let place = self.pattern()?;

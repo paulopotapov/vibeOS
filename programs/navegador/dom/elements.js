@@ -495,10 +495,10 @@
     if (own(node).before !== undefined) own(node).before = d.value(node);
     if (node === d.focused()) d.steer(node, d.value(node).length);
   };
-  const KINDS = new Set([...WRITTEN, ...COUNTED, ...PRESSED, "color"]);
-  KINDS.delete("textarea");
+  const INPUT_KINDS = new Set([...WRITTEN, ...COUNTED, ...PRESSED, "color"]);
+  INPUT_KINDS.delete("textarea");
   class HTMLInputElement extends HTMLElement {
-    get type() { return KINDS.has(typeOf(this)) ? typeOf(this) : "text"; }
+    get type() { return INPUT_KINDS.has(typeOf(this)) ? typeOf(this) : "text"; }
     set type(value) { change(this, "type", value); }
     get value() { return d.value(this); }
     set value(text) { setValue(this, text); }
