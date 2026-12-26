@@ -1,0 +1,53 @@
+<!doctype html>
+<script>
+const source = `
+  console.log("dentro", typeof window, typeof document, typeof self.postMessage, typeof importScripts, self instanceof DedicatedWorkerGlobalScope, self.name);
+  importScripts("data:text/javascript,var extra = 6 * 7;");
+  onmessage = (event) => {
+    const { kind, value } = event.data;
+    if (kind === "echo") return postMessage({ kind, value, extra, same: value.list[0] === value.list[1] });
+    if (kind === "port") {
+      event.ports[0].onmessage = (inner) => event.ports[0].postMessage(inner.data + " pong");
+      return;
+    }
+    if (kind === "digest") return postMessage({ kind, text: new TextDecoder().decode(value), size: value.byteLength, id: crypto.randomUUID().length });
+    throw new Error("rebentou " + kind);
+  };
+  postMessage("pronto");
+`;
+const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+const worker = new Worker(url, { name: "ajudante" });
+URL.revokeObjectURL(url);
+const shared = { n: 1 };
+const replies = [];
+worker.onmessage = ({ data }) => {
+  if (data === "pronto") return console.log("pronto");
+  if (data.kind === "echo") {
+    const v = data.value;
+    console.log("eco", data.extra, data.same, v.list.length, v.map instanceof Map, v.map.get("a"), v.set.has(2), v.when.getTime(), v.big === 10n, v.nothing === undefined, Number.isNaN(v.nan), v.bytes.constructor.name, [...v.bytes].join(), v.self === v, v.error.message);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (event) => {
+      console.log("porta", event.data);
+      worker.postMessage({ kind: "digest", value: new TextEncoder().encode("olá").buffer });
+    };
+    worker.postMessage({ kind: "port" }, [channel.port2]);
+    channel.port1.postMessage("ping");
+  }
+  if (data.kind === "digest") {
+    console.log("bytes", data.text, data.size, data.id);
+    worker.postMessage({ kind: "mal" });
+  }
+};
+worker.addEventListener("error", (event) => {
+  event.preventDefault();
+  console.log("erro", /rebentou mal/.test(event.message));
+  worker.terminate();
+  worker.postMessage({ kind: "echo" });
+  console.log("fim");
+});
+const value = { list: [shared, shared], map: new Map([["a", 1]]), set: new Set([2]), when: new Date(1000), big: 10n, nothing: undefined, nan: NaN, bytes: new Uint8Array([1, 2, 3]), error: new RangeError("fora") };
+value.self = value;
+worker.postMessage({ kind: "echo", value });
+console.log("mandado");
+try { worker.postMessage(() => 1); } catch (error) { console.log(error.name); }
+</script>

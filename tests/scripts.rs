@@ -24,6 +24,8 @@ pub struct Page {
     /// Por onde os programas andaram, e em que sítio se vai.
     trail: Vec<String>,
     step: usize,
+    /// Os programas ao lado.
+    workers: Vec<(f64, Machine, Ref)>,
 }
 
 impl Page {
@@ -41,7 +43,7 @@ impl Page {
         let here = 0u8;
         let (mut machine, bridge) = dom::start(&raw const here as usize - (6 << 20), || NOW.get(), |seconds| seconds, world);
         machine.heap.limit = every;
-        let mut page = Page { machine, bridge, said: Vec::new(), trail, step: 0 };
+        let mut page = Page { machine, bridge, said: Vec::new(), trail, step: 0, workers: Vec::new() };
         let scripts = page.ask("scripts", &[]);
         for script in page.machine.items(&scripts).unwrap_or_default() {
             match dom::node_of(&page.machine, &script) {
@@ -75,6 +77,10 @@ impl Page {
 
     fn settle(&mut self) {
         self.machine.run_jobs();
+        for (_, machine, _) in &mut self.workers {
+            machine.run_jobs();
+            self.said.append(&mut machine.complaints);
+        }
         self.said.append(&mut self.machine.complaints);
         let world = dom::world(&mut self.machine);
         if std::mem::take(&mut world.is_old) {
@@ -90,7 +96,7 @@ impl Page {
                 self.grant(wish);
             }
             let Value::Number(left) = self.ask("left", &[]) else { panic!("sem relógio") };
-            if !dom::world(&mut self.machine).wishes.is_empty() {
+            if self.work_beside() || !dom::world(&mut self.machine).wishes.is_empty() {
                 continue;
             }
             // Se houver música, o tempo anda ao passo dela.
@@ -148,6 +154,26 @@ impl Page {
                 let body = self.machine.bytes(answer.into_bytes()).into();
                 self.ask("answered", &[id.into(), status.into(), headers, body, address[..].into()]);
             }
+            Wish::Worker { id, address, name, source, .. } => {
+                let mut world = World::new(Document::parse(""));
+                (world.address, world.url) = (address.clone(), dom::world(&mut self.machine).url.clone());
+                let here = 0u8;
+                let (mut machine, bridge) = crate::workers::start(&raw const here as usize - (2 << 20), || NOW.get(), |seconds| seconds, world, &name);
+                if let Err(thrown) = machine.eval(&address, &source.unwrap_or_default()) {
+                    let _ = dom::ask(&mut machine, bridge, "broken", &[thrown]);
+                }
+                self.workers.push((id, machine, bridge));
+                self.settle();
+            }
+            Wish::Post { to, letter } => {
+                if let Some((_, machine, bridge)) = self.workers.iter_mut().find(|(id, ..)| *id == to) {
+                    if let Err(thrown) = crate::workers::deliver(machine, *bridge, 0.0, letter) {
+                        machine.complain(&thrown);
+                    }
+                }
+                self.settle();
+            }
+            Wish::Terminate(gone) => self.workers.retain(|(id, ..)| *id != gone),
             Wish::Picture(node) => {
                 let world = dom::world(&mut self.machine);
                 let data = crate::page::unpack(world.document.nodes[node].attribute("src").unwrap_or("")).unwrap_or_default();
@@ -161,6 +187,30 @@ impl Page {
             }
             _ => {}
         }
+    }
+
+    /// Entrega o que os programas ao lado mandaram. Diz se havia alguma coisa.
+    fn work_beside(&mut self) -> bool {
+        let mut letters = Vec::new();
+        let mut gone = Vec::new();
+        for (id, machine, _) in &mut self.workers {
+            for wish in std::mem::take(&mut dom::world(machine).wishes) {
+                match wish {
+                    Wish::Post { letter, .. } => letters.push((*id, letter)),
+                    Wish::Terminate(_) => gone.push(*id),
+                    _ => {}
+                }
+            }
+        }
+        self.workers.retain(|(id, ..)| !gone.contains(id));
+        let had_any = !letters.is_empty();
+        for (from, letter) in letters {
+            if let Err(thrown) = crate::workers::deliver(&mut self.machine, self.bridge, from, letter) {
+                self.machine.complain(&thrown);
+            }
+            self.settle();
+        }
+        had_any
     }
 
     fn moved(&mut self, address: String) {

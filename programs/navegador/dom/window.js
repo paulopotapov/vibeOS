@@ -26,26 +26,6 @@
 
   // ---- Conversas entre partes da página.
 
-  class MessagePort extends EventTarget {
-    #other;
-    #isOpen = true;
-    static join(a, b) { [a.#other, b.#other] = [b, a]; }
-    postMessage(data) {
-      const to = this.#other;
-      data = structuredClone(data);
-      later(() => { if (to.#isOpen) send(to, new MessageEvent("message", { data })); });
-    }
-    start() {}
-    close() { this.#isOpen = false; }
-  }
-  accessors(MessagePort.prototype, ["message", "messageerror"]);
-  const joinPorts = MessagePort.join;
-  delete MessagePort.join;
-  class MessageChannel {
-    port1 = new MessagePort();
-    port2 = new MessagePort();
-    constructor() { joinPorts(this.port1, this.port2); }
-  }
   // Só há esta janela, por isso ninguém ouve.
   class BroadcastChannel extends EventTarget {
     constructor(name) {

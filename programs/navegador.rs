@@ -114,6 +114,8 @@ mod motion;
 mod studio;
 #[path = "navegador/svg.rs"]
 mod svg;
+#[path = "navegador/workers.rs"]
+mod workers;
 #[path = "wav.rs"]
 #[allow(dead_code)]
 mod wav;
