@@ -116,6 +116,61 @@
     },
   });
 
+  // O que se usa para largar coisas com `using`.
+  for (const name of ["dispose", "asyncDispose"]) {
+    if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol.for("Symbol." + name) });
+  }
+
+  hide(Error, { isError(value) { return Object.prototype.toString.call(value) === "[object Error]" && value instanceof Error; } });
+  hide(RegExp, {
+    escape(text) {
+      if (typeof text !== "string") throw new TypeError("RegExp.escape: input is not a string");
+      const hex = (code) => code < 256 ? "\\x" + code.toString(16).padStart(2, "0") : "\\u" + code.toString(16).padStart(4, "0");
+      return Array.from(text, (letter, at) => {
+        if (at === 0 && /[0-9a-zA-Z]/.test(letter)) return hex(letter.charCodeAt(0));
+        if ("^$\\.*+?()[]{}|/".includes(letter)) return "\\" + letter;
+        const control = "\t\n\v\f\r".indexOf(letter);
+        if (control >= 0) return "\\" + "tnvfr"[control];
+        if (",-=<>#&!%:;@~'`\"".includes(letter) || /\s/.test(letter)) return hex(letter.charCodeAt(0));
+        return letter;
+      }).join("");
+    },
+  });
+  for (const Kind of [Map, WeakMap]) {
+    hide(Kind.prototype, {
+      getOrInsert(key, value) { if (this.has(key)) return this.get(key); this.set(key, value); return value; },
+      getOrInsertComputed(key, make) { if (this.has(key)) return this.get(key); const value = make(key); this.set(key, value); return value; },
+    });
+  }
+  hide(DataView.prototype, {
+    getBigUint64(at, little) {
+      const first = this.getUint32(at, little), second = this.getUint32(at + 4, little);
+      const [low, high] = little ? [first, second] : [second, first];
+      return BigInt(high) << 32n | BigInt(low);
+    },
+    getBigInt64(at, little) { return BigInt.asIntN(64, this.getBigUint64(at, little)); },
+    setBigUint64(at, value, little) {
+      const all = BigInt.asUintN(64, value);
+      const low = Number(all & 0xffffffffn), high = Number(all >> 32n);
+      this.setUint32(at, little ? low : high, little);
+      this.setUint32(at + 4, little ? high : low, little);
+    },
+    setBigInt64(at, value, little) { this.setBigUint64(at, value, little); },
+  });
+  // Sem outras linhas de execução ao mesmo tempo, cada conta já é indivisível.
+  const change = (work) => (list, at, value) => { const old = list[at]; list[at] = work(old, value); return old; };
+  hide(global, {
+    Atomics: {
+      add: change((old, value) => old + value), sub: change((old, value) => old - value),
+      and: change((old, value) => old & value), or: change((old, value) => old | value), xor: change((old, value) => old ^ value),
+      exchange: change((old, value) => value),
+      load: (list, at) => list[at],
+      store: (list, at, value) => (list[at] = value),
+      compareExchange(list, at, wanted, value) { const old = list[at]; if (old === wanted) list[at] = value; return old; },
+      notify: () => 0,
+    },
+  });
+
   // Aqui nada se deita fora à socapa: a referência fraca é forte.
   class WeakRef {
     #target;
@@ -143,7 +198,11 @@
         if (ArrayBuffer.isView(value)) return keep(value.slice());
         if (value instanceof Map) { const made = keep(new Map()); for (const [key, inner] of value) made.set(copy(key), copy(inner)); return made; }
         if (value instanceof Set) { const made = keep(new Set()); for (const inner of value) made.add(copy(inner)); return made; }
-        if (value instanceof Error) { const made = keep(new value.constructor(value.message)); return made; }
+        if (value instanceof Error) {
+          const made = keep(new value.constructor(value.message));
+          if (Object.hasOwn(value, "cause")) Object.defineProperty(made, "cause", { value: copy(value.cause), writable: true, configurable: true });
+          return made;
+        }
         const made = keep(Array.isArray(value) ? new Array(value.length) : {});
         for (const key of Object.keys(value)) made[key] = copy(value[key]);
         return made;

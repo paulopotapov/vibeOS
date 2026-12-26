@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use core::cmp::Ordering;
 
+use super::bigint::{Big, Work};
 use super::machine::{Machine, Proto};
 use super::names::{self, Key};
 use super::number;
@@ -74,6 +75,7 @@ impl Machine {
             Value::Null => "null".into(),
             Value::Bool(yes) => format!("{yes}"),
             Value::Number(number) => number::show(*number),
+            Value::BigInt(big) => big.show(10),
             Value::Text(text) => text.show(),
             Value::Symbol(key) => format!("Symbol({})", self.names.text(*key).show()),
             Value::Object(object) => match &self.heap[*object].class {
@@ -93,6 +95,7 @@ impl Machine {
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Number(_) => "number",
+            Value::BigInt(_) => "bigint",
             Value::Text(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::Object(_) => if self.is_function(value) { "function" } else { "object" },
@@ -132,6 +135,7 @@ impl Machine {
             Value::Bool(yes) => f64::from(u8::from(*yes)),
             Value::Text(text) => number::parse(text),
             Value::Symbol(_) => return Err(self.type_error("Cannot convert a Symbol value to a number")),
+            Value::BigInt(_) => return Err(self.type_error("Cannot convert a BigInt value to a number")),
             Value::Object(_) => {
                 let value = self.to_primitive(value, Hint::Number)?;
                 self.to_number(&value)?
@@ -180,6 +184,7 @@ impl Machine {
             Value::Number(_) => Proto::Number,
             Value::Bool(_) => Proto::Bool,
             Value::Symbol(_) => Proto::Symbol,
+            Value::BigInt(_) => Proto::BigInt,
             _ => return Err(self.type_error("Cannot convert undefined or null to object")),
         };
         Ok(self.add(Class::Boxed(value.clone()), self.proto(proto)))
@@ -187,10 +192,30 @@ impl Machine {
 
     // As contas e as comparações que não são entre dois números.
 
-    pub fn arithmetic(&mut self, left: &Value, right: &Value, work: impl Fn(f64, f64) -> f64) -> Answer {
-        let left = self.to_number(left)?;
-        let right = self.to_number(right)?;
-        Ok(work(left, right).into())
+    /// Os dois lados como números de uma só espécie: não se misturam `BigInt` com os outros.
+    pub fn arithmetic(&mut self, left: &Value, right: &Value, kind: Work, work: impl Fn(f64, f64) -> f64) -> Answer {
+        let left = self.to_primitive(left, Hint::Number)?;
+        let right = self.to_primitive(right, Hint::Number)?;
+        match (&left, &right) {
+            (Value::BigInt(left), Value::BigInt(right)) => self.big_work(left, right, kind),
+            (Value::BigInt(_), _) => {
+                self.to_number(&right)?;
+                Err(self.mixed())
+            }
+            (_, Value::BigInt(_)) => {
+                self.to_number(&left)?;
+                Err(self.mixed())
+            }
+            _ => {
+                let left = self.to_number(&left)?;
+                let right = self.to_number(&right)?;
+                Ok(work(left, right).into())
+            }
+        }
+    }
+
+    fn mixed(&mut self) -> Value {
+        self.type_error("Cannot mix BigInt and other types, use explicit conversions")
     }
 
     pub fn add_values(&mut self, left: &Value, right: &Value) -> Answer {
@@ -203,7 +228,7 @@ impl Machine {
             let (left, right) = (self.to_text(&left)?, self.to_text(&right)?);
             return self.concat(&left, &right);
         }
-        Ok((self.to_number(&left)? + self.to_number(&right)?).into())
+        self.arithmetic(&left, &right, Work::Add, |left, right| left + right)
     }
 
     fn concat(&mut self, left: &Text, right: &Text) -> Answer {
@@ -214,13 +239,25 @@ impl Machine {
     }
 
     /// `None` se um deles não for um número.
+    /// `None` se um deles não for um número.
     pub fn compare(&mut self, left: &Value, right: &Value) -> Answer<Option<Ordering>> {
         let left = self.to_primitive(left, Hint::Number)?;
         let right = self.to_primitive(right, Hint::Number)?;
-        if let (Value::Text(left), Value::Text(right)) = (&left, &right) {
-            return Ok(Some(left.cmp(right)));
-        }
-        Ok(self.to_number(&left)?.partial_cmp(&self.to_number(&right)?))
+        Ok(match (&left, &right) {
+            (Value::Text(left), Value::Text(right)) => Some(left.cmp(right)),
+            (Value::BigInt(left), Value::BigInt(right)) => Some(left.compare(right)),
+            (Value::BigInt(left), Value::Text(right)) => Big::read(&right.show()).map(|right| left.compare(&right)),
+            (Value::Text(left), Value::BigInt(right)) => Big::read(&left.show()).map(|left| left.compare(right)),
+            (Value::BigInt(left), _) => {
+                let right = self.to_number(&right)?;
+                big_against(left, right)
+            }
+            (_, Value::BigInt(right)) => {
+                let left = self.to_number(&left)?;
+                big_against(right, left).map(Ordering::reverse)
+            }
+            _ => self.to_number(&left)?.partial_cmp(&self.to_number(&right)?),
+        })
     }
 
     /// `==`
@@ -232,6 +269,12 @@ impl Machine {
                 let object = if matches!(left, Value::Object(_)) { left } else { right };
                 let value = self.to_primitive(object, Hint::Any)?;
                 self.loosely_equal(&value, other)?
+            }
+            (Value::BigInt(left), Value::BigInt(right)) => left == right,
+            (Value::BigInt(big), Value::Text(text)) | (Value::Text(text), Value::BigInt(big)) => Big::read(&text.show()).is_some_and(|other| **big == other),
+            (Value::BigInt(big), other) | (other, Value::BigInt(big)) => {
+                let number = self.to_number(other)?;
+                big_against(big, number) == Some(Ordering::Equal)
             }
             _ => self.to_number(left)? == self.to_number(right)?,
         })
@@ -283,4 +326,17 @@ impl Machine {
 /// Tira as casas decimais.
 pub fn truncate(number: f64) -> f64 {
     if number < 0.0 { -crate::maths::floor(-number) } else { crate::maths::floor(number) }
+}
+
+/// Compara sem perder precisão: primeiro pela parte inteira, depois pelo que sobra.
+fn big_against(big: &Big, number: f64) -> Option<Ordering> {
+    if number.is_nan() {
+        return None;
+    }
+    if number.is_infinite() {
+        return Some(if number > 0.0 { Ordering::Less } else { Ordering::Greater });
+    }
+    let whole = truncate(number);
+    let other = Big::from_number(whole)?;
+    Some(big.compare(&other).then_with(|| 0.0f64.partial_cmp(&(number - whole)).unwrap_or(Ordering::Equal)))
 }

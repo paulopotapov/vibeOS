@@ -210,6 +210,7 @@ impl Machine {
             Value::Number(_) => "Number",
             Value::Text(_) => "String",
             Value::Symbol(_) => "Symbol",
+            Value::BigInt(_) => "BigInt",
             Value::Object(object) => match &self.heap[*object].class {
                 Class::Array(_) => "Array",
                 Class::Error => "Error",

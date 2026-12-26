@@ -175,6 +175,7 @@ impl Machine {
             Value::Number(_) => Proto::Number,
             Value::Bool(_) => Proto::Bool,
             Value::Symbol(_) => Proto::Symbol,
+            Value::BigInt(_) => Proto::BigInt,
             _ => {
                 let (value, key) = (self.preview(value), self.show_key(key));
                 return Err(self.type_error(format!("Cannot read properties of {value} (reading '{key}')")));

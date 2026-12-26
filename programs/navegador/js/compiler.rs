@@ -1222,6 +1222,10 @@ impl<'a> Compiler<'a> {
     fn expr(&mut self, value: &'a Expr) -> Done {
         match value {
             Expr::Number(number) => self.number(*number),
+            Expr::BigInt(big) => {
+                let place = self.constant(Constant::BigInt(big.clone()));
+                self.emit(Op::Constant(place));
+            }
             Expr::Text(text) => self.text(text),
             Expr::Regex(pattern, flags) => {
                 let place = self.constant(Constant::Text(pattern.clone()));

@@ -216,7 +216,7 @@ impl Parser<'_> {
             lexer::Kind::End => self.error("Unexpected end of input"),
             lexer::Kind::Name(name) => self.error(alloc::format!("Unexpected identifier '{}'", self.names.text(*name).show())),
             lexer::Kind::Sign(sign) => self.error(alloc::format!("Unexpected token '{sign}'")),
-            lexer::Kind::Number(_) => self.error("Unexpected number"),
+            lexer::Kind::Number(_) | lexer::Kind::BigInt(_) => self.error("Unexpected number"),
             lexer::Kind::Text => self.error("Unexpected string"),
             _ => self.error("Unexpected token"),
         }
@@ -1618,6 +1618,11 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Parsed<Expr> {
         match self.token.kind {
+            lexer::Kind::BigInt(ref big) => {
+                let big = big.clone();
+                self.advance()?;
+                Ok(Expr::BigInt(big))
+            }
             lexer::Kind::Number(number) => {
                 self.advance()?;
                 Ok(Expr::Number(number))
