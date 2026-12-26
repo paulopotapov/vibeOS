@@ -254,6 +254,8 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 
 ## O resto do navegador
 
+- **Sites grandes.** O chatgpt.com e o anthropic.com já abrem, e no ChatGPT já se escreve a pergunta. No claude.ai aparece a página de entrar, mas o site pode pedir para provares que és uma pessoa, e essa prova ainda não passa. O vibeOS diz sempre aos sites quem é e não tenta enganá-los.
+- **Respostas que vão aparecendo.** As conversas que chegam letra a letra, as caixas de texto com formatação e as páginas dentro de páginas também funcionam.
 - **Páginas com programas.** Muitos sites são feitos com programas que correm dentro da página (JavaScript). O vibeOS corre-os com um motor próprio, e páginas feitas com React, Vue ou jQuery funcionam.
 - **Imagens**, ligações e tabelas.
 - **Procurar na página**: `Ctrl+F`.
@@ -267,6 +269,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 - Enviar ficheiros teus por um formulário.
 - As letras de línguas que se escrevem da direita para a esquerda, ou em que cada letra muda com a do lado, como o árabe.
 - Vídeo, músicas em OGG e AAC, e jogos em três dimensões.
-- Alguns sites muito grandes ou muito recentes podem não abrir bem.
+- Entrar com a conta Google numa janela à parte.
+- Alguns sites muito grandes ou muito recentes podem não abrir bem, e a página só aparece quando o texto dela chega todo.
 - O cadeado das páginas seguras foi feito aqui e ninguém de fora o conferiu. Serve para ler e experimentar. **Não o uses com palavras-passe a sério.**
 - A IA. Quando houver uma, és tu que decides o que ela pode fazer e que contas pode usar. Essa parte ainda não está feita.

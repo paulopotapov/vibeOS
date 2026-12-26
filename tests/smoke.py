@@ -23,13 +23,13 @@ def number(pattern: str, text: str) -> int:
 
 
 def room(image: str) -> int:
-    """Quantos KiB sobram entre o fim do kernel e o fim dos 128 MiB da VM."""
+    """Quantos KiB sobram entre o fim do kernel e o fim do 1 GiB da VM."""
     data = Path(image).read_bytes()
     first, = struct.unpack_from("<Q", data, 32)
     size, count = struct.unpack_from("<HH", data, 54)
     parts = (struct.unpack_from("<IIQQQQQ", data, first + at * size) for at in range(count))
     end = max(start + wide for kind, _, _, start, _, _, wide in parts if kind == 1)
-    return (0x4800_0000 - end) // 1024
+    return (0x8000_0000 - end) // 1024
 
 
 def smoke(qemu: str, image: str, machine: str) -> None:

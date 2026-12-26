@@ -109,8 +109,8 @@ def main(qemu: str, image: str) -> None:
         exactly("e a senha", "escrever 4 segredo", 'Escrevi no campo 4 "Senha".')
         says("que não se lê", "ler", '[campo 3]: "Ana Maria"', "[campo 4]: (escondido)")
         check("nem fica no registo", "segredo" not in vm.run("log"))
-        exactly("e manda com Enter", "enviar 4", f'Abriu "Entraste"\n{home}/entrar')
-        check("o site recebeu tudo", "/entrar nome=Ana+Maria&senha=segredo" in asked, str(asked))
+        exactly("e não vai sem cifra", "enviar 4", "falhou: uma palavra-passe só pode seguir por POST para o mesmo site seguro")
+        check("o site não recebeu nada", not any("/entrar" in one for one in asked), str(asked))
 
         exactly("um site que não existe", "abrir http://10.0.2.2:1/", "falhou: ninguém atende nesse endereço")
         vm.run(f"abrir {home}/programa")

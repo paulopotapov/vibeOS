@@ -48,7 +48,7 @@ fn main() {
             while call(MEMORY, [1 << 20, 0, 0, 0, 0, 0]) >= 0 {
                 blocks += 1;
             }
-            println!("parou aos {}", if blocks > 10 && blocks < 120 { "limites" } else { "números esquisitos" });
+            println!("parou aos {}", if blocks > 10 && blocks < 600 { "limites" } else { "números esquisitos" });
         }
         // Pedidos com argumentos impossíveis: o kernel recusa e continua.
         "pedidos" => {
