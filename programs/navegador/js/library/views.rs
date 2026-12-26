@@ -271,8 +271,11 @@ pub fn install(machine: &mut Machine) {
         }
         let from = machine.native(names::FROM, 1, |machine, call| {
             let Value::Object(this) = machine.this(call) else { return Ok(Value::Undefined) };
-            let list = machine.collect_all(&machine.argument(call, 0))?;
-            let mut items = machine.items(&list.into())?;
+            // Também aceita o que só tem `length`, sem se percorrer.
+            let source = machine.argument(call, 0);
+            let can_iterate = !matches!(source, Value::Object(object) if machine.get(object, names::ITERATOR)?.is_nothing());
+            let source = if can_iterate { machine.collect_all(&source)?.into() } else { source };
+            let mut items = machine.items(&source)?;
             let function = machine.argument(call, 1);
             if !function.is_undefined() {
                 for (at, item) in items.iter_mut().enumerate() {

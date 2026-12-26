@@ -283,6 +283,8 @@
   class ShadowRoot extends DocumentFragment {}
 
   const spaces = new WeakMap();
+  // O `DOMPurify` só limpa atributos se isto existir: é uma lista, com os métodos de um mapa.
+  class NamedNodeMap extends Array {}
   class Element extends Node {
     get tagName() { return this.namespaceURI === HTML ? d.name(this).toUpperCase() : d.name(this); }
     get localName() { return d.name(this); }
@@ -298,6 +300,7 @@
         setNamedItem: (one) => change(this, one.name, one.value),
         removeNamedItem: (name) => change(this, lower(name), null),
       });
+      Object.setPrototypeOf(all, NamedNodeMap.prototype);
       return all;
     }
     getAttribute(name) { return d.get(this, lower(name)); }
@@ -318,6 +321,7 @@
       name = lower(name);
       if (d.get(this, name) !== null) change(this, name, null);
     }
+    removeAttributeNode(one) { this.removeAttribute(one.name); return one; }
     removeAttributeNS(_, name) { this.removeAttribute(name); }
     toggleAttribute(name, force) {
       const has = this.hasAttribute(name);

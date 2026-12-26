@@ -210,4 +210,92 @@
       return copy(value);
     },
   });
+
+  hide(Proxy, {
+    revocable(target, handler) {
+      if (handler === null || typeof handler !== "object") throw new TypeError("Cannot create proxy with a non-object as target or handler");
+      let inside = handler;
+      // Cada armadilha é pedida na hora: depois de revogado, pedir já é um erro.
+      const traps = new Proxy({}, {
+        get(_, name) {
+          if (inside === null) throw new TypeError(`Cannot perform '${String(name)}' on a proxy that has been revoked`);
+          const trap = inside[name];
+          return typeof trap === "function" ? trap.bind(inside) : trap;
+        },
+      });
+      return { proxy: new Proxy(target, traps), revoke() { inside = null; } };
+    },
+  });
+
+  // Soma sem perder casas: guarda os restos de cada passo.
+  hide(Math, {
+    sumPrecise(numbers) {
+      const parts = [];
+      let special = 0;
+      let isMinusZero = true;
+      for (let x of numbers) {
+        if (typeof x !== "number") throw new TypeError("Math.sumPrecise needs numbers");
+        if (!Object.is(x, -0)) isMinusZero = false;
+        if (!Number.isFinite(x)) { special += x; continue; }
+        let kept = 0;
+        for (let y of parts) {
+          if (Math.abs(x) < Math.abs(y)) [x, y] = [y, x];
+          const high = x + y;
+          const low = y - (high - x);
+          if (low) parts[kept++] = low;
+          x = high;
+        }
+        parts.length = kept;
+        parts.push(x);
+      }
+      if (special !== 0 || Number.isNaN(special)) return special;
+      return isMinusZero ? -0 : parts.reduce((sum, x) => sum + x, 0);
+    },
+  });
+
+  // `Uint8Array` em base64 e em hexadecimal.
+  const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytesOf = (bytes) => {
+    if (!(bytes instanceof Uint8Array)) throw new TypeError("this is not a Uint8Array");
+    return bytes;
+  };
+  hide(Uint8Array.prototype, {
+    toHex() { return Array.from(bytesOf(this), (byte) => (byte < 16 ? "0" : "") + byte.toString(16)).join(""); },
+    toBase64(options) {
+      const bytes = bytesOf(this);
+      let text = "";
+      for (let at = 0; at < bytes.length; at += 3) {
+        const three = (bytes[at] << 16) | (bytes[at + 1] << 8) | bytes[at + 2];
+        const count = Math.min(bytes.length - at, 3) + 1;
+        for (let place = 0; place < 4; place++) text += place < count ? digits[(three >> (18 - 6 * place)) & 63] : "=";
+      }
+      if (options?.omitPadding) text = text.replace(/=+$/, "");
+      return options?.alphabet === "base64url" ? text.replace(/\+/g, "-").replace(/\//g, "_") : text;
+    },
+  });
+  hide(Uint8Array, {
+    fromHex(text) {
+      if (typeof text !== "string") throw new TypeError("fromHex needs a string");
+      if (text.length % 2 || /[^0-9a-f]/i.test(text)) throw new SyntaxError("Invalid hex string");
+      return Uint8Array.from({ length: text.length / 2 }, (_, at) => parseInt(text.slice(2 * at, 2 * at + 2), 16));
+    },
+    fromBase64(text, options) {
+      if (typeof text !== "string") throw new TypeError("fromBase64 needs a string");
+      let clean = text.replace(/[\t\n\f\r ]/g, "");
+      if (options?.alphabet === "base64url") {
+        if (/[+/]/.test(clean)) throw new SyntaxError("Invalid base64 string");
+        clean = clean.replace(/-/g, "+").replace(/_/g, "/");
+      }
+      clean = clean.replace(/={1,2}$/, "");
+      if (clean.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(clean)) throw new SyntaxError("Invalid base64 string");
+      const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+      let held = 0, bits = 0, at = 0;
+      for (const letter of clean) {
+        held = ((held << 6) | digits.indexOf(letter)) & 0xffffff;
+        bits += 6;
+        if (bits >= 8) out[at++] = (held >> (bits -= 8)) & 255;
+      }
+      return out;
+    },
+  });
 })(globalThis);

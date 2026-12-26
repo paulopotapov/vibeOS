@@ -591,7 +591,8 @@ impl Reader<'_> {
                 value
             }
             '0' => 0,
-            other if self.flags.is_unicode && !"^$\\.*+?()[]{}|/-".contains(other) => return Err("Invalid escape"),
+            // Com `v`, mais sinais se podem escapar, mas só dentro de um conjunto (fora dele, aqui deixa-se passar).
+            other if self.flags.is_unicode && !"^$\\.*+?()[]{}|/-".contains(other) && !(self.flags.is_sets && "&!#%,:;<=>@`~".contains(other)) => return Err("Invalid escape"),
             _ => letter,
         })
     }
@@ -695,7 +696,14 @@ fn property(name: &str) -> Option<Vec<(u32, u32)>> {
         Some(_) => return None,
         // Os bonecos de várias letras juntas não cabem num conjunto: ficam as letras deles.
         None if matches!(name, "RGI_Emoji" | "Basic_Emoji") => String::from("Emoji_Presentation"),
-        None => String::from(name),
+        None => String::from(match name {
+            "space" => "White_Space",
+            "digit" => "Nd",
+            "punct" => "P",
+            "cntrl" => "Cc",
+            "Combining_Mark" => "M",
+            other => other,
+        }),
     };
     let mut rest = PROPERTIES;
     let number = |rest: &mut &[u8]| {
