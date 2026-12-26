@@ -178,7 +178,7 @@ pub struct World {
 
 impl World {
     fn now(&self) -> Now<'_> {
-        Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time }
+        Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time, places: None }
     }
 
     pub fn new(document: Document) -> Self {
@@ -190,7 +190,7 @@ impl World {
         if core::mem::take(&mut self.is_old) {
             self.arrange();
         } else if self.styles.moves.is_behind() {
-            let now = Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time };
+            let now = Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time, places: None };
             let view = self.view();
             if page::step(&self.document, &self.sizes, &mut self.styles, now, view, &mut self.layout) {
                 self.layout.hold(self.scroll);
@@ -213,7 +213,7 @@ impl World {
     }
 
     pub fn arrange(&mut self) {
-        let now = Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time };
+        let now = Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time, places: None };
         let view = self.view();
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.layout.hold(self.scroll);

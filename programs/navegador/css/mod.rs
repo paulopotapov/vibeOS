@@ -18,8 +18,8 @@ pub mod veil;
 use super::faces::{Book, Kit};
 use super::html::Document;
 use super::page::colors;
-use super::selector::{Now, Path, Pseudo, Selector, PSEUDOS};
-use look::{Display, Letters, Look, Names};
+use super::selector::{Above, Key, Now, Path, Places, Pseudo, Selector, MODAL, POPPED, PSEUDOS};
+use look::{Display, Letters, Look, Names, Vars};
 use moves::{Ease, Moves, Source, Told, Track};
 use values::{function, length, parts, plain, words, Length, Units};
 
@@ -601,6 +601,8 @@ struct Entry {
     rule: u32,
     /// Da menos para a mais importante: de quem é e em que camada está, o peso, e a ordem.
     rank: (u32, u32, u32),
+    /// O que os antepassados têm de ter.
+    above: [u32; 4],
 }
 
 /// As regras que valem agora, arrumadas pelo que o último bocado do seletor pede.
@@ -610,6 +612,7 @@ struct Index {
     by_id: BTreeMap<String, Vec<u32>>,
     by_class: BTreeMap<String, Vec<u32>>,
     by_name: BTreeMap<String, Vec<u32>>,
+    by_attribute: BTreeMap<String, Vec<u32>>,
     others: Vec<u32>,
     /// As que dependem de onde está o rato ou o cursor.
     fickle: Vec<u32>,
@@ -654,6 +657,10 @@ pub struct Styles {
     /// O que as folhas dizem que não passa (`Sheet::private`), tudo junto.
     private: Vec<(Rc<str>, Option<Rc<str>>)>,
     index: Index,
+    /// O aspeto de onde tudo começa, o que se decidiu de cada nó, e quantas letras havia.
+    first: Option<Rc<Look>>,
+    memo: Vec<Option<Memo>>,
+    loaded: usize,
     /// A página traz estilos dela.
     pub is_dressed: bool,
     /// Está num `<iframe>`, onde uma página sem folhas suas é como nos outros navegadores.
@@ -661,6 +668,16 @@ pub struct Styles {
     pub moves: Moves,
     /// As letras que a página trouxe.
     pub book: Book,
+}
+
+/// Do que dependeu o aspeto de um nó, da última vez.
+struct Memo {
+    parent: Rc<Look>,
+    own: Vec<u32>,
+    root: f32,
+    inline: String,
+    hints: Vec<(&'static str, String)>,
+    look: Rc<Look>,
 }
 
 fn sum(text: &str) -> u64 {
@@ -738,6 +755,9 @@ impl Styles {
         self.far.remove(&node);
         self.near.remove(&node);
         self.moves.forget(node);
+        if let Some(place) = self.memo.get_mut(node) {
+            *place = None;
+        }
     }
 
     /// Vê se as folhas da página ainda são as mesmas, e se não junta-as outra vez.
@@ -822,21 +842,31 @@ impl Styles {
                     None => u32::MAX,
                 };
                 let entry = index.entries.len() as u32;
-                index.entries.push(Entry { sheet: number as u32, rule: at as u32, rank: (layer, rule.weight, entry) });
+                index.entries.push(Entry { sheet: number as u32, rule: at as u32, rank: (layer, rule.weight, entry), above: rule.path.above() });
                 index.minds_values |= rule.path.minds_values();
                 if rule.path.is_fickle() {
                     index.fickle.push(entry);
                 }
-                let (id, class, name) = rule.path.key();
-                match (id, class, name) {
-                    (Some(id), _, _) => index.by_id.entry(id.to_string()).or_default().push(entry),
-                    (_, Some(class), _) => index.by_class.entry(class.to_string()).or_default().push(entry),
-                    (_, _, Some(name)) => index.by_name.entry(name.to_string()).or_default().push(entry),
-                    _ => index.others.push(entry),
+                let keys = rule.path.keys();
+                if keys.is_empty() {
+                    index.others.push(entry);
+                }
+                for key in keys {
+                    let (map, key) = match key {
+                        Key::Id(key) => (&mut index.by_id, key),
+                        Key::Class(key) => (&mut index.by_class, key),
+                        Key::Name(key) => (&mut index.by_name, key),
+                        Key::Attribute(key) => (&mut index.by_attribute, key),
+                    };
+                    match map.get_mut(key) {
+                        Some(list) => list.push(entry),
+                        None => _ = map.insert(key.to_string(), Vec::from([entry])),
+                    }
                 }
             }
         }
         self.index = index;
+        self.memo.clear();
     }
 
     /// Se o rato ou o cursor chegarem a um destes nós, ou saírem de lá, o aspeto pode mudar.
@@ -851,12 +881,15 @@ impl Styles {
     }
 
     /// As regras que servem a este nó, da menos para a mais importante.
-    fn matched(&self, document: &Document, node: usize, now: Now<'_>) -> [Vec<u32>; PSEUDOS] {
+    fn matched(&self, document: &Document, node: usize, above: &Above, now: Now<'_>) -> [Vec<u32>; PSEUDOS] {
         let element = &document.nodes[node];
         let mut found = [const { Vec::new() }; PSEUDOS];
         let mut look = |list: &[u32]| {
             for entry in list {
-                let Entry { sheet, rule, .. } = self.index.entries[*entry as usize];
+                let Entry { sheet, rule, above: wanted, .. } = self.index.entries[*entry as usize];
+                if !wanted.iter().all(|sum| *sum == 0 || above.may_have(*sum)) {
+                    continue;
+                }
                 let rule = &self.sheets[sheet as usize].rules[rule as usize];
                 if rule.path.suits(document, node, now) {
                     found[rule.pseudo as usize].push(*entry);
@@ -870,14 +903,23 @@ impl Styles {
         if let Some(list) = element.attribute("id").and_then(|id| self.index.by_id.get(id)) {
             look(list);
         }
-        let mut seen: Vec<&str> = Vec::new();
         for class in element.attribute("class").unwrap_or("").split_ascii_whitespace() {
-            if let Some(list) = self.index.by_class.get(class).filter(|_| !seen.contains(&class)) {
+            if let Some(list) = self.index.by_class.get(class) {
                 look(list);
             }
-            seen.push(class);
         }
-        found.iter_mut().for_each(|list| list.sort_unstable_by_key(|entry| self.index.entries[*entry as usize].rank));
+        if !self.index.by_attribute.is_empty() {
+            for (name, _) in &element.attributes {
+                if let Some(list) = self.index.by_attribute.get(name) {
+                    look(list);
+                }
+            }
+        }
+        // Uma regra pode vir duas vezes: uma classe repetida, ou um `:is` com várias.
+        for list in &mut found {
+            list.sort_unstable_by_key(|entry| self.index.entries[*entry as usize].rank);
+            list.dedup();
+        }
         found
     }
 
@@ -894,16 +936,28 @@ impl Styles {
         for sheet in &self.sheets {
             names.extend(sheet.initial.iter().cloned());
         }
-        first.letters.names = Rc::new(names);
         self.private = self.sheets.iter().flat_map(|sheet| sheet.private.iter().cloned()).collect();
-        let first = Rc::new(first);
+        first.letters.names = Rc::new(Vars::new(names));
+        // O de cima é o mesmo objeto enquanto for igual: é por ele que os de dentro se reconhecem.
+        let first = match self.first.take() {
+            Some(old) if *old == first => old,
+            _ => Rc::new(first),
+        };
+        self.first = Some(first.clone());
+        let loaded = self.book.arrived();
+        if core::mem::replace(&mut self.loaded, loaded) != loaded {
+            self.memo.clear();
+        }
+        self.memo.resize_with(document.nodes.len(), || None);
         looks.own[0] = Some(first.clone());
         let mut moves = core::mem::take(&mut self.moves);
         // No papel está tudo parado, e a janela depois continua onde ia.
         let before = view.is_paper.then(|| moves.clone());
         moves.is_still = view.is_paper;
         moves.begin(now.time);
-        self.walk(document, 0, &mut looks, &mut moves, now, &view);
+        let mut memo = core::mem::take(&mut self.memo);
+        self.walk(document, 0, &mut looks, &mut moves, now, &view, &mut memo);
+        self.memo = memo;
         moves.end();
         self.moves = before.unwrap_or(moves);
         looks
@@ -929,7 +983,7 @@ impl Styles {
             *place = Some(new.clone());
             // As letras passam para o que está dentro.
             if old.letters != new.letters {
-                self.walk(document, *node, looks, &mut moves, now, &view);
+                self.walk(document, *node, looks, &mut moves, now, &view, &mut Vec::new());
             }
         }
         self.moves = moves;
@@ -956,7 +1010,10 @@ impl Styles {
     }
 
     /// Decide o aspeto de tudo o que está dentro deste nó, que já tem o dele.
-    fn walk(&self, document: &Document, top: usize, looks: &mut Looks, moves: &mut Moves, now: Now<'_>, view: &View) {
+    #[allow(clippy::too_many_arguments)]
+    fn walk(&self, document: &Document, top: usize, looks: &mut Looks, moves: &mut Moves, now: Now<'_>, view: &View, memo: &mut [Option<Memo>]) {
+        let places = Places::default();
+        let now = Now { places: Some(&places), ..now };
         // Muitas etiquetas da mesma página têm exatamente o mesmo aspeto.
         let mut known: BTreeMap<(usize, Vec<u32>), Rc<Look>> = BTreeMap::new();
         // De um desenho escondido também se quer saber tudo: pode aparecer noutro sítio.
@@ -964,30 +1021,69 @@ impl Styles {
         let Some(first) = looks.own[top].clone() else { return };
         // Enquanto `known` os distinguir pelo endereço, os de fora têm de continuar vivos.
         let mut kept = Vec::new();
-        let mut waiting: Vec<(usize, Rc<Look>, Sight)> = document.nodes[top].children.iter().rev().map(|child| (*child, first.clone(), Sight::Seen)).collect();
-        if top != 0 {
-            let [_, extras @ ..] = self.matched(document, top, now);
-            self.extras(top, extras, &first, looks, moves, view);
+        let mut outer = Above::default();
+        let mut at = document.nodes[top].parent;
+        while let Some(node) = at {
+            outer.enter(document, node);
+            at = document.nodes[node].parent;
         }
-        while let Some((node, parent, sight)) = waiting.pop() {
+        let mut inner = outer;
+        inner.enter(document, top);
+        let inner = Rc::new(inner);
+        let mut waiting: Vec<(usize, Rc<Look>, Sight, Rc<Above>)> = document.nodes[top].children.iter().rev().map(|child| (*child, first.clone(), Sight::Seen, inner.clone())).collect();
+        if top != 0 {
+            let [_, extras @ ..] = self.matched(document, top, &outer, now);
+            self.extras(document, top, extras, &first, looks, moves, view);
+        }
+        while let Some((node, parent, sight, above)) = waiting.pop() {
             let element = &document.nodes[node];
             if element.name.is_empty() || element.name.starts_with('#') {
                 continue;
             }
-            let [own, extras @ ..] = self.matched(document, node, now);
+            let [own, extras @ ..] = self.matched(document, node, &above, now);
             let inline = element.attribute("style").unwrap_or("");
             let hints = hints(document, node);
             let is_common = inline.is_empty() && hints.is_empty();
             let key = (Rc::as_ptr(&parent) as usize, own);
-            let look = match known.get(&key).filter(|_| is_common) {
-                Some(look) => look.clone(),
-                None => {
-                    let look = Rc::new(self.decide(&parent, &key.1, &hints, inline, view, looks.root));
+            // Se nada do que o decide mudou desde a última vez, fica o mesmo.
+            let old = memo.get(node).and_then(Option::as_ref);
+            let same = old.filter(|old| Rc::ptr_eq(&old.parent, &parent) && old.own == key.1 && old.root == looks.root && old.inline == inline && old.hints == hints);
+            let look = match same.map(|old| old.look.clone()) {
+                Some(look) => {
                     if is_common {
-                        known.insert(key, look.clone());
+                        known.entry(key.clone()).or_insert_with(|| look.clone());
                     }
                     look
                 }
+                None => {
+                    let look = match known.get(&key).filter(|_| is_common) {
+                        Some(look) => look.clone(),
+                        None => {
+                            let look = self.decide(&parent, &key.1, &hints, inline, view, looks.root);
+                            // Se deu o mesmo que antes, os de dentro não têm de se decidir outra vez.
+                            let look = match old {
+                                Some(old) if *old.look == look => old.look.clone(),
+                                _ => Rc::new(look),
+                            };
+                            if is_common {
+                                known.insert(key.clone(), look.clone());
+                            }
+                            look
+                        }
+                    };
+                    if let Some(place) = memo.get_mut(node) {
+                        *place = Some(Memo { parent: parent.clone(), own: key.1, root: looks.root, inline: inline.to_string(), hints, look: look.clone() });
+                    }
+                    look
+                }
+            };
+            let below = |above: &Rc<Above>| {
+                if element.children.is_empty() {
+                    return above.clone();
+                }
+                let mut inner = **above;
+                inner.enter(document, node);
+                Rc::new(inner)
             };
             if element.name == "html" && element.parent == Some(0) {
                 looks.root = look.letters.size;
@@ -996,7 +1092,8 @@ impl Styles {
                 let is_drawing = sight == Sight::Drawing || element.name == "svg";
                 if has_uses {
                     let sight = if is_drawing { Sight::Drawing } else { Sight::Hidden };
-                    waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight)));
+                    let above = below(&above);
+                    waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight, above.clone())));
                     kept.push(look.clone());
                 }
                 looks.own[node] = if sight == Sight::Seen || is_drawing { Some(look) } else { None };
@@ -1004,17 +1101,20 @@ impl Styles {
             }
             let root = looks.root;
             let look = moves.aim((node, 0), &look, &|source, look| self.tracks(source, look, view, root));
-            self.extras(node, extras, &look, looks, moves, view);
-            waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight)));
+            self.extras(document, node, extras, &look, looks, moves, view);
+            let above = below(&above);
+            waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight, above.clone())));
             looks.own[node] = Some(look);
         }
     }
 
     /// O que se inventa antes e depois de uma etiqueta, e o que se diz dos bocados dela.
-    fn extras(&self, node: usize, [before, after, trims @ ..]: [Vec<u32>; PSEUDOS - 1], look: &Rc<Look>, looks: &mut Looks, moves: &mut Moves, view: &View) {
+    #[allow(clippy::too_many_arguments)]
+    fn extras(&self, document: &Document, node: usize, [before, after, trims @ ..]: [Vec<u32>; PSEUDOS - 1], look: &Rc<Look>, looks: &mut Looks, moves: &mut Moves, view: &View) {
         let root = looks.root;
         for (part, list, all) in [(1, before, &mut looks.before), (2, after, &mut looks.after)] {
-            if list.is_empty() {
+            // Sem `content` não se inventa nada: não vale a pena decidir o resto.
+            if !self.says(&list, "content") {
                 continue;
             }
             let extra = self.decide(look, &list, &[], "", view, root);
@@ -1023,12 +1123,25 @@ impl Styles {
             }
         }
         let trims = [Pseudo::Hint, Pseudo::Track, Pseudo::Fill, Pseudo::Thumb, Pseudo::Backdrop].into_iter().zip(trims).filter(|(_, list)| !list.is_empty());
+        // O que tapa a página só interessa ao que está por cima dela.
+        let element = &document.nodes[node];
+        let is_top = element.name == "dialog" || element.attribute(MODAL).is_some() || element.attribute(POPPED).is_some();
+        let trims = trims.filter(|(pseudo, _)| *pseudo != Pseudo::Backdrop || is_top);
         let trims: Vec<(Pseudo, Rc<Look>)> = trims.map(|(pseudo, list)| (pseudo, Rc::new(self.decide(look, &list, &[], "", view, root)))).collect();
         if trims.is_empty() {
             looks.trims.remove(&node);
         } else {
             looks.trims.insert(node, trims);
         }
+    }
+
+    fn says(&self, entries: &[u32], wanted: &str) -> bool {
+        entries.iter().any(|entry| {
+            let Entry { sheet, rule, .. } = self.index.entries[*entry as usize];
+            let sheet = &self.sheets[sheet as usize];
+            let rule = &sheet.rules[rule as usize];
+            sheet.declarations[rule.from as usize..rule.to as usize].iter().any(|one| sheet.read(one.name) == wanted)
+        })
     }
 
     /// Os passos de uma animação, para uma etiqueta que sem ela tem este aspeto.
@@ -1124,11 +1237,7 @@ impl Styles {
         let mut passed = parent.letters.names.clone();
         for (name, initial) in &self.private {
             if passed.get(name) != initial.as_ref() {
-                let own = Rc::make_mut(&mut passed);
-                match initial {
-                    Some(value) => _ = own.insert(name.clone(), value.clone()),
-                    None => _ = own.remove(name),
-                }
+                Rc::make_mut(&mut passed).set(name, initial.as_deref());
             }
         }
         look.letters.names = names(&passed, &all);
@@ -1142,7 +1251,7 @@ impl Styles {
         let above = view.units(parent.letters.size, root);
         for (name, value, _) in &all {
             if matches!(*name, "font-size" | "font" | "all") {
-                let Some(value) = resolved(value, &names).map(|value| scheme_pick(&value, dark)) else { continue };
+                let Some(value) = resolved(value, &names).map(|value| scheme_pick(value, dark)) else { continue };
                 let size = match (*name, &value[..]) {
                     (_, "inherit" | "unset") => Some(parent.letters.size),
                     (_, "initial" | "revert") => Some(view.size as f32),
@@ -1154,7 +1263,7 @@ impl Styles {
             }
             // A cor também, que os fundos e as bordas podem pedir a mesma.
             if matches!(*name, "color" | "all") {
-                let Some(value) = resolved(value, &names).map(|value| scheme_pick(&value, dark)) else { continue };
+                let Some(value) = resolved(value, &names).map(|value| scheme_pick(value, dark)) else { continue };
                 look.letters.color = match &value[..] {
                     "inherit" | "unset" | "revert" | "revert-layer" => parent.letters.color,
                     "initial" => 0xff00_0000,
@@ -1172,7 +1281,7 @@ impl Styles {
             if name.starts_with("--") || *name == "color" {
                 continue;
             }
-            let Some(value) = resolved(value, &names).map(|value| scheme_pick(&value, dark)) else { continue };
+            let Some(value) = resolved(value, &names).map(|value| scheme_pick(value, dark)) else { continue };
             // O tamanho já saiu do ciclo de cima, na ordem certa: aqui não o pode voltar atrás.
             let size = look.letters.size;
             match &value[..] {
@@ -1234,33 +1343,34 @@ fn names(outer: &Names, all: &[(&str, &str, &Rc<str>)]) -> Names {
         }
     }
     // Muitas folhas dizem as mesmas em todo o lado.
-    new.retain(|name, value| outer.get(*name).is_none_or(|old| **old != **value));
+    new.retain(|name, value| match *value {
+        "inherit" | "unset" => false,
+        "initial" => outer.get(name).is_some(),
+        value => outer.get(name).is_none_or(|old| **old != *value),
+    });
     if new.is_empty() {
         return outer.clone();
     }
-    let mut raw: BTreeMap<Rc<str>, Rc<str>> = (**outer).clone();
+    let mut raw = (**outer).clone();
     for (name, value) in &new {
-        match *value {
-            "initial" => _ = raw.remove(*name),
-            "inherit" | "unset" => {}
-            value => _ = raw.insert((*name).into(), value.into()),
-        }
+        raw.set(name, (*value != "initial").then_some(*value));
     }
     let mut done = raw.clone();
     for name in new.keys() {
-        let Some(value) = raw.get(*name).filter(|value| value.contains("var(")) else { continue };
-        match resolved(value, &raw) {
-            Some(value) => _ = done.insert((*name).into(), (*value).into()),
-            None => _ = done.remove(*name),
-        }
+        let Some(value) = raw.get(name).filter(|value| value.contains("var(")) else { continue };
+        done.set(name, resolved(value, &raw).as_deref());
     }
+    done.pack();
     Rc::new(done)
 }
 
 /// O `light-dark(claro, escuro)` fica com um dos dois, conforme o esquema de cores do nó.
-fn scheme_pick(value: &str, dark: bool) -> String {
+fn scheme_pick(value: Cow<'_, str>, dark: bool) -> Cow<'_, str> {
+    if !value.contains("light-dark(") {
+        return value;
+    }
     let mut out = String::new();
-    let mut rest = value;
+    let mut rest = &value[..];
     while let Some(at) = rest.find("light-dark(") {
         out.push_str(&rest[..at]);
         let inside = &rest[at + "light-dark(".len()..];
@@ -1280,12 +1390,12 @@ fn scheme_pick(value: &str, dark: bool) -> String {
         rest = &inside[end + 1..];
     }
     out.push_str(rest);
-    out
+    Cow::Owned(out)
 }
 
 /// Um valor já com as variáveis trocadas pelo que valem.
-fn resolved<'a>(value: &'a str, names: &BTreeMap<Rc<str>, Rc<str>>) -> Option<Cow<'a, str>> {
-    fn fill(value: &str, names: &BTreeMap<Rc<str>, Rc<str>>, depth: usize, out: &mut String) -> Option<()> {
+fn resolved<'a>(value: &'a str, names: &Vars) -> Option<Cow<'a, str>> {
+    fn fill(value: &str, names: &Vars, depth: usize, out: &mut String) -> Option<()> {
         let mut rest = value;
         while let Some(at) = rest.find("var(") {
             if depth > MAX_DEPTH || out.len() > MAX_VALUE {

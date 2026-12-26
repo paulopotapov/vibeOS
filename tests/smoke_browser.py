@@ -572,21 +572,21 @@ def run(qemu: str, image: str, folder: str) -> None:
         vm.keys("backspace")
         eventually("voltar a uma página com programas pede-a outra vez", lambda: asked.count("/eterno") == 1)
 
+        went("uma folha que chega depois, numa página com campos", "/diz?folha=", lambda: address(f"{home}/campo"))
         asked.clear()
         address(f"{home}/lenta")
         eventually("uma página que não chega", lambda: "/lenta" in asked)
         went("não encrava o resto", "/raiz.pem", lambda: vm.run(f"fetch http://{home}/raiz.pem"))
 
-        went("uma folha que chega depois, numa página com campos", "/diz?folha=", lambda: vm.run(f"open http://{home}/campo"))
         went("uma página toda estragada", "/estragada", lambda: vm.run(f"open http://{home}/estragada"))
         time.sleep(1)
         went("não o faz parar", "/", lambda: address(f"{home}/"))
 
-        for number in range(3):
+        for number in range(2):
             x, y = vm.window()
             vm.click(x + 18, y - 16)
             vm.click(x + 18, y - 16)
-        eventually("fecham-se as três janelas", lambda: "avegador" not in vm.run("tasks"))
+        eventually("fecham-se as duas janelas", lambda: "avegador" not in vm.run("tasks"))
         time.sleep(1.2)
         check("e as ligações", "; 0 ligacoes" in vm.run("net"), vm.run("net"))
 
