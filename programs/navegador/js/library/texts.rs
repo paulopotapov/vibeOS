@@ -605,7 +605,11 @@ fn regexes(machine: &mut Machine) {
             ("ignoreCase", |machine, call| Ok(own(machine, call)?.1.flags.ignores_case.into())),
             ("multiline", |machine, call| Ok(own(machine, call)?.1.flags.is_multiline.into())),
             ("dotAll", |machine, call| Ok(own(machine, call)?.1.flags.dot_all.into())),
-            ("unicode", |machine, call| Ok(own(machine, call)?.1.flags.is_unicode.into())),
+            ("unicode", |machine, call| {
+                let flags = own(machine, call)?.1.flags;
+                Ok((flags.is_unicode && !flags.is_sets).into())
+            }),
+            ("unicodeSets", |machine, call| Ok(own(machine, call)?.1.flags.is_sets.into())),
             ("sticky", |machine, call| Ok(own(machine, call)?.1.flags.is_sticky.into())),
             ("hasIndices", |machine, call| Ok(own(machine, call)?.1.flags.has_indices.into())),
         ],
@@ -708,8 +712,11 @@ impl Machine {
             self.heap[list].properties.set(key, value, OPEN);
         }
         if regex.flags.has_indices {
-            let pairs = found.iter().map(|group| group.map_or(Value::Undefined, |(start, end)| self.list(Vec::from([start.into(), end.into()])).into())).collect();
-            let pairs = self.list(pairs);
+            let pairs: Vec<Value> = found.iter().map(|group| group.map_or(Value::Undefined, |(start, end)| self.list(Vec::from([start.into(), end.into()])).into())).collect();
+            let all: Vec<Value> = pairs;
+            let named = self.named_groups(&regex, &all[1..]);
+            let pairs = self.list(all);
+            self.heap[pairs].properties.set(names::GROUPS, named, OPEN);
             self.set_named(list, "indices", pairs);
         }
         Ok(list.into())

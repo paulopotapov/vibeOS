@@ -17,6 +17,7 @@ pub struct Flags {
     pub is_unicode: bool,
     pub is_sticky: bool,
     pub has_indices: bool,
+    pub is_sets: bool,
 }
 
 pub struct Regex {
@@ -52,8 +53,9 @@ struct Set {
 #[derive(Clone)]
 enum Node {
     One(One),
-    Start,
-    End,
+    /// Com o `m`, também no começo de cada linha.
+    Start(bool),
+    End(bool),
     Boundary(bool),
     Group(Box<Node>, usize),
     Back(usize),
@@ -68,8 +70,8 @@ enum Op {
     One(One, bool),
     /// Muitas seguidas de uma vez.
     Run { one: One, least: u32, most: u32, is_greedy: bool },
-    Start,
-    End,
+    Start(bool),
+    End(bool),
     Boundary(bool),
     Save(usize),
     Forget(usize, usize),
@@ -100,6 +102,8 @@ struct Reader<'a> {
     all_groups: usize,
     has_names: bool,
     depth: usize,
+    /// O `i` vale para o padrão todo.
+    is_all_insensitive: bool,
 }
 
 type Done<T> = Result<T, &'static str>;
@@ -114,7 +118,8 @@ impl Regex {
                 'i' => &mut modes.ignores_case,
                 'm' => &mut modes.is_multiline,
                 's' => &mut modes.dot_all,
-                'u' | 'v' => &mut modes.is_unicode,
+                'u' => &mut modes.is_unicode,
+                'v' => &mut modes.is_sets,
                 'y' => &mut modes.is_sticky,
                 'd' => &mut modes.has_indices,
                 _ => return Err(format!("Invalid flags supplied to RegExp constructor '{flag_text}'")),
@@ -123,9 +128,12 @@ impl Regex {
                 return Err(format!("Invalid flags supplied to RegExp constructor '{flag_text}'"));
             }
         }
+        if modes.is_sets && core::mem::replace(&mut modes.is_unicode, true) {
+            return Err(format!("Invalid flags supplied to RegExp constructor '{flag_text}'"));
+        }
         let units = source.units();
         let (all_groups, has_names) = count_groups(&units);
-        let mut reader = Reader { text: &units, at: 0, flags: modes, groups: 1, names: Vec::new(), opened: Vec::new(), all_groups, has_names, depth: 0 };
+        let mut reader = Reader { text: &units, at: 0, flags: modes, groups: 1, names: Vec::new(), opened: Vec::new(), all_groups, has_names, depth: 0, is_all_insensitive: modes.ignores_case };
         let complain = |reason: &str| format!("Invalid regular expression: /{}/{flag_text}: {reason}", source.show());
         let node = reader.either().and_then(|node| if reader.at < units.len() { Err("Unmatched ')'") } else { Ok(node) }).map_err(complain)?;
         let mut writer = Writer { ops: Vec::new(), names: &reader.names, loops: 0, flags: modes };
@@ -274,7 +282,7 @@ impl Reader<'_> {
         if least > most {
             return Err("numbers out of order in {} quantifier");
         }
-        if matches!(node, Node::Start | Node::End | Node::Boundary(_)) {
+        if matches!(node, Node::Start(_) | Node::End(_) | Node::Boundary(_)) {
             return Err("Nothing to repeat");
         }
         let is_greedy = !self.eat("?");
@@ -302,10 +310,11 @@ impl Reader<'_> {
         let start = self.at;
         let letter = self.next().ok_or("Unexpected end")?;
         Ok(match char::from_u32(letter).unwrap_or('\u{fffd}') {
-            '^' => Node::Start,
-            '$' => Node::End,
+            '^' => Node::Start(self.flags.is_multiline),
+            '$' => Node::End(self.flags.is_multiline),
             '.' => Node::One(if self.flags.dot_all { One::Any } else { One::Dot }),
             '(' => self.group()?,
+            '[' if self.flags.is_sets => Node::One(One::Set(Box::new(self.class_set()?.ready(self.flags.ignores_case)))),
             '[' => Node::One(One::Set(Box::new(self.set()?))),
             '\\' => self.escape()?,
             '*' | '+' | '?' => return Err("Nothing to repeat"),
@@ -319,8 +328,16 @@ impl Reader<'_> {
                 Node::One(One::Letter(letter))
             }
             ']' | '}' if self.flags.is_unicode => return Err("Lone quantifier brackets"),
-            _ => Node::One(One::Letter(letter)),
+            _ => self.letter(letter),
         })
+    }
+
+    /// Uma letra: dentro de um `(?i:` vira um conjunto com as duas formas.
+    fn letter(&self, letter: u32) -> Node {
+        if self.flags.ignores_case && !self.is_all_insensitive {
+            return Node::One(One::Set(Box::new(Set { ranges: alloc::vec![(letter, letter)], ..Set::default() }.ready(true))));
+        }
+        Node::One(One::Letter(letter))
     }
 
     fn group(&mut self) -> Done<Node> {
@@ -330,6 +347,9 @@ impl Reader<'_> {
                 let node = Box::new(self.either()?);
                 return if self.eat(")") { Ok(Node::Look { node, is_behind, is_negated }) } else { Err("Unterminated group") };
             }
+        }
+        if let Some(node) = self.modified()? {
+            return Ok(node);
         }
         if self.eat("?:") {
             let node = self.either()?;
@@ -351,6 +371,96 @@ impl Reader<'_> {
         }
         let node = self.either()?;
         if self.eat(")") { Ok(Node::Group(Box::new(node), index)) } else { Err("Unterminated group") }
+    }
+
+    /// `(?ims-ims:`: modos que só valem lá dentro.
+    fn modified(&mut self) -> Done<Option<Node>> {
+        let start = self.at;
+        if !self.eat("?") {
+            return Ok(None);
+        }
+        let mut modes = self.flags;
+        let (mut on, mut seen) = (true, 0u8);
+        loop {
+            let (bit, mode) = match self.peek() {
+                Some('i') => (1, &mut modes.ignores_case),
+                Some('m') => (2, &mut modes.is_multiline),
+                Some('s') => (4, &mut modes.dot_all),
+                Some('-') if on => {
+                    (on, self.at) = (false, self.at + 1);
+                    continue;
+                }
+                Some(':') if seen != 0 => break,
+                _ => {
+                    self.at = start;
+                    return Ok(None);
+                }
+            };
+            if seen & bit != 0 {
+                return Err("Invalid flags in group modifier");
+            }
+            (*mode, seen, self.at) = (on, seen | bit, self.at + 1);
+        }
+        self.at += 1;
+        let before = core::mem::replace(&mut self.flags, modes);
+        let node = self.either();
+        self.flags = before;
+        let node = node?;
+        if self.eat(")") { Ok(Some(node)) } else { Err("Unterminated group") }
+    }
+
+    /// Com o `v`: conjuntos dentro de conjuntos, `&&` a cruzar e `--` a tirar. Sai sem negação
+    /// só quando está dentro de outro.
+    fn class_set(&mut self) -> Done<Set> {
+        self.depth += 1;
+        if self.depth > 32 {
+            return Err("Regular expression too large");
+        }
+        let is_negated = self.eat("^");
+        let mut all: Vec<(u32, u32)> = Vec::new();
+        let mut is_first = true;
+        loop {
+            if self.eat("]") {
+                break;
+            }
+            if self.eat("&&") {
+                let other = self.class_operand()?;
+                all = complement(merged([complement(merged(all)), complement(merged(other))].concat()));
+            } else if self.eat("--") {
+                let other = self.class_operand()?;
+                all = complement(merged([complement(merged(all)), merged(other)].concat()));
+            } else if is_first || !matches!(self.peek(), Some('&' | '-')) {
+                all.extend(self.class_operand()?);
+            } else {
+                return Err("Invalid set operation in character class");
+            }
+            is_first = false;
+        }
+        self.depth -= 1;
+        Ok(Set { ranges: merged(all), is_negated, ..Set::default() })
+    }
+
+    /// Um conjunto lá dentro, uma classe, uma letra ou um intervalo.
+    fn class_operand(&mut self) -> Done<Vec<(u32, u32)>> {
+        if self.eat("[") {
+            let set = self.class_set()?;
+            return Ok(if set.is_negated { complement(set.ranges) } else { set.ranges });
+        }
+        let mut one = Set::default();
+        let Some(low) = self.set_item(&mut one)? else { return Ok(one.ranges) };
+        let start = self.at;
+        if self.eat("-") {
+            // `--` é a diferença, não um intervalo.
+            if !matches!(self.peek(), Some('-' | ']')) {
+                let high = self.set_item(&mut one)?.ok_or("Invalid character class")?;
+                if low > high {
+                    return Err("Range out of order in character class");
+                }
+                return Ok(alloc::vec![(low, high)]);
+            }
+            self.at = start;
+        }
+        Ok(alloc::vec![(low, low)])
     }
 
     /// Até ao `>`.
@@ -544,6 +654,35 @@ impl Reader<'_> {
     }
 }
 
+/// Por ordem e sem se tocarem.
+fn merged(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, last| {
+        let touches = next.0 <= last.1.saturating_add(1);
+        if touches {
+            last.1 = last.1.max(next.1);
+        }
+        touches
+    });
+    ranges
+}
+
+/// Tudo o que fica fora destes intervalos, que têm de vir juntos por ordem.
+fn complement(ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (low, high) in ranges {
+        if low > from {
+            out.push((from, low - 1));
+        }
+        from = high + 1;
+    }
+    if from <= 0x10_ffff {
+        out.push((from, 0x10_ffff));
+    }
+    out
+}
+
 /// As letras de cada propriedade do Unicode. É o `tools/unicode.mjs` que o faz.
 static PROPERTIES: &[u8] = include_bytes!("unicode.bin");
 
@@ -673,8 +812,8 @@ impl Writer<'_> {
         }
         match node {
             Node::One(one) => self.ops.push(Op::One(one.clone(), is_back)),
-            Node::Start => self.ops.push(Op::Start),
-            Node::End => self.ops.push(Op::End),
+            Node::Start(lines) => self.ops.push(Op::Start(*lines)),
+            Node::End(lines) => self.ops.push(Op::End(*lines)),
             Node::Boundary(is_there) => self.ops.push(Op::Boundary(*is_there)),
             Node::Group(inside, index) => {
                 let (first, last) = if is_back { (index * 2 + 1, index * 2) } else { (index * 2, index * 2 + 1) };
@@ -840,8 +979,8 @@ impl Search<'_> {
                         true
                     }
                 }
-                Op::Start => at == 0 || regex.flags.is_multiline && self.is_line_end(at - 1),
-                Op::End => at == self.text.len() || regex.flags.is_multiline && self.is_line_end(at),
+                Op::Start(lines) => at == 0 || *lines && self.is_line_end(at - 1),
+                Op::End(lines) => at == self.text.len() || *lines && self.is_line_end(at),
                 Op::Boundary(is_there) => (self.is_word(at.checked_sub(1)) != self.is_word(Some(at))) == *is_there,
                 Op::Save(place) => {
                     self.save(*place, at);
