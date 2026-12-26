@@ -243,8 +243,11 @@ fn css_bench() {
     let looks = world.styles.looks(&world.document, now, view);
     println!("  so estilos: {:.1} ms", ms(start));
     let start = Instant::now();
-    let _root = crate::boxes::build(&world.document, &looks, &Default::default());
+    let root = crate::boxes::build(&world.document, &looks, &Default::default()).unwrap();
     println!("  so caixas: {:.1} ms", ms(start));
+    let start = Instant::now();
+    let _layout = crate::layout::arrange(&world.document, &root, &looks.trims, view, false);
+    println!("  so arrumacao: {:.1} ms", ms(start));
     let node = world.document.inside(0).into_iter().find(|node| world.document.nodes[*node].attribute("id") == Some("m75")).unwrap();
     world.document.nodes[node].attributes.iter_mut().find(|(name, _)| name == "class").unwrap().1.push_str(" p-72");
     let start = Instant::now();
@@ -257,6 +260,17 @@ fn css_bench() {
     world.touch();
     world.settle();
     println!("mudou um texto: {:.1} ms", ms(start));
+    // Flex dentro de flex, em coluna e em fila: os filhos não se podem arrumar vezes sem conta.
+    for class in ["flex col", "flex"] {
+        let deep = format!("{}<p>um texto qualquer</p>{}", format!("<div class='{class}'><i>i</i>").repeat(14), "</div>".repeat(14));
+        let mut document = Document::parse(&format!("<style>.flex{{display:flex}}.col{{flex-direction:column}}</style>{deep}"));
+        document.complete(0);
+        let mut world = World::new(document);
+        (world.width, world.height, world.size) = (1200, 800, 16);
+        let start = Instant::now();
+        world.settle();
+        println!("{class} a 14 niveis: {:.1} ms", ms(start));
+    }
 }
 
 /// Depois de mudar uma classe, o que se aproveita da vez anterior tem de dar o mesmo que
@@ -286,4 +300,18 @@ fn restyles_after_a_change() {
     new.styles = Default::default();
     new.arrange();
     assert_eq!(looks(&old), looks(&new));
+    // Só o texto, e depois um filho a mais, que muda `:nth-child` e `:empty`.
+    let list = old.document.inside(0).into_iter().find(|node| old.document.nodes[*node].name == "ul").unwrap();
+    let first = old.document.nodes[list].children[0];
+    let text = old.document.nodes[first].children[0];
+    old.document.nodes[text].text.push_str("mais");
+    old.touch();
+    old.settle();
+    old.document.nodes[list].children.rotate_left(1);
+    old.touch();
+    old.settle();
+    let after = looks(&old);
+    old.styles = Default::default();
+    old.arrange();
+    assert_eq!(after, looks(&old));
 }
