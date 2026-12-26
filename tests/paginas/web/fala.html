@@ -1,0 +1,12 @@
+<!doctype html>
+<div id="a" class="x" data-y="1"></div>
+<script>
+const a = document.getElementById("a"), list = a.attributes;
+console.log(list.length, list === a.attributes);
+while (list.length) a.removeAttributeNode(list[0]);
+console.log(list.length, a.hasAttributes(), a.outerHTML);
+a.setAttribute("title", "t");
+console.log(a.attributes.length, list[0].name);
+list.removeNamedItem("title");
+console.log(list.length);
+</script>
