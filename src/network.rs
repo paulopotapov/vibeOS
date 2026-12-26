@@ -360,21 +360,35 @@ impl Stream for Connection {
 pub enum Line {
     Open(Connection),
     Secure(Box<Secure<Connection>>),
+    /// Ainda se está a ligar: cada pedido que lhe fazem dá mais um passo, sem esperar.
+    Dialing(Box<Dialing>),
 }
 
-/// Quem quiser confiar em mais alguém põe aqui o certificado.
-const CERTIFICATES: &str = "/certificados";
+pub struct Dialing {
+    host: String,
+    port: u16,
+    secrets: Option<[u8; 96]>,
+    /// Até quando se espera pelo nome e pela ligação.
+    deadline: u64,
+    hurried: bool,
+    stage: Stage,
+}
 
-impl Line {
-    pub fn open(host: &str, port: u16, secure: bool) -> Result<Self, Error> {
-        if !secure {
-            return Connection::open(host, port).map(Self::Open);
-        }
-        let mut secrets = [0; 96];
-        if !random::fill(&mut secrets) {
-            return Err(Error::NoSecrets);
-        }
-        let connection = Connection::open(host, port)?;
+enum Stage {
+    Naming(Option<u32>),
+    Connecting(Connection),
+    Shaking(Box<Secure<Connection>>, Trust),
+    Over(Error),
+}
+
+/// Os certificados que a pessoa juntou, e as listas dos que já não valem.
+struct Trust {
+    extra: Vec<Vec<u8>>,
+    crls: Vec<Vec<u8>>,
+}
+
+impl Trust {
+    fn read() -> Result<Self, Error> {
         let (extra, crls) = files::with(|fs| {
             let mut extra = Vec::new();
             let mut crls = Vec::new();
@@ -398,11 +412,145 @@ impl Line {
             }
             Ok((extra, crls))
         }).map_err(|_| Error::Untrusted)?;
-        let extra: Vec<Vec<u8>> = extra.into_iter().map(x509::from_text).collect();
+        Ok(Self { extra: extra.into_iter().map(x509::from_text).collect(), crls })
+    }
+
+    fn roots(&self) -> Vec<Root<'_>> {
         let mut roots = x509::read_roots(include_bytes!("tls/roots.bin"));
-        roots.extend(extra.iter().filter_map(|data| Root::from_certificate(data)));
-        let line = Secure::open(connection, host, &roots, &crls, clock::date(), &secrets).map_err(secure_error)?;
+        roots.extend(self.extra.iter().filter_map(|data| Root::from_certificate(data)));
+        roots
+    }
+}
+
+fn secrets() -> Result<[u8; 96], Error> {
+    let mut secrets = [0; 96];
+    if !random::fill(&mut secrets) {
+        return Err(Error::NoSecrets);
+    }
+    Ok(secrets)
+}
+
+/// Quem quiser confiar em mais alguém põe aqui o certificado.
+const CERTIFICATES: &str = "/certificados";
+
+impl Line {
+    pub fn open(host: &str, port: u16, secure: bool) -> Result<Self, Error> {
+        if !secure {
+            return Connection::open(host, port).map(Self::Open);
+        }
+        let secrets = secrets()?;
+        let connection = Connection::open(host, port)?;
+        let trust = Trust::read()?;
+        let line = Secure::open(connection, host, &trust.roots(), &trust.crls, clock::date(), &secrets).map_err(secure_error)?;
         Ok(Self::Secure(Box::new(line)))
+    }
+
+    /// Começa a ligar e volta logo. Enquanto não estiver feita, ler e escrever dizem `NoAnswer`.
+    pub fn start(host: &str, port: u16, secure: bool) -> Result<Self, Error> {
+        let secrets = if secure { Some(secrets()?) } else { None };
+        let deadline = scheduler::deadline(CONNECT_MS);
+        Ok(Self::Dialing(Box::new(Dialing { host: String::from(host), port, secrets, deadline, hurried: false, stage: Stage::Naming(None) })))
+    }
+
+    /// Dá mais um passo na ligação. `NoAnswer` enquanto faltar alguma coisa.
+    fn advance(&mut self) -> Result<(), Error> {
+        let Line::Dialing(dialing) = self else { return Ok(()) };
+        match dialing.advance() {
+            Ok(Some(mut line)) => {
+                line.set_hurried(dialing.hurried);
+                *self = line;
+                Ok(())
+            }
+            Ok(None) => Err(Error::NoAnswer),
+            Err(error) => {
+                dialing.stage = Stage::Over(error);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Dialing {
+    /// A ligação, quando estiver feita. Cada passo deixa o estado pronto para o seguinte.
+    fn advance(&mut self) -> Result<Option<Line>, Error> {
+        if !matches!(self.stage, Stage::Shaking(..)) && clock::counter() >= self.deadline {
+            return Err(Error::NoAnswer);
+        }
+        loop {
+            match &mut self.stage {
+                Stage::Over(error) => return Err(*error),
+                Stage::Naming(asked) => {
+                    let asked = *asked;
+                    let found = match net::parse_ip(&self.host) {
+                        Some(ip) => Some(Ok(ip)),
+                        None => with(|network, now| {
+                            if network.net.address.is_none() {
+                                return Ok((None, asked));
+                            }
+                            let id = asked.unwrap_or_else(|| network.net.resolve(&self.host, now));
+                            let found = network.net.resolved(id);
+                            if found.is_some() {
+                                network.net.forget(id);
+                            }
+                            Ok((found, found.is_none().then_some(id)))
+                        }).map(|(found, asked)| {
+                            self.stage = Stage::Naming(asked);
+                            found
+                        })?,
+                    };
+                    let Some(ip) = found else { return Ok(None) };
+                    let ip = ip?;
+                    let connection = with(|network, now| {
+                        if network.net.address.is_none() {
+                            return Ok(None);
+                        }
+                        let index = network.net.connect(ip, self.port, now)?;
+                        Ok(Some(Connection::adopt(network, index)))
+                    })?;
+                    let Some(connection) = connection else { return Ok(None) };
+                    self.stage = Stage::Connecting(connection);
+                }
+                Stage::Connecting(connection) => {
+                    let index = connection.index;
+                    let connected = with(|network, _| {
+                        let tcp = network.net.connection(index).ok_or(Error::Reset)?;
+                        match tcp.error {
+                            Some(error) => Err(error.into()),
+                            None => Ok(tcp.is_connected()),
+                        }
+                    })?;
+                    if !connected {
+                        return Ok(None);
+                    }
+                    let Stage::Connecting(mut connection) = core::mem::replace(&mut self.stage, Stage::Over(Error::Reset)) else { return Err(Error::Reset) };
+                    let Some(secrets) = self.secrets else { return Ok(Some(Line::Open(connection))) };
+                    connection.set_hurried(true);
+                    let line = Secure::start(connection, &self.host, &secrets).map_err(secure_error)?;
+                    self.stage = Stage::Shaking(Box::new(line), Trust::read()?);
+                }
+                Stage::Shaking(line, trust) => {
+                    match line.advance(&self.host, &trust.roots(), &trust.crls, clock::date()).map_err(secure_error) {
+                        Ok(false) => continue,
+                        Ok(true) => {}
+                        Err(Error::NoAnswer) => return Ok(None),
+                        Err(error) => return Err(error),
+                    }
+                    let Stage::Shaking(line, _) = core::mem::replace(&mut self.stage, Stage::Over(Error::Reset)) else { return Err(Error::Reset) };
+                    return Ok(Some(Line::Secure(line)));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Dialing {
+    fn drop(&mut self) {
+        if let Stage::Naming(Some(id)) = self.stage {
+            let _ = with(|network, _| {
+                network.net.forget(id);
+                Ok(())
+            });
+        }
     }
 }
 
@@ -423,6 +571,7 @@ impl Line {
         match self {
             Line::Open(connection) => connection.set_hurried(hurried),
             Line::Secure(line) => line.stream().set_hurried(hurried),
+            Line::Dialing(dialing) => dialing.hurried = hurried,
         }
     }
 }
@@ -433,16 +582,20 @@ impl Stream for Line {
     type Error = Error;
 
     fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
+        self.advance()?;
         match self {
             Line::Open(connection) => connection.read(data),
             Line::Secure(line) => line.read(data).map_err(secure_error),
+            Line::Dialing(_) => Err(Error::NoAnswer),
         }
     }
 
     fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.advance()?;
         match self {
             Line::Open(connection) => connection.write(data),
             Line::Secure(line) => line.write(data).map_err(secure_error),
+            Line::Dialing(_) => Err(Error::NoAnswer),
         }
     }
 }

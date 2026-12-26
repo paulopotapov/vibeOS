@@ -7,6 +7,7 @@
 
 pub mod x509;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::crypto::hash::{expand, hmac, sha256, Hash, Sha256};
@@ -157,6 +158,34 @@ fn put_list(out: &mut Vec<u8>, size: usize, content: &[u8]) {
     out.extend(content);
 }
 
+/// O que se guarda entre um passo e outro da combinação inicial.
+struct Shaking {
+    heard: Sha256,
+    step: Step,
+}
+
+struct Keys {
+    cipher: Cipher,
+    handshake: [u8; 32],
+    ours: [u8; 32],
+    theirs: [u8; 32],
+}
+
+/// O que se espera a seguir.
+enum Step {
+    Hello { secret: [u8; 32], session: [u8; 32] },
+    Extensions(Keys),
+    Certificate(Keys, Option<Vec<u8>>),
+    Verify(Keys, Option<Vec<u8>>, Key),
+    Finished(Keys, Option<Vec<u8>>),
+    Done,
+}
+
+/// Com as instruções próprias, o AES é o mais rápido.
+fn own_ciphers() -> &'static [Cipher] {
+    if aes::is_available() { &[Cipher::Aes, Cipher::ChaCha] } else { &[Cipher::ChaCha] }
+}
+
 pub struct Secure<S> {
     stream: S,
     /// Ainda não há quando se começa: as primeiras mensagens vão às claras.
@@ -173,6 +202,8 @@ pub struct Secure<S> {
     broken: bool,
     deadline: u64,
     compatibility_left: u8,
+    /// Só enquanto se combinam as chaves.
+    shaking: Option<Box<Shaking>>,
 }
 
 type Outcome<T, S> = Result<T, Error<<S as Stream>::Error>>;
@@ -184,6 +215,13 @@ where
     /// Combina as chaves e confirma quem está do outro lado. `random` tem de ser
     /// impossível de adivinhar, e `now` são os segundos desde 1970.
     pub fn open(stream: S, host: &str, roots: &[Root], crls: &[Vec<u8>], now: u64, random: &[u8; 96]) -> Outcome<Self, S> {
+        let mut line = Self::start(stream, host, random)?;
+        while !line.advance(host, roots, crls, now)? {}
+        Ok(line)
+    }
+
+    /// Manda o primeiro pacote. O resto faz-se com `advance`, à medida que chega.
+    pub fn start(stream: S, host: &str, random: &[u8; 96]) -> Outcome<Self, S> {
         let mut line = Self {
             stream,
             reading: None,
@@ -196,76 +234,120 @@ where
             broken: false,
             deadline: S::now_ms().saturating_add(30_000),
             compatibility_left: 8,
+            shaking: None,
         };
         let mut secret = [0; 32];
         secret.copy_from_slice(&random[64..]);
-        // Com as instruções próprias, o AES é o mais rápido.
-        let ciphers: &[Cipher] = if aes::is_available() { &[Cipher::Aes, Cipher::ChaCha] } else { &[Cipher::ChaCha] };
+        let ciphers = own_ciphers();
         let hello = client_hello(ciphers, host, &random[..32], &random[32..64], &x25519::public(&secret));
         let mut heard = Sha256::new();
         heard.add(&hello);
         line.send(HANDSHAKE, &hello)?;
-
-        let message = line.message(&mut heard)?;
-        let (cipher, public) = server_hello(&message, &random[32..64], ciphers)?;
-        let shared = x25519::multiply_point(&secret, &public);
-        if same(&shared, &[0; 32]) || !line.messages.is_empty() {
-            return Err(Error::Broken);
-        }
-        let empty = sha256(&[]);
-        let early = hmac(&[0; 32], &[&[0; 32]]);
-        let handshake = hmac(&label::<32>(&early, "derived", &empty), &[&shared]);
-        let so_far = heard.clone().finish();
-        let ours: [u8; 32] = label(&handshake, "c hs traffic", &so_far);
-        let theirs: [u8; 32] = label(&handshake, "s hs traffic", &so_far);
-        line.reading = Some(Direction::new(cipher, theirs));
-        line.writing = Some(Direction::new(cipher, ours));
-
-        let message = line.message(&mut heard)?;
-        encrypted_extensions(&message).ok_or(Error::Broken)?;
-        let mut message = line.message(&mut heard)?;
-        // Há sites que perguntam quem somos. Responde-se que não temos certificado.
-        let mut asked = None;
-        if message[0] == CERTIFICATE_REQUEST {
-            asked = Some(Fields(&message[4..]).list(1).ok_or(Error::Broken)?.0.to_vec());
-            message = line.message(&mut heard)?;
-        }
-        let key = check_certificates(&message, host, now, roots, crls)?;
-        let signed = heard.clone().finish();
-        let message = line.message(&mut heard)?;
-        if !check_signature(&message, &key, &signed).ok_or(Error::Broken)? {
-            return Err(Error::Certificate(Doubt::Untrusted));
-        }
-        let before = heard.clone().finish();
-        let message = line.message(&mut heard)?;
-        let wanted = hmac(&label::<32>(&theirs, "finished", &[]), &[&before]);
-        if message[0] != FINISHED || !same(&message[4..], &wanted) || !line.messages.is_empty() {
-            return Err(Error::Broken);
-        }
-
-        line.compatibility_left = 0;
-        let master = hmac(&label::<32>(&handshake, "derived", &empty), &[&[0; 32]]);
-        let whole = heard.clone().finish();
-        // Há equipamento pelo caminho que estranha se isto não for às claras.
-        let encrypted = line.writing.take();
-        line.send(CHANGE, &[1])?;
-        line.writing = encrypted;
-        if let Some(context) = asked {
-            let mut content = Vec::new();
-            put_list(&mut content, 1, &context);
-            put_list(&mut content, 3, &[]);
-            let mut message = Vec::from([CERTIFICATE]);
-            put_list(&mut message, 3, &content);
-            heard.add(&message);
-            line.send(HANDSHAKE, &message)?;
-        }
-        let mark = hmac(&label::<32>(&ours, "finished", &[]), &[&heard.finish()]);
-        let mut message = Vec::from([FINISHED]);
-        put_list(&mut message, 3, &mark);
-        line.send(HANDSHAKE, &message)?;
-        line.reading = Some(Direction::new(cipher, label(&master, "s ap traffic", &whole)));
-        line.writing = Some(Direction::new(cipher, label(&master, "c ap traffic", &whole)));
+        let mut session = [0; 32];
+        session.copy_from_slice(&random[32..64]);
+        line.shaking = Some(Box::new(Shaking { heard, step: Step::Hello { secret, session } }));
         Ok(line)
+    }
+
+    /// Dá mais um passo da combinação. Verdadeiro quando está feita. Se o erro for só o de
+    /// ainda não haver nada para ler, volta-se a chamar mais tarde.
+    pub fn advance(&mut self, host: &str, roots: &[Root], crls: &[Vec<u8>], now: u64) -> Outcome<bool, S> {
+        let Some(mut shaking) = self.shaking.take() else {
+            return if self.broken { Err(Error::Broken) } else { Ok(true) };
+        };
+        match self.step(&mut shaking, host, roots, crls, now) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                self.shaking = Some(shaking);
+                Ok(false)
+            }
+            Err(error) => {
+                if Self::is_pending(&error) {
+                    self.shaking = Some(shaking);
+                } else {
+                    self.broken = true;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Cada passo gasta uma mensagem, e só muda de estado quando a tem inteira.
+    fn step(&mut self, shaking: &mut Shaking, host: &str, roots: &[Root], crls: &[Vec<u8>], now: u64) -> Outcome<bool, S> {
+        let Shaking { heard, step } = shaking;
+        let before = heard.clone();
+        let message = self.message(heard)?;
+        match core::mem::replace(step, Step::Done) {
+            Step::Hello { secret, session } => {
+                let ciphers = own_ciphers();
+                let (cipher, public) = server_hello(&message, &session, ciphers)?;
+                let shared = x25519::multiply_point(&secret, &public);
+                if same(&shared, &[0; 32]) || !self.messages.is_empty() {
+                    return Err(Error::Broken);
+                }
+                let empty = sha256(&[]);
+                let early = hmac(&[0; 32], &[&[0; 32]]);
+                let handshake = hmac(&label::<32>(&early, "derived", &empty), &[&shared]);
+                let so_far = heard.clone().finish();
+                let ours: [u8; 32] = label(&handshake, "c hs traffic", &so_far);
+                let theirs: [u8; 32] = label(&handshake, "s hs traffic", &so_far);
+                self.reading = Some(Direction::new(cipher, theirs));
+                self.writing = Some(Direction::new(cipher, ours));
+                *step = Step::Extensions(Keys { cipher, handshake, ours, theirs });
+            }
+            Step::Extensions(keys) => {
+                encrypted_extensions(&message).ok_or(Error::Broken)?;
+                *step = Step::Certificate(keys, None);
+            }
+            // Há sites que perguntam quem somos. Responde-se que não temos certificado.
+            Step::Certificate(keys, None) if message[0] == CERTIFICATE_REQUEST => {
+                let asked = Fields(&message[4..]).list(1).ok_or(Error::Broken)?.0.to_vec();
+                *step = Step::Certificate(keys, Some(asked));
+            }
+            Step::Certificate(keys, asked) => {
+                let key = check_certificates(&message, host, now, roots, crls)?;
+                *step = Step::Verify(keys, asked, key);
+            }
+            Step::Verify(keys, asked, key) => {
+                let signed = before.finish();
+                if !check_signature(&message, &key, &signed).ok_or(Error::Broken)? {
+                    return Err(Error::Certificate(Doubt::Untrusted));
+                }
+                *step = Step::Finished(keys, asked);
+            }
+            Step::Finished(Keys { cipher, handshake, ours, theirs }, asked) => {
+                let wanted = hmac(&label::<32>(&theirs, "finished", &[]), &[&before.finish()]);
+                if message[0] != FINISHED || !same(&message[4..], &wanted) || !self.messages.is_empty() {
+                    return Err(Error::Broken);
+                }
+
+                self.compatibility_left = 0;
+                let master = hmac(&label::<32>(&handshake, "derived", &sha256(&[])), &[&[0; 32]]);
+                let whole = heard.clone().finish();
+                // Há equipamento pelo caminho que estranha se isto não for às claras.
+                let encrypted = self.writing.take();
+                self.send(CHANGE, &[1])?;
+                self.writing = encrypted;
+                if let Some(context) = asked {
+                    let mut content = Vec::new();
+                    put_list(&mut content, 1, &context);
+                    put_list(&mut content, 3, &[]);
+                    let mut message = Vec::from([CERTIFICATE]);
+                    put_list(&mut message, 3, &content);
+                    heard.add(&message);
+                    self.send(HANDSHAKE, &message)?;
+                }
+                let mark = hmac(&label::<32>(&ours, "finished", &[]), &[&heard.clone().finish()]);
+                let mut message = Vec::from([FINISHED]);
+                put_list(&mut message, 3, &mark);
+                self.send(HANDSHAKE, &message)?;
+                self.reading = Some(Direction::new(cipher, label(&master, "s ap traffic", &whole)));
+                self.writing = Some(Direction::new(cipher, label(&master, "c ap traffic", &whole)));
+                return Ok(true);
+            }
+            Step::Done => return Err(Error::Broken),
+        }
+        Ok(false)
     }
 
     /// Manda um pacote, cifrado se já houver chaves.

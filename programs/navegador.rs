@@ -87,6 +87,8 @@ mod page;
 mod painter;
 #[path = "navegador/popup.rs"]
 mod popup;
+#[path = "navegador/preload.rs"]
+mod preload;
 #[path = "navegador/press.rs"]
 mod press;
 #[path = "navegador/print.rs"]
@@ -521,6 +523,8 @@ struct Browser {
     depth: u32,
     ancestors: Vec<String>,
     /// As últimas folhas de estilo, e de onde vieram.
+    /// O que se vai buscar antes de fazer falta.
+    preload: preload::Preload,
     sheets: Vec<(String, Rc<Sheet>)>,
     /// As letras que os sites trouxeram, por endereço.
     faces: Vec<(String, Rc<faces::Face>)>,
@@ -748,6 +752,7 @@ impl Browser {
             ancestors: Vec::new(),
             sheets: Vec::new(),
             faces: Vec::new(),
+            preload: Default::default(),
         };
         browser.page = browser.build(Place::Home, HOME);
         browser
@@ -758,6 +763,7 @@ impl Browser {
         document.complete(0);
         let mut page = Page::new(place, document);
         page.styles.is_framed = self.depth > 0;
+        self.preload_page(&page);
         self.load_sheets(&mut page);
         page.arrange(self.view(), Touch::default());
         page
@@ -781,10 +787,23 @@ impl Browser {
         }
     }
 
+    /// A primeira das que faltam que já cá está. Começa a ir buscar as outras.
+    fn ready_picture(&mut self) -> Option<usize> {
+        let places: Vec<Place> = self.page.waiting.iter().map(|(place, _)| place.clone()).collect();
+        let mut ready = None;
+        for (at, place) in places.iter().enumerate() {
+            if !self.hold_place(place) && ready.is_none() {
+                ready = Some(at);
+            }
+        }
+        ready
+    }
+
     /// Vai buscar a próxima imagem que falta. Se entretanto houver algo para fazer, fica
     /// para depois.
     fn load_picture(&mut self) {
-        let Some((place, mut nodes)) = self.page.waiting.pop_front() else { return };
+        let Some(at) = self.ready_picture() else { return };
+        let Some((place, mut nodes)) = self.page.waiting.remove(at) else { return };
         // Entretanto podem ter passado a ser outras.
         nodes.retain(|node| self.page.wanted.get(node) == Some(&place));
         if nodes.is_empty() {
@@ -1349,6 +1368,11 @@ impl Browser {
         if let Some(response) = self.session.cached(&url).filter(|_| is_get) {
             return Ok((url, response));
         }
+        if is_get && errand != Errand::Page && request.body.is_empty() {
+            if let Some(response) = self.take_preloaded(&url).map_err(http::Error::Network)? {
+                return Ok((url, response));
+            }
+        }
         request.headers.push((String::from("Accept-Encoding"), String::from(decode::ACCEPTED)));
         if errand == Errand::Page && transfers::is_trusted(&url) {
             let navigation = [("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"), ("Sec-Fetch-User", "?1")];
@@ -1394,6 +1418,8 @@ impl Browser {
         }
         let (from, to) = if backwards { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
         let Some(page) = from.pop() else { return };
+        let home = if let Place::Web(url) = &page.place { Some(url.clone()) } else { None };
+        self.preload.clear(home);
         let has_programs = page.has_programs;
         to.push(core::mem::replace(&mut self.page, page).retired());
         self.lift_pointer();
@@ -1914,7 +1940,9 @@ impl Browser {
                 self.print_and_show();
             }
             self.tell();
-            if core::mem::take(&mut self.page.wants_sheets) {
+            self.pump_preload();
+            if self.page.wants_sheets && self.are_sheets_here() {
+                self.page.wants_sheets = false;
                 self.add_sheets();
             }
             self.report();
@@ -1925,12 +1953,15 @@ impl Browser {
             }
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
             // fica a ver as letras chegarem atrasadas.
-            let next_face = self.page.styles.book.next();
-            let is_loading = next_face.is_some() || !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
+            // Só conta o que já chegou: pelo resto não se fica parado.
+            let next_face = self.page.styles.book.next().filter(|key| !self.hold_face(key));
+            let has_picture = self.ready_picture().is_some();
+            let has_backdrop = self.ready_backdrop().is_some();
+            let is_loading = next_face.is_some() || has_picture || has_backdrop;
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
             let repeat = self.repeat_entry();
             let blink = self.blink();
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat).min(blink) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat).min(blink).min(self.preload.nap()) })) else {
                 if !self.is_felt {
                     self.feel();
                 }
@@ -1960,7 +1991,7 @@ impl Browser {
                 } else if let Some(key) = next_face {
                     draws = 0;
                     self.load_face(key);
-                } else if self.page.waiting.is_empty() && is_loading {
+                } else if has_backdrop && !has_picture {
                     draws = 0;
                     self.load_backdrop();
                     self.is_old = true;

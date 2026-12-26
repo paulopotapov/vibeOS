@@ -155,7 +155,7 @@ pub fn answer(frame: &mut Frame) -> i64 {
             Ok(entry as i64)
         }),
         STACK_LIMIT => Ok(program::STACK_BOTTOM as i64),
-        NET_OPEN => impatient(program, e, |program| net_open(program, a, b, c, d != 0)),
+        NET_OPEN => impatient(program, e, |program| net_open(program, a, b, c, d)),
         NET_READ => impatient(program, d & 3, |program| {
             let mut data = Vec::new();
             data.try_reserve_exact((c as usize).min(MAX_TEXT)).map_err(|_| NO_ROOM).and_then(|()| {
@@ -422,14 +422,16 @@ fn impatient(program: &mut Program, level: u64, action: impl FnOnce(&mut Program
     answer
 }
 
-fn net_open(program: &mut Program, name: u64, len: u64, port: u64, secure: bool) -> Answer {
+/// Em `how`, o 1 é por uma ligação segura e o 2 é não esperar que ela se faça.
+fn net_open(program: &mut Program, name: u64, len: u64, port: u64, how: u64) -> Answer {
     let name = program.text(name, len)?;
     let port = u16::try_from(port).map_err(|_| BAD_ARGUMENT)?;
     if program.connections.iter().all(Option::is_some) {
         return Err(NO_ROOM);
     }
     permissions::check(program, Wish::Connect(&name.to_lowercase()))?;
-    let connection = Line::open(&name, port, secure).map_err(network_code)?;
+    let secure = how & 1 != 0;
+    let connection = if how & 2 != 0 { Line::start(&name, port, secure) } else { Line::open(&name, port, secure) }.map_err(network_code)?;
     program.keep(connection)
 }
 

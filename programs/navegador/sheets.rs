@@ -90,7 +90,7 @@ impl Page {
         self.base().as_ref().unwrap_or(&self.place).join(link)
     }
 
-    fn base(&self) -> Option<Place> {
+    pub fn base(&self) -> Option<Place> {
         let base = self.document.nodes.iter().find(|node| node.name == "base")?.attribute("href")?;
         self.place.join(base.trim())
     }
@@ -367,6 +367,10 @@ impl Browser {
         }
         self.status = String::from("A carregar o aspeto da página. Escape para a ver sem ele.");
         self.draw();
+        // Vêm todas a caminho antes de se esperar pela primeira.
+        for (_, place) in &missing {
+            self.hold_new_sheet(place);
+        }
         let mut gave_up = false;
         let sheets = missing.into_iter().map(|(node, place)| {
             let sheet = if gave_up { None } else { self.find_sheet(&place, &mut gave_up) };
@@ -375,6 +379,72 @@ impl Browser {
         self.status.clear();
         self.is_old = true;
         sheets
+    }
+
+    /// Falso se já se tem a folha, e não há nada que ir buscar.
+    fn hold_new_sheet(&mut self, place: &Place) -> bool {
+        let address = place.show();
+        !self.sheets.iter().any(|(known, _)| *known == address) && self.hold_place(place)
+    }
+
+    /// As folhas que os programas pediram já cá estão todas?
+    pub fn are_sheets_here(&mut self) -> bool {
+        let missing = self.page.missing_sheets(&self.view());
+        missing.iter().fold(true, |all, (_, place)| !self.hold_new_sheet(place) && all)
+    }
+
+    /// Começa a ir buscar o que a página diz que vai precisar.
+    pub fn preload_page(&mut self, page: &Page) {
+        if self.depth > 0 {
+            return;
+        }
+        let home = if let Place::Web(url) = &page.place { Some(url.clone()) } else { None };
+        self.preload.clear(home);
+        for (_, place) in page.missing_sheets(&self.view()) {
+            self.hold_new_sheet(&place);
+        }
+        let base = page.base();
+        let document = &page.document;
+        for node in document.inside(0) {
+            let element = &document.nodes[node];
+            let kind = element.attribute("type").map(|kind| kind.trim().to_ascii_lowercase()).unwrap_or_default();
+            let link = match &element.name[..] {
+                "script" if element.attribute("nomodule").is_none() && (kind.is_empty() || kind == "module" || kind.ends_with("javascript")) => element.attribute("src"),
+                "link" => {
+                    let wanted = element.attribute("rel").unwrap_or("").to_ascii_lowercase();
+                    let is_wanted = wanted.split_ascii_whitespace().any(|one| one == "modulepreload" || one == "preload" && matches!(element.attribute("as"), Some("script" | "style" | "font")));
+                    element.attribute("href").filter(|_| is_wanted)
+                }
+                _ => None,
+            };
+            if let Some(place) = link.and_then(|link| base.as_ref().unwrap_or(&page.place).join(link)) {
+                self.hold_place(&place);
+            }
+        }
+    }
+
+    fn face_place(&self, key: &faces::Key) -> Option<Place> {
+        Place::known(&key.0).map_or_else(|| self.page.join(&key.1), |sheet| sheet.join(&key.1))
+    }
+
+    /// Verdadeiro enquanto estas letras vêm a caminho.
+    pub fn hold_face(&mut self, key: &faces::Key) -> bool {
+        let Some(place) = self.face_place(key) else { return false };
+        let address = place.show();
+        !self.faces.iter().any(|(other, _)| *other == address) && self.hold_place(&place)
+    }
+
+    /// O primeiro fundo que já cá está. Começa a ir buscar os outros.
+    pub fn ready_backdrop(&mut self) -> Option<usize> {
+        let all: Vec<String> = self.page.waiting_backdrops.iter().cloned().collect();
+        let mut ready = None;
+        for (at, address) in all.iter().enumerate() {
+            let is_coming = Place::known(address).is_some_and(|place| self.hold_place(&place));
+            if !is_coming && ready.is_none() {
+                ready = Some(at);
+            }
+        }
+        ready
     }
 
     fn find_sheet(&mut self, place: &Place, gave_up: &mut bool) -> Option<Rc<Sheet>> {
@@ -444,7 +514,7 @@ impl Browser {
 
     /// Vai buscar umas letras que a página apresenta. Até chegarem lê-se com as do vibeOS.
     pub fn load_face(&mut self, key: faces::Key) {
-        let place = Place::known(&key.0).map_or_else(|| self.page.join(&key.1), |sheet| sheet.join(&key.1));
+        let place = self.face_place(&key);
         let address = place.as_ref().map(|place| place.show());
         let known = address.as_ref().and_then(|address| self.faces.iter().find(|(other, _)| other == address));
         let face = match known {
@@ -479,7 +549,8 @@ impl Browser {
 
     /// Vai buscar o próximo fundo que falta.
     pub fn load_backdrop(&mut self) {
-        let Some(address) = self.page.waiting_backdrops.pop_front() else { return };
+        let Some(at) = self.ready_backdrop() else { return };
+        let Some(address) = self.page.waiting_backdrops.remove(at) else { return };
         let data = match Place::known(&address) {
             Some(Place::Data(link)) => page::unpack(&link),
             Some(Place::File(path)) if matches!(self.page.place, Place::File(_)) => system::read_file(&path).ok(),
