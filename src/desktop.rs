@@ -23,7 +23,7 @@ use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
 use crate::wallpaper::{self, SCENES};
-use crate::{clock, files, fs, memory, picture_writer, settings, sound, virtio};
+use crate::{clock, film, files, fs, memory, picture_writer, settings, sound, virtio};
 
 /// As cores de tudo o que o sistema desenha.
 pub mod theme {
@@ -122,6 +122,8 @@ enum Order {
     /// Guarda a ordem nova dos programas da barra.
     Arrange,
     Photograph,
+    /// Grava uma janela, ou o ecrã todo se for zero. Se já se estiver a gravar, para.
+    Record(WindowId),
 }
 
 /// O que faz uma linha de um menu.
@@ -279,15 +281,35 @@ pub fn photograph() -> Option<Canvas> {
 /// Tira uma fotografia ao ecrã e guarda-a. Devolve o nome do ficheiro.
 pub fn save_photograph(path: Option<&str>) -> Result<String, fs::Error> {
     let photo = photograph().ok_or(fs::Error::NotFound)?;
-    let path = path.map_or_else(|| alloc::format!("/capturas/{}.png", Date(clock::local()).stamp()), String::from);
+    let path = path.map_or_else(|| capture_path("png"), String::from);
     let picture = picture_writer::png(photo.bounds().w as usize, photo.pixels(), false);
-    files::with(|fs| {
-        if path.starts_with("/capturas/") && fs.stat("/capturas").is_err() {
-            fs.make_directory("/capturas")?;
-        }
-        fs.write(&path, &picture)
-    })?;
+    film::save(&path, &picture)?;
     Ok(path)
+}
+
+/// O nome de uma captura nova, com o dia e a hora.
+pub fn capture_path(kind: &str) -> String {
+    alloc::format!("/capturas/{}.{kind}", Date(clock::local()).stamp())
+}
+
+/// Começa a gravar o ecrã, ou para se já se estava. `window` é o que só grava essa janela.
+pub fn record(window: Option<WindowId>, path: Option<&str>) -> Result<Option<u32>, &'static str> {
+    if let Some(number) = film::stop() {
+        return Ok(Some(number));
+    }
+    let area = with(|desktop| match window {
+        Some(id) => desktop.position(id).map_or(Rect::default(), |index| desktop.windows[index].frame().meet(&desktop.bounds)),
+        None => desktop.bounds,
+    });
+    film::start(area.unwrap_or_default(), path).map(|()| None)
+}
+
+/// A mesma coisa, para quem não pode esperar: a tarefa do ecrã, por exemplo. `window` é o número da
+/// janela, ou zero para o ecrã todo.
+extern "C" fn camera(window: usize) {
+    if let Err(reason) = record((window != 0).then_some(window as WindowId), None) {
+        notify(format_args!("{reason}"));
+    }
 }
 
 extern "C" fn photographer(_: usize) {
@@ -313,6 +335,17 @@ static TASK: AtomicU32 = AtomicU32::new(0);
 /// para nunca ter de esperar por uma app.
 pub fn glyphs() -> MutexGuard<'static, Glyphs> {
     GLYPHS.lock()
+}
+
+/// Pinta outra vez a barra de cima.
+pub fn refresh() {
+    with(|desktop| desktop.damage(Rect { h: BAR, ..desktop.bounds }));
+    signal();
+}
+
+/// Dá uma volta à tarefa do ecrã, mesmo sem nada para pintar.
+pub fn nudge() {
+    signal();
 }
 
 fn signal() {
@@ -568,6 +601,8 @@ extern "C" fn run(parts: usize) {
     apps::pinned::load();
     let mut letters = Glyphs::new();
     let mut last_second = 0;
+    // O que está por baixo do sinal de que se está a gravar, e onde.
+    let mut mark: Option<(Canvas, Rect)> = None;
     loop {
         {
             let _guard = IrqGuard::new();
@@ -597,6 +632,7 @@ extern "C" fn run(parts: usize) {
                     }
                 }
                 Order::Photograph => drop(scheduler::spawn("fotografia", photographer, 0)),
+                Order::Record(window) => drop(scheduler::spawn("camara", camera, window as usize)),
             }
         }
         if let Some(new) = NEW_WALLPAPER.lock().take() {
@@ -618,10 +654,27 @@ extern "C" fn run(parts: usize) {
                 *photo = Photo::Ready(canvas);
             }
             drop(photo);
-            let area = core::mem::take(&mut desktop.dirty).meet(&desktop.bounds);
+            let mut area = core::mem::take(&mut desktop.dirty).meet(&desktop.bounds);
+            // O sinal de que se está a gravar não aparece no filme: tira-se, e volta a pôr-se.
+            if let Some((under, place)) = mark.take() {
+                front.set_clip(desktop.bounds);
+                front.copy(&under, place.x, place.y);
+                area = if film::since().is_none() { area.join(&place) } else { area };
+            }
             if !area.is_empty() {
                 front.set_clip(area);
                 desktop.compose(front, &wallpaper, &mut letters);
+            }
+            film::watch(front, area);
+            if let Some(time) = film::since() {
+                let place = desktop.film_area();
+                let mut under = Canvas::new(place.w, place.h);
+                under.copy(front, -place.x, -place.y);
+                front.set_clip(desktop.bounds);
+                draw_film(front, &mut letters, place, time);
+                front.set_clip(place);
+                draw_pointer(front, desktop.pointer, 0);
+                mark = Some((under, place));
             }
             area
         });
@@ -830,7 +883,9 @@ impl Desktop {
         const F12: u16 = 88;
         const PRINT_SCREEN: u16 = 99;
         if matches!(code, F12 | PRINT_SCREEN) {
-            if down {
+            if down && self.keyboard.shift {
+                scheduler::spawn("camara", camera, 0);
+            } else if down {
                 scheduler::spawn("fotografia", photographer, 0);
             }
             return;
@@ -989,6 +1044,7 @@ impl Desktop {
                 ("", Action::Nothing),
                 ("Mudar o fundo", Action::Order(Order::Named("Definições"))),
                 ("Fotografar o ecrã", Action::Order(Order::Photograph)),
+                (if film::since().is_some() { "Parar de gravar" } else { "Gravar o ecrã" }, Action::Order(Order::Record(0))),
             ];
             return self.open_menu((x, y), free, items);
         };
@@ -1002,7 +1058,8 @@ impl Desktop {
         let mut items = alloc::vec![size, ("Encostar à esquerda", Action::Lean(id, Side::Left)), ("Encostar à direita", Action::Lean(id, Side::Right)), ("", Action::Nothing)];
         let names = ["Levar para a mesa 1", "Levar para a mesa 2", "Levar para a mesa 3"];
         items.extend(names.into_iter().enumerate().filter(|(table, _)| *table != self.table).map(|(table, name)| (name, Action::Carry(table))));
-        items.extend([("", Action::Nothing), ("Fechar", Action::Close(id))]);
+        let film = if film::since().is_some() { "Parar de gravar" } else { "Gravar esta janela" };
+        items.extend([("", Action::Nothing), (film, Action::Order(Order::Record(id))), ("Fechar", Action::Close(id))]);
         self.open_menu((x, y), free, items);
     }
 
@@ -1138,6 +1195,9 @@ impl Desktop {
         if let Some(table) = (0..TABLES).find(|table| self.table_button(*table).contains(x, y)) {
             self.go_to_table(table, false);
             return None;
+        }
+        if film::since().is_some() && self.film_area().contains(x, y) {
+            return Some(Order::Record(0));
         }
         if self.volume_area().contains(x, y) {
             let (volume, muted) = sound::volume();
@@ -1302,6 +1362,11 @@ impl Desktop {
         Rect::new(self.bounds.w - 390, 0, width, BAR)
     }
 
+    /// Onde se diz que se está a gravar: carregar aqui para.
+    fn film_area(&self) -> Rect {
+        Rect::new(self.bounds.w - 390 - 206, 0, 200, BAR)
+    }
+
     fn set_volume(&mut self, volume: u32, muted: bool) {
         sound::set_volume(volume, muted);
         self.damage(self.volume_area());
@@ -1397,6 +1462,17 @@ impl Desktop {
 }
 
 /// Um nome por cima de um ícone.
+/// Um ponto vermelho, há quanto tempo se grava, e como se para.
+fn draw_film(front: &mut Canvas, glyphs: &mut Glyphs, area: Rect, time: u64) {
+    let seconds = time / 1000;
+    let text = alloc::format!("{}:{:02}  Shift+F12 para", seconds / 60, seconds % 60);
+    let style = Style::new(16, theme::TEXT);
+    let x = area.right() - style.width(&text) - 6;
+    front.rounded(Rect::new(x - 26, 3, area.right() - x + 26, BAR - 6), 11, 0x5a2030, 255);
+    front.circle(x - 12, BAR / 2, 5, theme::BAD);
+    front.text(glyphs, x, 6, &text, style);
+}
+
 fn draw_label(front: &mut Canvas, glyphs: &mut Glyphs, icon: Rect, name: &str) {
     let style = Style::new(16, theme::TEXT);
     let width = style.width(name) + 20;

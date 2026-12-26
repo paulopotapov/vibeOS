@@ -38,6 +38,7 @@ O terminal da porta série funciona nos dois casos; `help` mostra os comandos. O
 - **Folha de cálculo**: a app Folha faz contas com as células (`=soma(A1:A9)*2`, `=se(B1>10; B1; 0)`), que se escrevem carregando nelas, e mostra um gráfico do que estiver selecionado. `Ctrl+D` repete a primeira linha nas de baixo. Lê e guarda `.csv`.
 - **Pasta partilhada**: o que puseres na pasta `partilha`, ao lado do `Makefile`, aparece no vibeOS no botão Computador dos Ficheiros e no comando `share`, e dá para trazer e mandar ficheiros. `make desktop SHARE=~/outra` partilha outra pasta e `SHARE=` nenhuma. Os programas não lhe chegam.
 - **Fotografias ao ecrã**: F12, ou `screenshot` no terminal. Ficam em `/capturas`, em PNG, e o Desenho abre-as, recorta-as e risca-as.
+- **Gravar o ecrã**: Shift+F12 começa a gravar e outra vez para. Sai um GIF em `/capturas`, que abre em qualquer lado e se pode mandar a alguém. Para gravar só uma janela, carrega com o botão direito na barra dela. No terminal é `record`. Enquanto grava vê-se um ponto vermelho em cima, que não aparece no filme.
 - **Terminal**: comandos que se juntam (`ls | find vibe | count`, `date > hoje.txt`), histórico, edição de linha, `Ctrl+C`, `edit`, `calc`, `tasks`, `kill` e um registo do que correu e do que falhou (`log`).
 - **Crashes à vista**: se o kernel parar, o motivo e os últimos acontecimentos aparecem no ecrã e na porta série.
 

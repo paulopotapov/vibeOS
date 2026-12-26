@@ -49,6 +49,9 @@ mod heap;
 mod html;
 #[path = "../src/http.rs"]
 mod http;
+#[path = "../src/picture/movie.rs"]
+mod movie;
+mod movies;
 #[path = "../src/net/mod.rs"]
 mod net;
 #[path = "../programs/navegador/selector.rs"]

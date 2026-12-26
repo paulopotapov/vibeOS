@@ -28,6 +28,7 @@ mod edit;
 mod editor;
 mod elf;
 mod files;
+mod film;
 mod font;
 mod fs;
 mod gpu;
@@ -70,6 +71,8 @@ mod picture;
 mod pins;
 #[path = "picture/write.rs"]
 mod picture_writer;
+#[path = "picture/movie.rs"]
+mod movie;
 mod sync;
 mod syscalls;
 mod terminal;

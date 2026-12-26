@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::{self, Rights};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, archives, built_in, clock, desktop, edit, files, interrupts, memory, network, orders, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
+use crate::{apps, archives, built_in, clock, desktop, edit, film, files, interrupts, memory, network, orders, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -78,6 +78,7 @@ Sistema
   pin <ficheiro.vibe>    poe um programa teu na barra de baixo; unpin tira-o
   profile                onde gastou o tempo o ultimo programa que escreveste
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
+  record [ficheiro.gif]  grava o ecra, e outra vez para parar; Shift+F12 tambem
   wallpaper <imagem>     muda o fundo; ou noite, mar, poente, floresta, grafite, aurora
   keyboard <pt ou us>    lingua do teclado das janelas
   log                    ultimos acontecimentos
@@ -397,6 +398,16 @@ impl Shell {
                     return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
                 }
                 show!("{}\n", desktop::save_photograph(path.as_deref())?);
+            }
+            "record" => {
+                let path = (!argument.is_empty()).then(|| self.path(&first_word(argument).0));
+                if !desktop::is_running() {
+                    return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
+                }
+                match desktop::record(None, path.as_deref()).map_err(invalid)? {
+                    None => show!("A gravar. Escreve record outra vez para parar.\n"),
+                    Some(film) => show!("{}\n", film::finished(film).map_err(invalid)?),
+                }
             }
             "programs" if argument.is_empty() => built_in::PROGRAMS.iter().for_each(|(name, _)| show!("{name}\n")),
             _ if self.is_program(name) => self.run_program(name, argument)?,

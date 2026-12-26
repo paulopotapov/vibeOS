@@ -8,6 +8,7 @@ import time
 import zlib
 from pathlib import Path
 
+import gif
 from vm import Desktop, Picture, check
 
 TEXT = 0xE6E8F0
@@ -415,6 +416,41 @@ def photograph(vm: Desktop) -> None:
     close(vm, "avegador")
 
 
+def filmed(vm: Desktop, outside: Path) -> None:
+    """Grava-se o ecrã num GIF, que outro programa lê, e no fim tem de se ver o mesmo."""
+    sign = (690, 0, 200, 28)
+    count = lambda: vm.picture().count(0xFF6B6B, sign)
+    vm.keys("shift-f12")
+    eventually("um sinal diz que se está a gravar", lambda: count() > 40)
+    began = time.time()
+    x, y = open_app(vm, CALCULATOR, "Calculadora")
+    for key in "12.5+3":
+        vm.type(key) if key != "+" else vm.keys("shift-equal")
+        time.sleep(0.15)
+    time.sleep(0.5)
+    shown = vm.picture()
+    vm.keys("shift-f12")
+    eventually("e desaparece quando se para", lambda: count() == 0)
+    lasted = (time.time() - began) * 1000
+    eventually("fica em /capturas", lambda: ".gif" in vm.run("ls /capturas"))
+    vm.run("share put capturas")
+    path = next((outside / "capturas").glob("*.gif"))
+    width, height, all = gif.frames(path.read_bytes())
+    check("tem o tamanho do ecrã", (width, height) == (shown.width, shown.height), (width, height))
+    check("tem muitas imagens e o tempo certo", len(all) >= 5 and lasted - 1500 < sum(wait for wait, _ in all) < lasted + 2500, (len(all), lasted, sum(wait for wait, _ in all)))
+    # Sem a barra de cima, onde o relógio anda e está o sinal.
+    ours, theirs = all[-1][1][28 * width * 3:], shown.pixels[28 * width * 3:]
+    away = sorted(abs(a - b) for a, b in zip(ours, theirs))
+    check("e no fim vê-se o mesmo", away[len(away) * 99 // 100] <= 12 and away[-1] <= 90, (away[len(away) * 99 // 100], away[-1]))
+    last = Picture(b"P6\n%d %d\n255\n" % (width, height) + all[-1][1])
+    check("menos o sinal", last.count(0xFF6B6B, sign) == 0 and max(last.pixels[:3]) < 60)
+    close(vm, "Calculadora")
+    # Só uma janela, com o menu dela, e o ficheiro que se quiser no terminal.
+    check("record começa", "record outra vez" in vm.run("record curto.gif"))
+    check("e record outra vez guarda", vm.run("record") == "/curto.gif\n")
+    check("e não se engana com o nome", vm.run("ls /curto.gif") != "" and "ERRO" not in vm.run("record /nao/existe.gif") and vm.run("record").startswith("ERRO"))
+
+
 def snake(vm: Desktop) -> None:
     open_app(vm, SNAKE, "Cobra")
     before = vm.picture().pixels
@@ -574,6 +610,7 @@ def shared(qemu: str, image: str, folder: str) -> None:
         eventually("Trazer põe um ficheiro no vibeOS", lambda: vm.run("cat praia.txt") == "sol\n")
         button()
         close(vm, "Ficheiros")
+        filmed(vm, outside)
 
 
 def preferences(vm: Desktop) -> None:
