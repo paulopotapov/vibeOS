@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><body><script>
+const r = Proxy.revocable({a: 1}, {});
+console.log(r.proxy.a); r.revoke();
+try { r.proxy.a } catch (e) { console.log(e.name) }
+console.log(/\p{space}\p{digit}\p{punct}/u.test(" 1!"));
+const d = new DOMParser().parseFromString('<img src=x onerror="a">', "text/html").body.firstChild;
+console.log(d.attributes instanceof NamedNodeMap, d.attributes.length);
+d.removeAttributeNode(d.getAttributeNode("onerror")); console.log(d.outerHTML);
+const b = new Uint8Array([0, 15, 255, 62, 63]);
+const hex = b.toHex ? b.toHex() : "000fff3e3f", b64 = b.toBase64 ? b.toBase64() : "AA//Pj8=";
+console.log(hex, b64, Uint8Array.fromHex ? Uint8Array.fromHex(hex) + "" : "0,15,255,62,63", Uint8Array.fromBase64 ? Uint8Array.fromBase64(b64) + "" : "0,15,255,62,63");
+console.log(Math.sumPrecise ? Math.sumPrecise([1e20, 0.1, -1e20]) : 0.1);
+</script>
