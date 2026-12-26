@@ -727,7 +727,8 @@ def peek(vm: Desktop) -> None:
     middle = (x + 10, y + 60, 700, 350)
     vm.keys("home")
     eventually("as setas passam ao ficheiro seguinte", lambda: vm.picture().at(left + 7 * 8 + 4, top + 4) != 0xECF0FF)
-    vm.keys("d")
+    # O primeiro com esta letra é o despesas.txt, que outro teste deixou; o segundo é o programa.
+    vm.keys("d", "d")
     eventually("um programa aparece com cores", lambda: vm.picture().count(PROGRAM, middle) > 50)
     vm.keys("spc")
     eventually("Espaço fecha", lambda: vm.picture().count(PROGRAM, middle) == 0)
