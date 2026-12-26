@@ -485,7 +485,7 @@
     get offsetHeight() { return this.getBoundingClientRect().height; }
     get offsetLeft() { return this.getBoundingClientRect().left + d.scrolledAround(this)[0]; }
     get offsetTop() { return this.getBoundingClientRect().top + d.view()[2] + d.scrolledAround(this)[1]; }
-    get offsetParent() { return d.box(this) ? document.body : null; }
+    get offsetParent() { return d.box(this) && this !== document.body && this !== document.documentElement ? document.body : null; }
     click() { if (!isOff(this)) this.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: global })); }
     focus() { moveFocus(this); }
     blur() { if (d.focused() === this) moveFocus(null); }

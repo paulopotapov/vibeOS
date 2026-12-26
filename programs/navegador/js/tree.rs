@@ -189,6 +189,9 @@ pub struct Lazy {
     pub free: Vec<Key>,
     /// As que ficam lá dentro, por ordem, para as saltar ao ler outra vez.
     pub inner: Vec<Rc<Lazy>>,
+    /// O programa em que está, e onde começam as classes à volta: são delas os nomes privados.
+    pub unit: u32,
+    pub classes: Vec<usize>,
 }
 
 pub struct Line {

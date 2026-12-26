@@ -256,6 +256,7 @@ impl<'a> Compiler<'a> {
     // Instruções e saltos.
 
     fn emit(&mut self, op: Op) -> usize {
+        let op = if self.names.has_outer() { op.renamed(|key| self.names.owner(key)) } else { op };
         let function = self.now();
         let at = function.ops.len();
         if op == Op::Pop && function.target != at {

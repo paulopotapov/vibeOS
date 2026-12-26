@@ -235,6 +235,20 @@ pub enum Op {
     ImportMeta,
 }
 
+impl Op {
+    /// O mesmo, com outro nome no sítio do que tiver.
+    pub fn renamed(self, new: impl Fn(Key) -> Key) -> Self {
+        match self {
+            Op::Member(key) => Op::Member(new(key)),
+            Op::Method(key) => Op::Method(new(key)),
+            Op::SetMember(key) => Op::SetMember(new(key)),
+            Op::PutMember(key) => Op::PutMember(new(key)),
+            Op::HasPrivate(key) => Op::HasPrivate(new(key)),
+            _ => self,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Failure {
     Type,

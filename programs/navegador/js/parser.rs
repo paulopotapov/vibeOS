@@ -90,6 +90,16 @@ pub struct Parser<'a> {
     /// Está-se a declarar com `let`, `const`, `class` ou `var`: repetir pode ser um erro.
     checking: bool,
     clash: Option<Key>,
+    /// O número deste programa, e as classes à volta.
+    unit: u32,
+    classes: Vec<Hidden>,
+}
+
+/// Os nomes privados de uma classe que se está a ler.
+struct Hidden {
+    start: usize,
+    /// Cada um, como é nesta classe, e se é ela que o tem.
+    names: BTreeMap<Key, (Key, bool)>,
 }
 
 /// Uma função mais curta do que isto compila-se logo: não se ganha nada em adiá-la.
@@ -155,6 +165,8 @@ fn new<'a>(source: &'a str, names: &'a mut Names, mode: Mode, is_module: bool, k
         eager: false,
         checking: false,
         clash: None,
+        unit: 0,
+        classes: Vec::new(),
     }
 }
 
@@ -163,6 +175,8 @@ pub fn parse_lazy(source: &str, names: &mut Names, lazy: &Lazy, is_module: bool)
     let mode = Mode { is_strict: lazy.outer_strict, ..Mode::default() };
     let mut parser = new(source, names, mode, is_module, &lazy.inner);
     (parser.lexer.at, parser.lexer.line, parser.wanted) = (lazy.at, lazy.at_line, Some(lazy.at));
+    parser.unit = lazy.unit;
+    parser.classes = lazy.classes.iter().map(|start| Hidden { start: *start, names: BTreeMap::new() }).collect();
     parser.advance()?;
     parser.scopes.push(Live { is_function: true, ..Live::default() });
     if !lazy.is_arrow {
@@ -177,6 +191,7 @@ pub fn parse_lazy(source: &str, names: &mut Names, lazy: &Lazy, is_module: bool)
 pub fn parse(source: &str, names: &mut Names, is_module: bool) -> Parsed<Program> {
     let mode = Mode { is_strict: is_module, is_async: is_module, ..Mode::default() };
     let mut parser = new(source, names, mode, is_module, &[]);
+    parser.unit = parser.names.unit();
     parser.advance()?;
     parser.scopes.push(Live { is_function: true, ..Live::default() });
     let mut body = Vec::new();
@@ -1039,6 +1054,8 @@ impl Parser<'_> {
             length: params.iter().take_while(|slot| slot.default.is_none()).count() as u32,
             free: core::mem::take(&mut self.free),
             inner: self.found.split_off(begin.mark),
+            unit: self.unit,
+            classes: self.classes.iter().map(|class| class.start).collect(),
         });
         self.found.push(lazy.clone());
         let (params, body, scope) = (Vec::new(), Vec::new(), Scope::default());
@@ -1075,10 +1092,46 @@ impl Parser<'_> {
         Ok(Expr::Function(Rc::new(function)))
     }
 
+    /// O nome privado `raw`, visto daqui: até prova em contrário é da classe mais perto.
+    fn private(&mut self, raw: Key) -> Parsed<Key> {
+        let Some(class) = self.classes.last_mut() else {
+            let text = self.names.show_private(raw).show();
+            return self.error(alloc::format!("Private field '{text}' must be declared in an enclosing class"));
+        };
+        if let Some((name, _)) = class.names.get(&raw) {
+            return Ok(*name);
+        }
+        let name = self.names.private(raw, self.unit, class.start);
+        class.names.insert(raw, (name, false));
+        Ok(name)
+    }
+
+    /// Acabou uma classe: os que ela não tem são de uma à volta.
+    fn leave_class(&mut self) -> Parsed<()> {
+        let Some(class) = self.classes.pop() else { return Ok(()) };
+        for (raw, (name, is_own)) in class.names {
+            if !is_own {
+                let outside = self.private(raw)?;
+                self.names.set_outer(name, outside);
+            }
+        }
+        Ok(())
+    }
+
+    /// O que vem a seguir a um ponto.
+    fn member_name(&mut self) -> Parsed<Key> {
+        match self.advance()?.kind {
+            lexer::Kind::Name(name) => Ok(name),
+            lexer::Kind::Private(name) => self.private(name),
+            _ => self.unexpected(),
+        }
+    }
+
     fn property_name(&mut self) -> Parsed<Name> {
         let token = self.advance()?;
         Ok(match token.kind {
-            lexer::Kind::Name(name) | lexer::Kind::Private(name) => Name::Fixed(name),
+            lexer::Kind::Name(name) => Name::Fixed(name),
+            lexer::Kind::Private(name) => Name::Fixed(self.private(name)?),
             lexer::Kind::Text => Name::Fixed(self.names.key(&token.text.unwrap_or_else(|| Text::from("")))),
             lexer::Kind::Number(number) if number >= 0.0 && number < 2147483648.0 && f64::from(number as u32) == number => Name::Fixed(Key::at(number as u32)),
             lexer::Kind::Number(number) => Name::Worked(Expr::Number(number)),
@@ -1193,6 +1246,7 @@ impl Parser<'_> {
             }
         }
         let parent = if self.eat_word(names::EXTENDS)? { Some(self.postfix()?) } else { None };
+        self.classes.push(Hidden { start, names: BTreeMap::new() });
         self.expect("{")?;
         let mut constructor = None;
         let mut members = Vec::new();
@@ -1231,6 +1285,12 @@ impl Parser<'_> {
                 }
             }
             let is_own = matches!(self.token.kind, lexer::Kind::Name(names::CONSTRUCTOR) | lexer::Kind::Text) && !is_static;
+            if let lexer::Kind::Private(raw) = self.token.kind {
+                let name = self.private(raw)?;
+                if let Some(class) = self.classes.last_mut() {
+                    class.names.insert(raw, (name, true));
+                }
+            }
             let name = self.property_name()?;
             if self.is("(") {
                 let is_constructor = is_own && role == Role::Value && matches!(name, Name::Fixed(names::CONSTRUCTOR));
@@ -1269,6 +1329,7 @@ impl Parser<'_> {
             }
         }
         let source = (start, self.before);
+        self.leave_class()?;
         self.scopes.push(own_scope);
         let scope = self.leave_function(Sort::Method);
         let fields = self.field_function(fields, line, scope);
@@ -1437,7 +1498,7 @@ impl Parser<'_> {
             if !self.eat_word(names::IN)? {
                 return self.unexpected();
             }
-            Expr::HasPrivate(name, Box::new(self.binary(8)?))
+            Expr::HasPrivate(self.private(name)?, Box::new(self.binary(8)?))
         } else {
             self.unary()?
         };
@@ -1530,7 +1591,7 @@ impl Parser<'_> {
             value = match self.token.kind {
                 lexer::Kind::Sign(".") => {
                     self.advance()?;
-                    let (lexer::Kind::Name(name) | lexer::Kind::Private(name)) = self.advance()?.kind else { return self.unexpected() };
+                    let name = self.member_name()?;
                     Expr::Member(Box::new(value), name, false)
                 }
                 lexer::Kind::Sign("?.") => {
@@ -1539,8 +1600,8 @@ impl Parser<'_> {
                     match self.token.kind {
                         lexer::Kind::Sign("(") => Expr::Call(Box::new(value), self.arguments()?, true, line),
                         lexer::Kind::Sign("[") => Expr::Index(Box::new(value), Box::new(self.index()?), true),
-                        lexer::Kind::Name(name) | lexer::Kind::Private(name) => {
-                            self.advance()?;
+                        lexer::Kind::Name(_) | lexer::Kind::Private(_) => {
+                            let name = self.member_name()?;
                             Expr::Member(Box::new(value), name, true)
                         }
                         _ => return self.unexpected(),
@@ -1580,7 +1641,7 @@ impl Parser<'_> {
             callee = match self.token.kind {
                 lexer::Kind::Sign(".") => {
                     self.advance()?;
-                    let (lexer::Kind::Name(name) | lexer::Kind::Private(name)) = self.advance()?.kind else { return self.unexpected() };
+                    let name = self.member_name()?;
                     Expr::Member(Box::new(callee), name, false)
                 }
                 lexer::Kind::Sign("[") => Expr::Index(Box::new(callee), Box::new(self.index()?), false),

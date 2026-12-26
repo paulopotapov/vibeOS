@@ -65,15 +65,20 @@ struct Allocator;
 static ALLOCATOR: Allocator = Allocator;
 
 unsafe impl GlobalAlloc for Allocator {
+    #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        with(|heap| heap.allocate(layout.size(), layout.align())).map_or(ptr::null_mut(), NonNull::as_ptr)
+        crate::heap::unknown(with(|heap| heap.allocate(layout.size(), layout.align())).map_or(ptr::null_mut(), NonNull::as_ptr))
     }
 
+    #[inline(never)]
     unsafe fn dealloc(&self, pointer: *mut u8, _: Layout) {
+        let pointer = crate::heap::unknown(pointer);
         with(|heap| unsafe { heap.free(NonNull::new_unchecked(pointer)) });
     }
 
+    #[inline(never)]
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let pointer = crate::heap::unknown(pointer);
         unsafe {
             if with(|heap| heap.resize_in_place(NonNull::new_unchecked(pointer), size)) {
                 return pointer;

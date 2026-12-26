@@ -7,6 +7,15 @@
 
 use core::ptr::{self, NonNull};
 
+/// O compilador sabe o que é pedir e devolver memória, e conta com que ninguém mexa fora do
+/// que foi entregue. O cabeçalho de cada bloco está mesmo antes: sem isto, quando o
+/// `dealloc` ficava metido dentro de outra função, lia-se um cabeçalho antigo.
+#[inline(always)]
+pub fn unknown(mut pointer: *mut u8) -> *mut u8 {
+    unsafe { core::arch::asm!("/* {0} */", inout(reg) pointer, options(nostack, preserves_flags)) };
+    pointer
+}
+
 const HEADER: usize = 16;
 const MIN_BLOCK: usize = HEADER + 16;
 const USED: usize = 1;

@@ -484,34 +484,39 @@ pub fn memory_free() -> usize {
 static ALLOCATOR: Allocator = Allocator;
 
 unsafe impl GlobalAlloc for Allocator {
+    #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let (heap, cache) = unsafe { (&mut *(&raw mut HEAP), &mut *(&raw mut CACHE)) };
         if let Some(found) = cache.allocate(heap, layout.size(), layout.align()) {
-            return found.as_ptr();
+            return heap::unknown(found.as_ptr());
         }
         // Antes de pedir mais ao kernel, juntar o que está guardado de lado.
         if layout.size() > heap::SMALL {
             cache.flush(heap);
             if let Some(found) = heap.allocate(layout.size(), layout.align()) {
-                return found.as_ptr();
+                return heap::unknown(found.as_ptr());
             }
         }
         let size = (layout.size() + layout.align() + 4096).max(CHUNK).next_multiple_of(4096);
         let start = call(MEMORY, [size as u64, 0, 0, 0, 0, 0]);
         if start < 0 {
             cache.flush(heap);
-            return cache.allocate(heap, layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr);
+            return heap::unknown(cache.allocate(heap, layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr));
         }
         unsafe { heap.add(start as usize, start as usize + size) };
         LEFT.store(usize::MAX, Ordering::Relaxed);
-        cache.allocate(heap, layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr)
+        heap::unknown(cache.allocate(heap, layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr))
     }
 
+    #[inline(never)]
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        let pointer = heap::unknown(pointer);
         unsafe { (*(&raw mut CACHE)).free(&mut *(&raw mut HEAP), NonNull::new_unchecked(pointer), layout.size(), layout.align()) };
     }
 
+    #[inline(never)]
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new: usize) -> *mut u8 {
+        let pointer = heap::unknown(pointer);
         unsafe {
             let found = NonNull::new_unchecked(pointer);
             if (*(&raw mut CACHE)).resize(&mut *(&raw mut HEAP), found, layout.size(), new, layout.align()) {
