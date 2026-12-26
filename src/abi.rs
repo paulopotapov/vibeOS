@@ -195,6 +195,9 @@ pub const CLIP: u64 = 8;
 pub const LAYER: u64 = 9;
 /// Deita fora a última folha dessas e copia-a para o programa, um número 0xRRGGBB por ponto.
 pub const LAYER_TAKE: u64 = 10;
+/// Copia para o programa o que já está pintado nesta área, um número 0xRRGGBB por ponto. O que fica
+/// fora da janela (ou da folha à parte) é preto.
+pub const PEEK: u64 = 11;
 
 /// Quanto se vê da cor (255 é toda), o raio dos cantos, os que ficam direitos (um bit cada:
 /// em cima à esquerda, em cima à direita, em baixo à direita, em baixo à esquerda) e a

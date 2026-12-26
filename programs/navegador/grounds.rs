@@ -51,21 +51,11 @@ struct Tile {
     round: Round,
 }
 
-/// Uma caixa sem as bordas, ou sem as bordas e o espaço de dentro.
-fn inside(panel: &Panel, own: &Round, edge: Edge) -> Round {
-    let side = |side: usize| match edge {
-        Edge::Border | Edge::Text => 0.0,
-        Edge::Padding => panel.border[side] as f32,
-        Edge::Content => (panel.border[side] + panel.padding[side]) as f32,
-    };
-    own.inside([0, 1, 2, 3].map(side))
-}
-
 /// O mesmo, para pintar: se a borda tapa tudo, o fundo fica um ponto mais para dentro, para não
 /// aparecer à volta das curvas dela.
 fn painted(panel: &Panel, own: &Round, edge: Edge) -> Round {
     let is_covered = (0..4).all(|side| panel.border[side] >= 2 && panel.edge[side] >> 24 == 255 && panel.lines[side] == Stroke::Solid);
-    if edge == Edge::Border && is_covered && !own.is_square() { own.inside([1.0; 4]) } else { inside(panel, own, edge) }
+    if edge == Edge::Border && is_covered && !own.is_square() { own.inside([1.0; 4]) } else { panel.inside(own, edge) }
 }
 
 fn dim(dot: &mut u32, part: f32) {
@@ -235,7 +225,7 @@ impl Painter<'_> {
             Area { x: 0, y: BAR, w: self.window.width - SCROLL, h: self.window.height - BAR }
         } else {
             let bottom = panel.tall.map_or(own.bottom, |tall| own.top + tall as f32);
-            inside(panel, &Round { bottom, ..*own }, way.origin).area()
+            panel.inside(&Round { bottom, ..*own }, way.origin).area()
         };
         let picture = match &layer.art {
             Art::Link { from, link } => Some(self.page.backdrops.get(&self.page.backdrop_address(from, link)?)?.as_ref()?),
@@ -289,6 +279,11 @@ impl Painter<'_> {
             _ => return None,
         };
         Some(Tile { source, alpha, at, steps, clip, round })
+    }
+
+    /// Uma camada sozinha, neste retângulo da janela.
+    pub fn sheet_of(&self, panel: &Panel, layer: &Layer, own: &Round, area: Area) -> Option<Vec<u32>> {
+        Some(self.tile(panel, layer, own)?.part(area))
     }
 
     fn brush(&self, gradient: &Rc<css::gradient::Gradient>, (w, h): (i32, i32), alpha: f32) -> Source {

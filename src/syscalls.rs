@@ -2,6 +2,7 @@
 //! mentira: cada endereço é confirmado antes de se lhe tocar.
 
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
 
@@ -503,6 +504,7 @@ fn draw(program: &mut Program, shape: u64, (x, y): (i32, i32), (w, h): (i32, i32
     let (x, y) = (x - left, y - top);
     let area = Rect::new(x, y, w, h);
     match shape {
+        PEEK => return peek(program, area, data, len),
         TEXT => {
             let text = program.text(data, len)?;
             if !(6..=200).contains(&h) {
@@ -562,14 +564,32 @@ fn open_layer(program: &mut Program, corner: (i32, i32), (w, h): (i32, i32), col
 fn take_layer(program: &mut Program, address: u64, len: u64) -> Answer {
     let (canvas, _) = program.layers.pop().ok_or(REFUSED)?;
     let pixels = canvas.into_pixels();
-    let mut row = Vec::with_capacity(PAGE_OF_DOTS * 4);
-    for (at, dots) in pixels[..pixels.len().min(len as usize)].chunks(PAGE_OF_DOTS).enumerate() {
+    give_dots(program, &pixels[..pixels.len().min(len as usize)], address)?;
+    Ok(pixels.len() as i64)
+}
+
+fn peek(program: &mut Program, area: Rect, address: u64, len: u64) -> Answer {
+    if area.is_empty() || len != area.w as u64 * area.h as u64 || len > MAX_LAYER as u64 {
+        return Err(BAD_ARGUMENT);
+    }
+    let mut row = vec![0u32; area.w as usize];
+    for y in 0..area.h {
+        program.surface()?.peek_row(area.x, area.y + y, &mut row);
+        give_dots(program, &row, address.wrapping_add((y * area.w) as u64 * 4))?;
+    }
+    Ok(0)
+}
+
+/// Copia pontos para a memória do programa.
+fn give_dots(program: &mut Program, pixels: &[u32], address: u64) -> Result<(), i64> {
+    let mut row = Vec::with_capacity(PAGE_OF_DOTS.min(pixels.len()) * 4);
+    for (at, dots) in pixels.chunks(PAGE_OF_DOTS).enumerate() {
         row.clear();
         row.extend(dots.iter().flat_map(|dot| dot.to_le_bytes()));
         let start = (address as usize).checked_add(at * PAGE_OF_DOTS * 4).ok_or(BAD_ARGUMENT)?;
         program.space.write(start, &row).ok_or(BAD_ARGUMENT)?;
     }
-    Ok(pixels.len() as i64)
+    Ok(())
 }
 
 /// Quantos pontos se copiam de cada vez para o programa.

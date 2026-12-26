@@ -27,6 +27,8 @@ mod gradient;
 mod gradients;
 #[path = "rounds.rs"]
 mod round_tests;
+#[path = "veils.rs"]
+mod veil_tests;
 #[path = "../programs/navegador/faces/mod.rs"]
 mod faces;
 #[path = "faces.rs"]
@@ -68,6 +70,8 @@ mod shapes;
 mod studio;
 #[path = "../programs/navegador/svg.rs"]
 mod svg;
+#[path = "../programs/navegador/veils.rs"]
+mod veils;
 /// O que os programas têm do sistema e aqui faz falta.
 mod system {
     pub(crate) use super::abi;

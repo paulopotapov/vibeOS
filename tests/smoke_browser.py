@@ -355,11 +355,24 @@ def run(qemu: str, image: str, folder: str) -> None:
         theirs = vm.picture().part(area)
         went("e as mesmas, pintadas aqui", "/cantos", lambda: address(f"{home}/cantos"))
 
-        def is_near() -> bool:
+        def is_near(most: int = 7000) -> bool:
             away = [abs(ours - other) for ours, other in zip(vm.picture().part(area), theirs)]
-            return max(away) > 0 and sum(one > 24 for one in away) < 7000 and sum(one > 3 for one in away) < 25_000
+            return max(away) > 0 and sum(one > 24 for one in away) < most and sum(one > 3 for one in away) < 25_000
 
         eventually("são quase iguais", is_near)
+
+        # E com os filtros, os recortes, as máscaras e as misturas de cores.
+        samples = pathlib.Path(__file__).parent / "paginas" / "filtros"
+        PAGES["/filtros"] = ("text/html", (samples / "filtros.html").read_text())
+        PAGES["/filtros.png"] = ("image/png", (samples / "filtros.png").read_bytes())
+        PAGES["/chromium3"] = ("text/html", "<style>* { margin: 0 }</style><img src=filtros.png>")
+        went("os filtros que o Chromium pintou", "/filtros.png", lambda: address(f"{home}/chromium3"))
+        eventually("que são outra imagem ainda", lambda: vm.picture().at(x + 12 + 39, y + 46 + 5 * 88 + 72) == 0x0000FF)
+        time.sleep(0.5)
+        area = (x, y + 46, 944, 528)
+        theirs = vm.picture().part(area)
+        went("e os mesmos, feitos aqui", "/filtros", lambda: address(f"{home}/filtros"))
+        eventually("também são quase iguais", lambda: is_near(1500))
 
         # As folhas de estilo, uma dentro da outra, e o que elas pedem.
         PAGES["/vestida"] = ("text/html", "<link rel=stylesheet href=/estilos/uma.css><header>cimo</header><main>meio</main><aside></aside>")

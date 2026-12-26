@@ -133,7 +133,8 @@ fn bent(matrix: [f32; 4]) -> Vec<u32> {
         all
     };
     let bend = Bend { matrix, origin: [Length::Sum(1.0, 0.0), Length::Sum(1.0, 0.0)], area, ..Bend::default() };
-    Sheet::between(room, on(0), &on(0xffffff)).bent(&bend, area).unwrap()
+    let pixels = Sheet::between(room, on(0), &on(0xffffff)).bent(&bend.turn(0), area).unwrap();
+    Sheet { area, pixels }.into_pixels()
 }
 
 #[test]

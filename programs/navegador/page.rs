@@ -12,6 +12,7 @@ use super::boxes;
 use super::css::look::{Case, Edge, Layer, Look, Outline, Shadow, Stroke, TextAlign};
 use super::rounds::{Corners, Round};
 use super::shades::cast_reach;
+use super::veils::spill;
 use super::css::{Change, Looks, Styles, View};
 use super::faces::Set;
 use super::html::Document;
@@ -78,6 +79,16 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// A caixa `own` sem as bordas, ou sem as bordas e o espaço de dentro.
+    pub fn inside(&self, own: &Round, edge: Edge) -> Round {
+        let side = |side: usize| match edge {
+            Edge::Border | Edge::Text => 0.0,
+            Edge::Padding => self.border[side] as f32,
+            Edge::Content => (self.border[side] + self.padding[side]) as f32,
+        };
+        own.inside([0, 1, 2, 3].map(side))
+    }
+
     pub fn plain(paper: u32) -> Self {
         Panel { paper, paper_edge: Edge::Border, layers: Vec::new(), alpha: 1.0, tall: None, border: [0; 4], padding: [0; 4], edge: [0; 4], lines: [Stroke::None; 4], corners: [[0.0; 2]; 4], shadows: Rc::from([]), outline: None }
     }
@@ -151,6 +162,8 @@ pub enum Kind {
     Field(Box<Dress>),
     /// Um sítio com nome, para onde uma ligação pode saltar.
     Anchor,
+    /// O lugar de uma caixa que está fora dele. Só existe enquanto se arruma a página.
+    Gap(u32),
     /// Onde ficou uma caixa torta. Só existe enquanto se arruma a página.
     Bend(u32),
     /// O mesmo para uma que corta pelos cantos o que tem dentro.
@@ -335,6 +348,22 @@ impl Layout {
         bend::around(area, slack, |point| self.out(point, inner, outer))
     }
 
+    /// Até onde chega o que se pinta desta área, com os borrões e as sombras das caixas por onde passa.
+    pub fn painted(&self, mut area: Area, mut inner: u32, outer: u32) -> Area {
+        while inner != outer {
+            let Some(bend) = self.bend(inner) else { break };
+            let more = bend.veil.as_ref().and_then(|veil| veil.filters.as_deref()).map_or(0, spill);
+            area = bend.turn(0).around(Area { x: area.x - more, y: area.y - more, w: area.w + 2 * more, h: area.h + 2 * more });
+            inner = bend.parent;
+        }
+        area
+    }
+
+    /// Há caixas em que mudar um ponto muda os que estão à volta, ou os que estão por trás.
+    pub fn is_misty(&self) -> bool {
+        self.bends.iter().filter_map(|bend| bend.veil.as_ref()).any(|veil| veil.filters.is_some() || veil.glass.is_some())
+    }
+
     /// Que ponto de dentro de uma caixa torta está neste sítio da página. Nada se ali não se vê.
     fn inside(&self, number: u32, x: i32, y: i32) -> Option<(i32, i32)> {
         if number == 0 {
@@ -347,6 +376,9 @@ impl Layout {
         }
         // O meio do ponto, e não o canto.
         let (x, y) = bend.back((x as f32 + 0.5, y as f32 + 0.5))?;
+        if !bend.has((x, y)) {
+            return None;
+        }
         Some((super::maths::floor(x.into()) as i32, super::maths::floor(y.into()) as i32))
     }
 
@@ -614,8 +646,10 @@ pub fn step(document: &Document, sizes: &Sizes, styles: &mut Styles, now: Now<'_
     layout.looks = core::mem::take(&mut looks.own);
     layout.extras = looks;
     let Change::Bent(all) = change else { return false };
-    for (node, matrix) in all {
-        layout.bends.iter_mut().filter(|bend| bend.node == Some(node)).for_each(|bend| bend.matrix = matrix);
+    for (node, look) in all {
+        for bend in layout.bends.iter_mut().filter(|bend| bend.node == Some(node)) {
+            (bend.matrix, bend.opacity, bend.veil) = (look.warp().unwrap_or(bend.matrix), look.opacity, look.veil.clone());
+        }
     }
     true
 }

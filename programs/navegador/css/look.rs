@@ -12,6 +12,7 @@ use super::super::page;
 use super::gradient::Gradient;
 use super::moves::Motion;
 use super::turn::{self, Matrix, Step};
+use super::veil::{self, Veil};
 use super::values::{self, color, function, length, parts, plain, words, Color, Length, Units, CLEAR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -374,6 +375,26 @@ impl Backs {
 
     /// Tudo o que `background` pode dizer, e a cor.
     fn read(value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<(Self, Color)> {
+        Self::read_from(Spread::USUAL.origin, value, units, base, current)
+    }
+
+    /// O mesmo para uma máscara, que não tem cor e começa na borda.
+    pub fn read_mask(value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<Self> {
+        Self::read_from(Edge::Border, value, units, base, current).filter(|(_, paper)| *paper == CLEAR).map(|(own, _)| own)
+    }
+
+    pub fn has_art(&self) -> bool {
+        self.arts.iter().any(Option::is_some)
+    }
+
+    /// As camadas de uma máscara, e o número de cada uma.
+    pub fn mask_layers(&self) -> Vec<(usize, Layer)> {
+        let own = if self.origins.is_empty() { Backs { origins: [Edge::Border].into(), ..self.clone() } } else { self.clone() };
+        let numbers = self.arts.iter().enumerate().filter(|(_, art)| art.is_some()).map(|(at, _)| at);
+        numbers.zip(own.layers()).collect()
+    }
+
+    fn read_from(origin: Edge, value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<(Self, Color)> {
         let (mut own, mut paper) = (Backs::default(), CLEAR);
         let layers = parts(value, b',');
         let count = layers.len();
@@ -412,7 +433,7 @@ impl Backs {
                 None => (usual.fit, usual.size),
             });
             own.repeats.push(if repeats.is_empty() { usual.repeats } else { Spread::repeats(&repeats.join(" "))? });
-            own.origins.push(boxes.iter().copied().find(|edge| *edge != Edge::Text).unwrap_or(usual.origin));
+            own.origins.push(boxes.iter().copied().find(|edge| *edge != Edge::Text).unwrap_or(origin));
             own.clips.push(boxes.last().copied().unwrap_or(usual.clip));
             own.fixed.push(is_fixed);
         }
@@ -420,7 +441,7 @@ impl Backs {
     }
 
     /// Uma das partes de `background`, sozinha.
-    fn set(&mut self, name: &str, value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<()> {
+    pub fn set(&mut self, name: &str, value: &str, units: &Units, base: &Rc<str>, current: Color) -> Option<()> {
         fn each<T>(value: &str, read: impl FnMut(&str) -> Option<T>) -> Option<Vec<T>> {
             parts(value, b',').into_iter().map(read).collect::<Option<Vec<_>>>().filter(|all| !all.is_empty())
         }
@@ -696,9 +717,12 @@ pub enum Cursor {
     Beam,
 }
 
-/// Um ângulo, em graus.
+/// Um ângulo, em graus. Sem unidade só pode ser zero.
 pub fn degrees(text: &str) -> Option<f32> {
-    let units = [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / core::f32::consts::PI), ("turn", 360.0), ("", 1.0)];
+    let units = [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / core::f32::consts::PI), ("turn", 360.0)];
+    if plain(text) == Some(0.0) {
+        return Some(0.0);
+    }
     units.iter().find_map(|(unit, size)| Some(text.strip_suffix(unit)?.trim().parse::<f32>().ok()? * size))
 }
 
@@ -769,6 +793,8 @@ pub struct Look {
     pub inset: [Length; 4],
     pub level: Option<i32>,
     pub opacity: f32,
+    /// O que se faz à caixa toda depois de pintada, se a página pedir alguma coisa.
+    pub veil: Option<Rc<Veil>>,
     pub is_column: bool,
     pub is_reversed: bool,
     pub wraps_items: bool,
@@ -922,6 +948,7 @@ impl Look {
             inset: [AUTO; 4],
             level: None,
             opacity: 1.0,
+            veil: None,
             is_column: false,
             is_reversed: false,
             wraps_items: false,
@@ -977,12 +1004,27 @@ impl Look {
         Some(self.turned().1).filter(|matrix| self.is_turned() && *matrix != turn::STRAIGHT)
     }
 
-    /// Como fica torta, se foi só nisso que mudou desde `old`.
-    pub fn bent_from(&self, old: &Look) -> Option<Matrix> {
-        let is_solid = |[a, b, c, d]: &Matrix| (a * d - b * c).abs() > 1e-4;
-        let bend = old.bend().filter(is_solid).and(self.bend()).filter(is_solid)?;
-        let is_same = self.turned().0 == old.turned().0 && *old == Look { moves: old.moves.clone(), turns: old.turns.clone(), ..self.clone() };
-        is_same.then_some(bend)
+    /// Para onde vai cada ponto, se for precisa uma folha à parte: para a rodar, ou para se fazer
+    /// alguma coisa a tudo o que lá está de uma vez.
+    pub fn warp(&self) -> Option<Matrix> {
+        self.bend().or_else(|| self.is_group().then_some(turn::STRAIGHT)).filter(|[a, b, c, d]| (a * d - b * c).abs() > 1e-4)
+    }
+
+    /// O que está lá dentro pinta-se como se fosse uma coisa só.
+    pub fn is_group(&self) -> bool {
+        self.opacity > 0.0 && self.opacity < 1.0 || self.veil.is_some()
+    }
+
+    /// Mudou só o que se faz à folha depois de pintada desde `old`?
+    pub fn is_only_warped(&self, old: &Look) -> bool {
+        let mask = |look: &Look| look.veil.as_ref().and_then(|veil| veil.mask.clone());
+        self.warp().and(old.warp()).is_some() && self.opacity > 0.0 && old.opacity > 0.0 && self.is_holder() == old.is_holder() && mask(self) == mask(old)
+            && self.turned().0 == old.turned().0 && *old == Look { moves: old.moves.clone(), turns: old.turns.clone(), opacity: old.opacity, veil: old.veil.clone(), ..self.clone() }
+    }
+
+    /// Segura o que lá dentro estaria preso à janela.
+    pub fn is_holder(&self) -> bool {
+        self.is_turned() || self.veil.as_ref().is_some_and(|veil| veil.filters.is_some() || veil.glass.is_some())
     }
 
     /// A página mexeu-lhe com `transform` ou parecidos.
@@ -1062,7 +1104,7 @@ impl Look {
 }
 
 /// Os quatro lados de um valor como `1px 2px`: cima, direita, baixo, esquerda.
-fn sides<T: Clone>(all: &[T]) -> Option<[T; 4]> {
+pub fn sides<T: Clone>(all: &[T]) -> Option<[T; 4]> {
     let at = |at: usize| all[at].clone();
     Some(match all.len() {
         1 => [at(0), at(0), at(0), at(0)],
@@ -1124,8 +1166,16 @@ fn stroke(value: &str, units: &Units, current: Color) -> Option<(f32, Stroke, Op
     Some((width.unwrap_or(3.0 * units.zoom), line.unwrap_or_default(), dye.flatten()))
 }
 
+/// Os quatro cantos. Depois da barra vêm as alturas, se não forem iguais às larguras.
+pub fn radii(value: &str, units: &Units) -> Option<[[Length; 2]; 4]> {
+    let four = |text: &str| -> Option<[Length; 4]> { sides(&words(text).into_iter().map(|word| length(word, units)).collect::<Option<Vec<_>>>()?) };
+    let (across, down) = value.split_once('/').unwrap_or((value, value));
+    let (across, down) = (four(across)?, four(down)?);
+    Some([0, 1, 2, 3].map(|corner| [across[corner].clone(), down[corner].clone()]))
+}
+
 /// As sombras de uma caixa, ou as de um texto, que não se podem alargar nem são por dentro.
-fn shadows(value: &str, units: &Units, current: Color, is_text: bool) -> Option<Rc<[Shadow]>> {
+pub fn shadows(value: &str, units: &Units, current: Color, is_text: bool) -> Option<Rc<[Shadow]>> {
     if value.eq_ignore_ascii_case("none") {
         return Some(Rc::from([]));
     }
@@ -1223,7 +1273,7 @@ fn track(text: &str, units: &Units) -> Option<Track> {
 }
 
 /// O texto entre aspas de `content`, com as barras já lidas.
-fn quoted(text: &str) -> Option<String> {
+pub fn quoted(text: &str) -> Option<String> {
     let quote = text.chars().next().filter(|letter| matches!(letter, '"' | '\''))?;
     let inside = text.strip_prefix(quote)?.strip_suffix(quote)?;
     let mut out = String::new();
@@ -1480,10 +1530,7 @@ impl Look {
                 self.edge = sides(&words(value).into_iter().map(one).collect::<Option<Vec<_>>>()?)?;
             }
             "border-radius" => {
-                // Depois da barra vêm as alturas, se não forem iguais às larguras.
-                let (across, down) = value.split_once('/').unwrap_or((value, value));
-                let (across, down) = (four(across)?, four(down)?);
-                self.radius = [0, 1, 2, 3].map(|corner| [across[corner].clone(), down[corner].clone()]);
+                self.radius = radii(value, units)?;
             }
             "outline" => {
                 let (width, line, color) = stroke(value, units, current)?;
@@ -1690,8 +1737,17 @@ impl Look {
                 Rc::make_mut(self.motion.get_or_insert_with(Rc::default)).set(name.trim_start_matches("-webkit-"), value)?;
             }
             "clip" => self.is_clipped = function(value).is_some_and(|(_, inside)| split_numbers(&inside.replace(' ', ","), b',').iter().all(|side| matches!(measure(side), Some(Length::Sum(points, _)) if points.abs() <= 1.0))),
-            "clip-path" => self.is_clipped = matches!(&value.replace(' ', "")[..], "inset(50%)" | "inset(100%)"),
-            _ => return self.set_side(name, value, units),
+            _ => match veil::known(name) {
+                Some(name) => {
+                    let mut veil = self.veil.as_deref().cloned().unwrap_or_default();
+                    veil.set(name, value, units, base, current)?;
+                    self.veil = (!veil.is_idle()).then(|| Rc::new(veil));
+                    if name == "clip-path" {
+                        self.is_clipped = matches!(&value.replace(' ', "")[..], "inset(50%)" | "inset(100%)");
+                    }
+                }
+                None => return self.set_side(name, value, units),
+            },
         }
         Some(())
     }
@@ -1817,7 +1873,15 @@ impl Look {
             "rotate" => self.moves[1] = other.moves[1].clone(),
             "scale" => self.moves[2] = other.moves[2].clone(),
             "transform-origin" => self.origin = other.origin.clone(),
-            "clip" | "clip-path" => self.is_clipped = other.is_clipped,
+            "clip" => self.is_clipped = other.is_clipped,
+            _ if veil::known(name).is_some() => {
+                let mut veil = self.veil.as_deref().cloned().unwrap_or_default();
+                veil.copy(veil::known(name).unwrap_or(name), &other.veil.as_deref().cloned().unwrap_or_default());
+                self.veil = (!veil.is_idle()).then(|| Rc::new(veil));
+                if name.ends_with("clip-path") {
+                    self.is_clipped = other.is_clipped;
+                }
+            }
             "flex" => (self.grow, self.shrink, self.basis) = (other.grow, other.shrink, other.basis.clone()),
             "justify-content" => self.justify = other.justify,
             "align-items" => self.items = other.items,
@@ -1848,26 +1912,8 @@ impl Look {
     /// O que `getComputedStyle` diz desta propriedade. Nada se for uma que não se segue.
     pub fn show(&self, name: &str) -> Option<String> {
         let letters = &self.letters;
-        let dye = |color: Color| match (color >> 24, color >> 16 & 255, color >> 8 & 255, color & 255) {
-            (255, red, green, blue) => format!("rgb({red}, {green}, {blue})"),
-            (alpha, red, green, blue) => {
-                // Duas casas, se chegarem para voltar à mesma cor.
-                let part = f64::from(alpha) / 255.0;
-                let short = super::super::maths::round(part * 100.0) / 100.0;
-                let share = if super::super::maths::round(short * 255.0) as u32 == alpha { short as f32 } else { values_round(part as f32) };
-                format!("rgba({red}, {green}, {blue}, {share})")
-            }
-        };
+        let (dye, measure) = (show_color, show_length);
         let points = |points: f32| format!("{}px", values_round(points));
-        let measure = |length: &Length, usual: &str| match length {
-            Length::Sum(all, 0.0) => points(*all),
-            Length::Sum(0.0, part) => format!("{}%", values_round(part * 100.0)),
-            Length::Sum(all, part) => format!("calc({}% + {})", values_round(part * 100.0), points(*all)),
-            Length::Least => String::from("min-content"),
-            Length::Most => String::from("max-content"),
-            Length::Fit => String::from("fit-content"),
-            _ => usual.to_string(),
-        };
         let four = |all: [String; 4]| {
             let [top, right, bottom, left] = all;
             if left != right {
@@ -2020,6 +2066,7 @@ impl Look {
             },
             "z-index" => self.level.map_or(text("auto"), |level| level.to_string()),
             "opacity" => values_round(self.opacity).to_string(),
+            _ if veil::known(name).is_some() => self.veil.as_deref().unwrap_or(&Veil::default()).show(veil::known(name)?)?,
             "flex-direction" => text(match (self.is_column, self.is_reversed) {
                 (false, false) => "row",
                 (false, true) => "row-reverse",
@@ -2065,7 +2112,35 @@ impl Look {
 }
 
 /// Com três casas, no máximo.
-fn values_round(value: f32) -> f32 {
+/// Uma cor, como o JavaScript a lê.
+pub fn show_color(color: Color) -> String {
+    match (color >> 24, color >> 16 & 255, color >> 8 & 255, color & 255) {
+        (255, red, green, blue) => format!("rgb({red}, {green}, {blue})"),
+        (alpha, red, green, blue) => {
+            // Duas casas, se chegarem para voltar à mesma cor.
+            let part = f64::from(alpha) / 255.0;
+            let short = super::super::maths::round(part * 100.0) / 100.0;
+            let share = if super::super::maths::round(short * 255.0) as u32 == alpha { short as f32 } else { values_round(part as f32) };
+            format!("rgba({red}, {green}, {blue}, {share})")
+        }
+    }
+}
+
+/// E uma medida.
+pub fn show_length(length: &Length, usual: &str) -> String {
+    let points = |points: f32| format!("{}px", values_round(points));
+    match length {
+        Length::Sum(all, 0.0) => points(*all),
+        Length::Sum(0.0, part) => format!("{}%", values_round(part * 100.0)),
+        Length::Sum(all, part) => format!("calc({}% {} {})", values_round(part * 100.0), if *all < 0.0 { '-' } else { '+' }, points(all.abs())),
+        Length::Least => String::from("min-content"),
+        Length::Most => String::from("max-content"),
+        Length::Fit => String::from("fit-content"),
+        _ => usual.to_string(),
+    }
+}
+
+pub fn values_round(value: f32) -> f32 {
     super::super::maths::round(f64::from(value) * 1000.0) as f32 / 1000.0
 }
 

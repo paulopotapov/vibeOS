@@ -5,7 +5,12 @@
 
 use super::css::measure;
 use super::css::values::Length;
-use super::page::Area;
+use super::css::veil::Veil;
+use super::page::{Area, Panel};
+use super::rounds::Round;
+use super::veils::Outline;
+use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -29,6 +34,22 @@ pub struct Bend {
     pub pin: u32,
     /// O que a corta pelos cantos, como em `Item`.
     pub round: u32,
+    /// O que se faz à folha depois de pintada: quanto se vê dela, e o resto.
+    pub opacity: f32,
+    /// E o que ainda falta contar do que está por fora.
+    pub outer: f32,
+    pub veil: Option<Rc<Veil>>,
+    /// As bordas e o espaço de dentro da caixa, os cantos, e as camadas da máscara.
+    pub panel: Option<Box<Panel>>,
+    /// As coisas que tem lá dentro, pela ordem em que se pintam.
+    pub order: Vec<u32>,
+}
+
+/// O que uma folha direita faz para ficar torta: para onde vai cada ponto, e o que não sai do sítio.
+#[derive(Clone, Copy)]
+pub struct Turn {
+    matrix: [f32; 4],
+    center: (f32, f32),
 }
 
 impl Bend {
@@ -37,15 +58,46 @@ impl Bend {
         (self.area.x as f32 + part(0, self.area.w), self.area.y as f32 + part(1, self.area.h))
     }
 
-    fn turned(&self, [a, b, c, d]: [f32; 4], (x, y): (f32, f32)) -> (f32, f32) {
-        let (at_x, at_y) = self.center();
-        let (x, y) = (x - at_x, y - at_y);
-        (a * x + c * y + at_x, b * x + d * y + at_y)
+    /// A conta toda, com a folha tantos pontos mais abaixo.
+    pub fn turn(&self, down: i32) -> Turn {
+        let (x, y) = self.center();
+        Turn { matrix: self.matrix, center: (x, y + down as f32) }
     }
 
     /// Onde se vê este ponto da caixa.
     pub fn out(&self, point: (f32, f32)) -> (f32, f32) {
-        self.turned(self.matrix, point)
+        self.turn(0).out(point)
+    }
+
+    /// Que ponto da caixa se vê aqui.
+    pub fn back(&self, point: (f32, f32)) -> Option<(f32, f32)> {
+        self.turn(0).back(point)
+    }
+
+    /// Este ponto da caixa, já direito, está dentro da forma por onde ela se recorta?
+    pub fn has(&self, point: (f32, f32)) -> bool {
+        let cut = self.veil.as_ref().and_then(|veil| veil.cut.as_ref()).zip(self.panel.as_ref());
+        cut.is_none_or(|((cut, edge), panel)| Outline::new(cut, &panel.inside(&Round::new(self.area, panel.corners), *edge)).has(point))
+    }
+}
+
+impl Turn {
+    /// Fica tudo como está.
+    pub const NONE: Turn = Turn { matrix: super::css::turn::STRAIGHT, center: (0.0, 0.0) };
+
+    /// Só está direita: basta copiar.
+    pub fn is_straight(&self) -> bool {
+        self.matrix == [1.0, 0.0, 0.0, 1.0]
+    }
+
+    fn turned(&self, [a, b, c, d]: [f32; 4], (x, y): (f32, f32)) -> (f32, f32) {
+        let (at_x, at_y) = self.center;
+        let (x, y) = (x - at_x, y - at_y);
+        (a * x + c * y + at_x, b * x + d * y + at_y)
+    }
+
+    fn out(&self, point: (f32, f32)) -> (f32, f32) {
+        if self.is_straight() { point } else { self.turned(self.matrix, point) }
     }
 
     /// A conta ao contrário, se der para voltar atrás.
@@ -55,8 +107,10 @@ impl Bend {
         (size.abs() > 1e-5 && size.is_finite()).then(|| [d / size, -b / size, -c / size, a / size])
     }
 
-    /// Que ponto da caixa se vê aqui.
-    pub fn back(&self, point: (f32, f32)) -> Option<(f32, f32)> {
+    fn back(&self, point: (f32, f32)) -> Option<(f32, f32)> {
+        if self.is_straight() {
+            return Some(point);
+        }
         Some(self.turned(self.back_matrix()?, point))
     }
 
@@ -136,8 +190,17 @@ impl Sheet {
         Self { area: Area { x: 0, y: 0, w: w as i32, h: h as i32 }, pixels }
     }
 
-    /// Como ela se vê neste retângulo depois de torta, pronta para se pôr por cima do resto.
-    pub fn bent(self, bend: &Bend, to: Area) -> Option<Vec<u32>> {
+    /// Como ela se vê neste retângulo depois de torta.
+    pub fn bent(self, bend: &Turn, to: Area) -> Option<Vec<u32>> {
+        if bend.is_straight() {
+            let mut out = vec![0; (to.w * to.h) as usize];
+            let seen = to.meet(self.area);
+            for y in seen.y..seen.y + if seen.w > 0 { seen.h } else { 0 } {
+                let at = |area: Area| ((y - area.y) * area.w + seen.x - area.x) as usize;
+                out[at(to)..][..seen.w as usize].copy_from_slice(&self.pixels[at(self.area)..][..seen.w as usize]);
+            }
+            return Some(out);
+        }
         let [mut a, mut b, mut c, mut d] = bend.back_matrix()?;
         // O meio do primeiro ponto, a contar do canto da folha.
         let (x, y) = bend.back((to.x as f32 + 0.5, to.y as f32 + 0.5))?;
@@ -155,7 +218,6 @@ impl Sheet {
             let place = [parts(x + c * row - 0.5), parts(y + d * row - 0.5), parts(a), parts(b)];
             pass(line, &sheet.pixels, [sheet.area.w, sheet.area.h], place);
         }
-        out.iter_mut().for_each(|dot| *dot = parted(*dot));
         Some(out)
     }
 }

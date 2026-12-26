@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::look::{is_pen, Backs, Ink, Look, Outline, Shadow, Stroke};
 use super::turn::{self, Step};
 use super::values::{mix, parts, words, Color, Length};
+use super::veil::Veil;
 
 /// A que velocidade se vai do princípio ao fim.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -254,9 +255,10 @@ impl Motion {
 }
 
 /// O que sabe passar aos poucos de um valor para o outro.
-const ALL: [&str; 31] = [
+const ALL: [&str; 34] = [
     "color", "background-color", "border-color", "border-width", "border-radius", "box-shadow", "opacity", "transform", "translate", "rotate", "scale", "width", "height",
     "min-width", "max-width", "min-height", "max-height", "margin", "padding", "inset", "font-size", "line-height", "gap", "pen", "visibility", "flex", "font-weight", "background-position", "background-size", "outline", "text-shadow",
+    "filter", "backdrop-filter", "clip-path",
 ];
 
 /// Os nomes daqui a que corresponde uma propriedade: um lado só conta como os quatro.
@@ -277,7 +279,11 @@ pub fn groups(name: &str) -> &'static [&'static str] {
         "display" => &["display"],
         "content" => &["content"],
         "z-index" => &["z-index"],
-        "clip-path" => &["clip-path"],
+        "-webkit-filter" => &["filter"],
+        "-webkit-backdrop-filter" => &["backdrop-filter"],
+        "-webkit-clip-path" => &["clip-path"],
+        "mix-blend-mode" => &["mix-blend-mode"],
+        _ if name.trim_start_matches("-webkit-").starts_with("mask") => &["mask"],
         _ if is_pen(name) => &["pen"],
         _ if name.starts_with("outline") => &["outline"],
         _ if name.starts_with("margin") => &["margin"],
@@ -295,7 +301,7 @@ fn between(from: f32, to: f32, part: f32) -> f32 {
 }
 
 /// As sombras a meio do caminho. À lista mais curta juntam-se umas que não se veem.
-fn cast(from: &[Shadow], to: &[Shadow], part: f32) -> Rc<[Shadow]> {
+pub fn cast(from: &[Shadow], to: &[Shadow], part: f32) -> Rc<[Shadow]> {
     let none = |other: &Shadow| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: other.color & 0xff_ffff, ..*other };
     let both = |at: usize| match (from.get(at), to.get(at)) {
         (Some(from), Some(to)) => Some((*from, *to)),
@@ -367,6 +373,11 @@ impl Look {
                 self.outline = Outline { width: least(width(from), width(to)), line, color: Some(dye(ink(from), ink(to), part)), away: between(from.outline.away, to.outline.away, part) };
             }
             "opacity" => self.opacity = between(from.opacity, to.opacity, part).clamp(0.0, 1.0),
+            "filter" | "backdrop-filter" | "clip-path" => {
+                let (usual, mut veil) = (Veil::default(), self.veil.as_deref().cloned().unwrap_or_default());
+                veil.blend(group, from.veil.as_deref().unwrap_or(&usual), to.veil.as_deref().unwrap_or(&usual), part);
+                self.veil = (!veil.is_idle()).then(|| Rc::new(veil));
+            }
             "transform" => self.turns = turn::between(&from.turns, &to.turns, part),
             "translate" => self.moves[0] = one_turn(from, to, 0, part),
             "rotate" => self.moves[1] = one_turn(from, to, 1, part),

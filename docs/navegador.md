@@ -115,6 +115,7 @@ abrir /exemplos/cafe.html
 - Os menus que se abrem com o rato por cima abrem-se, e os botões mudam de cor. O rato fica uma mão em cima do que dá para carregar.
 - As cores que se vão tornando noutras aparecem como o site as fez: a direito, em roda ou em leque, com as cores que ele quiser, no fundo, nas bordas e até nas letras. `/exemplos/cores.html` é uma página feita só assim, sem nenhuma imagem.
 - As caixas têm os cantos, as bordas e as sombras que o site pede: cada canto com a sua curva, bordas às riscas, às bolinhas ou a dobrar, e sombras desfocadas, por fora, por dentro e nas letras. Uma fotografia num cartão redondo fica cortada pelos cantos dele. `/exemplos/sombras.html` tem de tudo um pouco: passa com o rato pelos botões.
+- O vidro fosco também aparece: uma barra ou um cartão que desfoca o que está por trás, mesmo com a página a andar. As imagens podem ficar a preto e branco, com outras cores ou desfocadas, e recortadas em forma de estrela, de gota ou do que o site quiser. `/exemplos/vidro.html` mostra isso tudo.
 - O que se mexe, mexe-se: cores que mudam devagar, caixas que entram a deslizar, coisas que rodam ou crescem. Quando está tudo parado, o computador descansa.
 - Em cima de uma ligação, vê-se ao fundo para onde ela vai, antes de carregares.
 - Uma página que não peça cor nenhuma aparece simples, com as letras e as cores do vibeOS.

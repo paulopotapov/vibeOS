@@ -40,14 +40,20 @@ fn short([across, down]: [f32; 2], from: f32) -> f32 {
 impl Round {
     /// Uma caixa com estes cantos, que encolhem todos por igual se não couberem.
     pub fn new(area: Area, corners: Corners) -> Self {
-        let (w, h) = (area.w.max(0) as f32, area.h.max(0) as f32);
+        let (x, y) = (area.x as f32, area.y as f32);
+        Self::between((x, y), (x + area.w.max(0) as f32, y + area.h.max(0) as f32), corners)
+    }
+
+    /// O mesmo, de um ponto até outro.
+    pub fn between((left, top): (f32, f32), (right, bottom): (f32, f32), corners: Corners) -> Self {
+        let (w, h) = (right - left, bottom - top);
         let sides = [(0, 1, 0, w), (3, 2, 0, w), (0, 3, 1, h), (1, 2, 1, h)];
         let scale = sides.iter().fold(1.0f32, |scale, (one, other, axis, room)| {
             let sum = corners[*one][*axis] + corners[*other][*axis];
             if sum > *room { scale.min(room / sum) } else { scale }
         });
         let corners = corners.map(|[across, down]| if across <= 0.0 || down <= 0.0 { [0.0; 2] } else { [across * scale, down * scale] });
-        Round { left: area.x as f32, top: area.y as f32, right: area.x as f32 + w, bottom: area.y as f32 + h, corners }
+        Round { left, top, right, bottom, corners }
     }
 
     pub fn is_square(&self) -> bool {

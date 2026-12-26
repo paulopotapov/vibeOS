@@ -387,6 +387,16 @@ impl Window {
         Some(pixels)
     }
 
+    /// O que já está pintado neste sítio da janela, ou da folha à parte onde se está a pintar.
+    #[allow(dead_code)]
+    pub fn peek(&self, (x, y): (i32, i32), (width, height): (i32, i32)) -> Option<Vec<u32>> {
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact((width.max(0) * height.max(0)) as usize).ok()?;
+        pixels.resize((width.max(0) * height.max(0)) as usize, 0);
+        check(call(DRAW, [PEEK, pair(x, y), pair(width, height), 0, pixels.as_mut_ptr() as u64, pixels.len() as u64])).ok()?;
+        Some(pixels)
+    }
+
     pub fn circle(&self, x: i32, y: i32, radius: i32, color: u32) {
         self.draw(CIRCLE, (x, y), (radius, 0), color);
     }

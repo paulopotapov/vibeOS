@@ -178,6 +178,16 @@ impl Canvas {
         self.clip = area.meet(&self.bounds());
     }
 
+    /// Copia os pontos de uma linha, a partir deste sítio. O que fica fora da folha é preto.
+    pub fn peek_row(&self, x: i32, y: i32, out: &mut [Color]) {
+        out.fill(0);
+        let (from, to) = (x.clamp(0, self.width), (x + out.len() as i32).clamp(0, self.width));
+        if (0..self.height).contains(&y) && from < to {
+            let start = (y * self.width) as usize;
+            out[(from - x) as usize..(to - x) as usize].copy_from_slice(&self.pixels[start + from as usize..start + to as usize]);
+        }
+    }
+
     fn row(&mut self, y: i32, from: i32, to: i32) -> &mut [Color] {
         let start = (y * self.width) as usize;
         &mut self.pixels[start + from as usize..start + to as usize]

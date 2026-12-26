@@ -49,6 +49,10 @@ mod grounds;
 mod frames;
 #[path = "navegador/rounds.rs"]
 mod rounds;
+#[path = "navegador/veils.rs"]
+mod veils;
+#[path = "navegador/glass.rs"]
+mod glass;
 #[path = "navegador/shades.rs"]
 mod shades;
 #[path = "navegador/faces/mod.rs"]
@@ -956,7 +960,7 @@ impl Browser {
 
     /// Pinta só este bocado da folha. Falso se houver algo por cima dela, e tiver de ser tudo.
     fn draw_part(&mut self, area: Area) -> bool {
-        if self.shows_numbers || self.glow.is_some() || self.focus == Focus::Find || !self.status.is_empty() || self.hint.is_some() {
+        if self.shows_numbers || self.glow.is_some() || self.focus == Focus::Find || !self.status.is_empty() || self.hint.is_some() || self.page.layout.is_misty() {
             return false;
         }
         let view = Area { x: 0, y: BAR, w: self.window.width - SCROLL, h: self.window.height - BAR };

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<title>Vidro</title>
+<style>
+* { margin: 0; box-sizing: border-box }
+body { min-height: 100vh; font-family: sans-serif; color: #fff; background: #160f2e; overflow-x: hidden }
+.bola { position: absolute; border-radius: 50%; }
+.a { width: 320px; height: 320px; left: 40px; top: 60px; background: #ff4f8b; animation: anda 9s ease-in-out infinite alternate }
+.b { width: 280px; height: 280px; left: 330px; top: 240px; background: #4f7bff; animation: anda 12s ease-in-out infinite alternate-reverse }
+.c { width: 240px; height: 240px; left: 620px; top: 40px; background: #ffb347; animation: anda 10s ease-in-out infinite alternate }
+@keyframes anda { to { transform: translate(70px, 50px) } }
+nav { position: sticky; top: 0; z-index: 2; display: flex; gap: 24px; padding: 14px 28px; background: #fff2; backdrop-filter: blur(12px); border-bottom: 1px solid #fff3; font-size: 14px }
+nav b { margin-right: auto; font-size: 18px; background: linear-gradient(90deg, #ffd1e3, #b9ccff); -webkit-background-clip: text; background-clip: text; color: transparent }
+main { position: relative; display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 20px; padding: 32px 28px }
+.vidro { padding: 20px; border: 1px solid #fff5; border-radius: 22px; background: #ffffff1f; backdrop-filter: blur(16px) saturate(1.5) }
+h2 { font-size: 20px; margin-bottom: 8px }
+p { font-size: 14px; line-height: 1.5; opacity: .8 }
+.alto { grid-row: span 2; display: flex; flex-direction: column }
+.capa { flex: 1; min-height: 150px; margin-bottom: 16px; border-radius: 14px; background: linear-gradient(160deg, #2b1055, #ff5f8f 60%, #ffd9a0); mask: linear-gradient(#000 60%, transparent) }
+.formas { display: flex; gap: 12px; margin-top: 12px }
+.formas i { width: 52px; height: 52px; background: linear-gradient(135deg, #ffe29a, #ff719a); transition: filter .4s, clip-path .4s }
+.formas i:hover { filter: hue-rotate(160deg) }
+.estrela { clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%) }
+.gota { clip-path: path("M26 2 C40 22 46 30 46 36 A20 16 0 0 1 6 36 C6 30 12 22 26 2 Z") }
+.lua { mask: radial-gradient(circle at 70% 35%, transparent 20px, #000 21px) }
+.formas .lua { border-radius: 50% }
+.fotos { display: flex; gap: 10px; margin-top: 12px }
+.fotos img { width: 58px; height: 58px; border-radius: 12px; object-fit: cover; transition: filter .4s }
+.fotos img:hover { filter: none }
+button { align-self: flex-start; margin-top: 14px; padding: 9px 18px; border: 0; border-radius: 99px; background: #fff; color: #2b1055; font-weight: 700; transition: opacity .3s }
+button:hover { opacity: .6 }
+.luzes { position: relative; height: 92px; margin-top: 6px }
+.luzes i { position: absolute; width: 60px; height: 60px; border-radius: 50%; mix-blend-mode: screen }
+</style>
+</head>
+<body>
+<div class="bola a"></div><div class="bola b"></div><div class="bola c"></div>
+<nav><b>vidro</b><span>In&iacute;cio</span><span>Formas</span><span>Fotografias</span></nav>
+<main>
+<section class="vidro alto"><div class="capa"></div><h2>Vidro fosco</h2><p>O que est&aacute; por tr&aacute;s desta caixa &eacute; desfocado enquanto se mexe. A imagem de cima desaparece aos poucos, com uma m&aacute;scara.</p><button>Carrega aqui</button></section>
+<section class="vidro"><h2>Formas</h2><p>Recortadas de quadrados.</p><div class="formas"><i class="estrela"></i><i class="gota"></i><i class="lua"></i></div></section>
+<section class="vidro"><h2>Luzes</h2><p>As cores somam-se.</p><div class="luzes"><i style="left:20px;top:0;background:#f00"></i><i style="left:54px;top:0;background:#0f0"></i><i style="left:37px;top:28px;background:#00f"></i></div></section>
+<section class="vidro" style="grid-column: span 2"><h2>Fotografias</h2><p>A mesma, com filtros diferentes.</p><div class="fotos"><img src="/exemplos/nave.png"><img src="/exemplos/nave.png" style="filter:grayscale(1)"><img src="/exemplos/nave.png" style="filter:sepia(1)"><img src="/exemplos/nave.png" style="filter:hue-rotate(120deg)"><img src="/exemplos/nave.png" style="filter:invert(1)"><img src="/exemplos/nave.png" style="filter:blur(3px)"></div></section>
+</main>
+</body>
+</html>

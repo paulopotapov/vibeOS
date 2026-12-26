@@ -1,17 +1,14 @@
 //! Desenha o que se vê de uma página, já com o que a pessoa escreveu nos campos.
 
-use super::bend::Sheet;
 use super::css::dots;
 use super::css::look::{Stroke, TextAlign};
 use super::faces::Set;
 use super::frames::Frame;
 use super::page::{Area, Dip, Dress, Panel};
 use super::rounds::Round;
-use super::shades::dim_row;
-use alloc::vec;
 use super::*;
 
-const WHITE: u32 = 0xffffff;
+pub const WHITE: u32 = 0xffffff;
 
 pub struct Painter<'a> {
     pub window: &'a Window,
@@ -35,7 +32,7 @@ impl Painter<'_> {
         let layout = &self.page.layout;
         let view = Area { x: 0, y: BAR, w: window.width, h: window.height - BAR };
         window.fill(view.x, view.y, view.w, view.h, plain(layout.paper));
-        self.items(0, view);
+        self.run(&layout.order, 0, view, false);
         window.clip(view.x, view.y, view.w, view.h);
         self.marks();
         if let Some((top, height)) = thumb(window, self.page) {
@@ -49,23 +46,18 @@ impl Painter<'_> {
         let window = self.window;
         window.clip(view.x, view.y, view.w, view.h);
         window.fill(view.x, view.y, view.w, view.h, plain(self.page.layout.paper));
-        self.items(0, view);
+        self.run(&self.page.layout.order, 0, view, false);
         window.clip(0, 0, window.width, window.height);
     }
 
     /// O mesmo retângulo da folha, a contar do canto da janela.
-    fn in_window(&self, area: Area) -> Area {
+    pub fn in_window(&self, area: Area) -> Area {
         Area { y: area.y - self.page.scroll + BAR, ..area }
-    }
-
-    /// Pinta o que está na página, fora das caixas tortas, ou então dentro de uma delas.
-    fn items(&self, bend: u32, view: Area) {
-        self.run(&self.page.layout.order, bend, view, false);
     }
 
     /// Pinta estas coisas, pela ordem. `is_cut` diz que os cantos das caixas de fora já estão
     /// tratados.
-    fn run(&self, order: &[u32], bend: u32, view: Area, is_cut: bool) {
+    pub fn run(&self, order: &[u32], bend: u32, view: Area, is_cut: bool) {
         let (window, layout) = (self.window, &self.page.layout);
         let mut clip = view;
         window.clip(clip.x, clip.y, clip.w, clip.h);
@@ -140,85 +132,8 @@ impl Painter<'_> {
                 Kind::Picture(node) => self.picture(item, *node, y, clip),
                 Kind::Dot(color) => window.circle(item.x, y, item.w, *color),
                 Kind::Field(dress) => self.field(item, dress, y, clip),
-                Kind::Anchor | Kind::Bend(_) | Kind::Round(_) => {}
+                Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) => {}
             }
-        }
-    }
-
-    /// Pinta o que está numa caixa que corta pelos cantos. O meio pinta-se logo, aos bocados, e cada
-    /// canto numa folha à parte, para se poder apagar o que sai.
-    fn within(&self, number: u32, view: Area, paint: &dyn Fn(Area)) {
-        let layout = &self.page.layout;
-        let mut rounds = Vec::new();
-        let (mut whole, mut at) = (view, number);
-        while let Some(round) = (at as usize).checked_sub(1).and_then(|at| layout.rounds.get(at)) {
-            let shape = Round::new(self.in_window(round.area), round.corners);
-            whole = whole.meet(shape.area());
-            rounds.push(shape);
-            at = round.parent;
-        }
-        if whole.w <= 0 || whole.h <= 0 {
-            return;
-        }
-        // Até onde chegam os cantos, de cada lado.
-        let (right, bottom) = (whole.x + whole.w, whole.y + whole.h);
-        let mut edges = (whole.x, whole.y, right, bottom);
-        for round in &rounds {
-            let ([up, east, down, west], own) = (round.reach(), round.area());
-            let far = |size: f32| -(super::maths::floor32(-size) as i32);
-            edges = (edges.0.max(own.x + far(west)), edges.1.max(own.y + far(up)), edges.2.min(own.x + own.w - far(east)), edges.3.min(own.y + own.h - far(down)));
-        }
-        let (left, top) = (edges.0.min(right), edges.1.min(bottom));
-        let (east, low) = (edges.2.max(left), edges.3.max(top));
-        let area = |x: i32, y: i32, right: i32, bottom: i32| Area { x, y, w: right - x, h: bottom - y };
-        for part in [area(left, whole.y, east, top), area(whole.x, top, right, low), area(left, low, east, bottom)] {
-            if part.w > 0 && part.h > 0 {
-                paint(part);
-            }
-        }
-        for part in [area(whole.x, whole.y, left, top), area(east, whole.y, right, top), area(east, low, right, bottom), area(whole.x, low, left, bottom)] {
-            if part.w <= 0 || part.h <= 0 {
-                continue;
-            }
-            let on = |color: u32| self.window.layer((part.x, part.y), (part.w, part.h), color, || paint(part));
-            let (Some(black), Some(white)) = (on(0), on(WHITE)) else { return };
-            let mut pixels = Sheet::between(part, black, &white).into_pixels();
-            let mut cover = vec![0u8; part.w as usize];
-            for (row, y) in pixels.chunks_mut(part.w as usize).zip(part.y..) {
-                for round in &rounds {
-                    round.row(y, part.x, &mut cover);
-                    dim_row(row, &cover);
-                }
-            }
-            self.window.clip(part.x, part.y, part.w, part.h);
-            self.window.sprite(part.x, part.y, part.w, &pixels);
-        }
-    }
-
-    /// Pinta uma caixa que a página rodou ou mudou de tamanho: direita, numa folha à parte, e
-    /// dessa para a janela já torta.
-    fn bent(&self, number: u32, view: Area) {
-        let layout = &self.page.layout;
-        let mut bend = layout.bends[number as usize - 1].clone();
-        bend.area = self.in_window(bend.area);
-        let clip = bend.clip.map_or(view, |own| self.in_window(own).meet(view));
-        let inside = layout.items.iter().filter(|item| item.bend == number || layout.next_bend(number, item.bend).is_some());
-        let areas = inside.map(|item| {
-            // As sombras saem para fora da caixa.
-            let more = item.around().max(1);
-            let own = Area { x: item.x - more, y: item.y - more, w: item.w + 2 * more, h: item.h + 2 * more };
-            layout.seen(own, bend::WHOLE, item.bend, number)
-        });
-        let Some(whole) = areas.reduce(Area::join).map(|area| self.in_window(area)) else { return };
-        let to = bend.around(whole).meet(clip);
-        let Some(needed) = bend.needed(to).filter(|_| to.w > 0 && to.h > 0) else { return };
-        let needed = Area { x: needed.x - 1, y: needed.y - 1, w: needed.w + 2, h: needed.h + 2 }.meet(whole);
-        let Some(room) = Sheet::room(needed) else { return };
-        let on = |color: u32| self.window.layer((room.x, room.y), (room.w, room.h), color, || self.items(number, needed));
-        let (Some(black), Some(white)) = (on(0), on(WHITE)) else { return };
-        if let Some(pixels) = Sheet::between(room, black, &white).bent(&bend, to) {
-            self.window.clip(clip.x, clip.y, clip.w, clip.h);
-            self.window.sprite(to.x, to.y, to.w, &pixels);
         }
     }
 

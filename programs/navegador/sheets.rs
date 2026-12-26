@@ -198,6 +198,11 @@ impl Page {
     /// Põe na lista os fundos novos.
     fn seek_backdrops(&mut self) {
         let mut found: Vec<String> = self.layout.items.iter().flat_map(|item| self.backdrops_of(item)).collect();
+        let masks = self.layout.bends.iter().filter_map(|bend| bend.panel.as_ref()).flat_map(|panel| &panel.layers);
+        found.extend(masks.filter_map(|layer| match &layer.art {
+            Art::Link { from, link } => self.backdrop_address(from, link),
+            Art::Gradient(_) => None,
+        }));
         found.sort_unstable();
         found.dedup();
         found.retain(|address| !self.backdrops.contains_key(address) && !self.waiting_backdrops.contains(address));

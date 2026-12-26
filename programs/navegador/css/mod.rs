@@ -13,6 +13,7 @@ pub mod look;
 pub mod moves;
 pub mod turn;
 pub mod values;
+pub mod veil;
 
 use super::faces::{Book, Hand, Kit};
 use super::html::Document;
@@ -695,8 +696,9 @@ fn kit<'a>(find: impl Fn(&str) -> Option<&'a str>, base: &Rc<str>) -> Option<Kit
 /// O que mudou numa página onde há coisas a mexer-se.
 pub enum Change {
     Nothing,
-    /// Só rodaram ou mudaram de tamanho, e nada à volta delas sai do sítio.
-    Bent(Vec<(usize, [f32; 4])>),
+    /// Só rodaram, mudaram de tamanho ou mudou o que se faz à folha delas, e nada à volta sai do
+    /// sítio.
+    Bent(Vec<(usize, Rc<Look>)>),
     All,
 }
 
@@ -903,7 +905,7 @@ impl Styles {
         if changed.is_empty() {
             return Change::Nothing;
         }
-        let bent = changed.iter().map(|((node, part), old, new)| Some((*node, new.bent_from(old).filter(|_| *part == 0)?)));
+        let bent = changed.iter().map(|((node, part), old, new)| (*part == 0 && new.is_only_warped(old)).then(|| (*node, new.clone())));
         bent.collect::<Option<Vec<_>>>().map_or(Change::All, Change::Bent)
     }
 

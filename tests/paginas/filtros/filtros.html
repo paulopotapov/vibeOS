@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+* { margin: 0; box-sizing: border-box }
+body { background: #fff }
+.c { float: left; position: relative; width: 118px; height: 88px; overflow: hidden; background: repeating-linear-gradient(45deg, #dde 0 8px, #fff 8px 16px) }
+.x { position: absolute; left: 19px; top: 14px; width: 80px; height: 60px; background: linear-gradient(90deg, #f33, #fc3 50%, #36f) }
+.x i { position: absolute; left: 10px; top: 10px; width: 30px; height: 40px; background: #083 }
+.x b { position: absolute; left: 24px; top: 20px; width: 40px; height: 20px; background: #fff }
+.x p { width: 40px; height: 40px }
+.x u { position: absolute; left: 5px; top: 0; width: 40px; height: 40px; border-radius: 50%; background: #f00 }
+.x u + u { left: 28px; background: #0f0 }
+.x u + u + u { left: 16px; top: 20px; background: #00f }
+.s { mix-blend-mode: screen }
+.m { mix-blend-mode: multiply }
+</style>
+<div class=c><div class=x style="opacity:.5"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:blur(1px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:blur(3px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:blur(12px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:brightness(1.6)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:contrast(.4)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:grayscale(1)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:sepia(.6)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:saturate(3)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:hue-rotate(90deg)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:invert(.7)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:drop-shadow(4px 6px 3px #000a)"><i></i><b></b></div></div>
+<div class=c><div class=x style="filter:hue-rotate(45deg) saturate(2) brightness(.8)"><i></i><b></b></div></div>
+<div class=c><div class=x style="opacity:.5;transform:rotate(20deg) scale(.8)"><i></i><b></b></div></div>
+<div class=c><div class=x style="overflow:hidden;border-radius:30px;opacity:.6"><i></i><b></b></div></div>
+<div class=c><div class=x style="border:6px solid #000;filter:blur(2px);background:none"><i></i><b></b></div></div>
+<div class=c><div class=x style="background:#fff4;backdrop-filter:blur(3px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="background:#fff4;backdrop-filter:blur(10px);border-radius:20px"><i></i><b></b></div></div>
+<div class=c><div class=x style="background:#fff4;backdrop-filter:invert(1);opacity:.6"><i></i><b></b></div></div>
+<div class=c><div class=x style="background:#fff4;backdrop-filter:blur(4px);transform:rotate(15deg)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:circle(20px at 30px 40px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:inset(5px 10px 15px 20px round 12px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:polygon(50% 0%,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:path('M10 10 H70 V50 Q40 60 10 50 Z')"><i></i><b></b></div></div>
+<div class=c><div class=x style="mask:linear-gradient(#000,transparent)"><i></i><b></b></div></div>
+<div class=c><div class=x style="mask:radial-gradient(circle,#000 20px,transparent 21px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="padding:8px;border-radius:20px;mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude"><i></i><b></b></div></div>
+<div class=c><div class=x style="mask:linear-gradient(#000,transparent) intersect,linear-gradient(90deg,#000,transparent)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:polygon(0 0,100% 0,0 100%);filter:blur(3px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:ellipse(30px 20px at 50% 50%);transform:rotate(30deg)"><i></i><b></b></div></div>
+<div class=c><div class=x style="mask:linear-gradient(#000 0 0) center/30px 30px no-repeat;filter:blur(2px)"><i></i><b></b></div></div>
+<div class=c><div class=x style="clip-path:circle();filter:drop-shadow(5px 5px 0 #000)"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:multiply"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:screen"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:overlay"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:color-burn"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:soft-light"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:difference"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:hue"><i></i><b></b></div></div>
+<div class=c><div class=x style="mix-blend-mode:luminosity"><i></i><b></b></div></div>
+<div class=c><div class=x style="isolation:isolate;background:none"><u class=s></u><u class=s></u><u class=s></u></div></div>
+<div class=c><div class=x style="opacity:.6;background:none"><u class=s></u><u class=s></u><u class=s></u></div></div>
+<div class=c><div class=x style="background:#fff3;backdrop-filter:blur(4px);border-radius:20px"><u class=s></u><u class=s></u><u class=s></u></div></div>
+<div class=c><div class=x style="isolation:isolate;overflow:hidden;border-radius:30px;background:#fc08"><u class=m></u><u class=m></u><u class=m></u></div></div>
+<div class=c><div class=x style="position:static;margin:14px 19px;background:none"><p style="background:#36f"></p><p style="background:#fc3;opacity:.9;margin:-30px 0 0 20px"></p><p style="background:#083;position:relative;margin:-30px 0 0 40px"></p></div></div>
+<div class=c><div class=x style="opacity:.7"><i style="opacity:.5"></i><b style="filter:blur(2px)"></b></div></div>
+<div class=c><div class=x style="background:none;filter:drop-shadow(0 0 4px #000)"><i style="width:60px;clip-path:polygon(50% 0,100% 100%,0 100%)"></i></div></div>
+<div class=c><div class=x style="background:none;mask:linear-gradient(#000,#0000)"><u class=m></u><u class=m></u><u class=m></u></div></div>

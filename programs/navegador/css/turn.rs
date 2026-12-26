@@ -143,7 +143,7 @@ pub fn read(value: &str, units: &Units) -> Option<Vec<Step>> {
         let all: Vec<&str> = parts(inside, b',').into_iter().map(str::trim).collect();
         let measure = |at: usize| all.get(at).map_or(Some(Length::ZERO), |text| length(text, units));
         let number = |at: usize| all.get(at).and_then(|text| plain(text));
-        let angle = |at: usize| all.get(at).map_or(Some(0.0), |text| degrees(text));
+        let angle = |at: usize| all.get(at).map_or(Some(0.0), |text| degrees(text).or_else(|| plain(text)));
         steps.push(match &name.to_ascii_lowercase()[..] {
             "translate" | "translate3d" => Step::Move([measure(0)?, measure(1)?]),
             "translatex" => Step::Move([measure(0)?, Length::ZERO]),
