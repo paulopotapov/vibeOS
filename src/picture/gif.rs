@@ -1,8 +1,8 @@
-//! GIF: até 256 cores. Das que se mexem, só se vê a primeira imagem.
+//! GIF: até 256 cores, e quase sempre várias imagens umas atrás das outras.
 
 use alloc::vec::Vec;
 
-use super::Picture;
+use super::reel::{After, Script, Shot};
 
 struct Reader<'a>(&'a [u8]);
 
@@ -31,52 +31,92 @@ impl<'a> Reader<'a> {
         data
     }
 
+    fn skip_blocks(&mut self) {
+        while let Some(len @ 1..) = self.byte() {
+            self.0 = self.0.get(usize::from(len)..).unwrap_or(&[]);
+        }
+    }
+
     fn palette(&mut self, flags: u8) -> Option<&'a [u8]> {
         if flags & 0x80 == 0 { Some(&[]) } else { self.take(3 << (1 + (flags & 7))) }
     }
 }
 
-pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
+/// As imagens que o ficheiro traz. Os pontos de cada uma leem-se só quando for a vez dela.
+pub fn shots(data: &[u8], most: usize) -> Option<Script> {
     let mut reader = Reader(data.get(6..)?);
-    let (width, height) = (reader.size()?, reader.size()?);
-    let mut picture = Picture::new(width, height, limit)?;
+    // Se o ficheiro não disser quantas vezes, vê-se uma.
+    let mut script = Script { width: reader.size()?, height: reader.size()?, plays: 1, shots: Vec::new() };
+    let flags = reader.byte()?;
+    reader.take(2)?;
+    reader.palette(flags)?;
+    let (mut clear, mut wait, mut after) = (None, 0, After::Keep);
+    while script.shots.len() < most {
+        match reader.byte() {
+            Some(0x21) => {
+                let kind = reader.byte()?;
+                let content = reader.blocks();
+                match (kind, &content[..]) {
+                    (0xf9, [flags, low, high, index, ..]) => {
+                        clear = (flags & 1 == 1).then_some(*index);
+                        wait = 10 * (u32::from(*low) | u32::from(*high) << 8);
+                        after = match flags >> 2 & 7 {
+                            2 => After::Clear,
+                            3 | 4 => After::Restore,
+                            _ => After::Keep,
+                        };
+                    }
+                    // Quantas vezes se repete depois da primeira. Com zero nunca para.
+                    (0xff, [b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 1, low, high, ..]) => {
+                        let again = u32::from(*low) | u32::from(*high) << 8;
+                        script.plays = if again == 0 { 0 } else { again + 1 };
+                    }
+                    _ => {}
+                }
+            }
+            Some(0x2c) => {
+                let at = data.len() - reader.0.len();
+                let area = [reader.size()?, reader.size()?, reader.size()?, reader.size()?];
+                script.shots.push(Shot { area, wait, after, is_over: true, at, end: data.len(), clear });
+                (clear, wait, after) = (None, 0, After::Keep);
+                let flags = reader.byte()?;
+                // Uma que chega cortada fica com o que trouxe.
+                if reader.palette(flags).is_none() || reader.byte().is_none() {
+                    break;
+                }
+                reader.skip_blocks();
+            }
+            _ => break,
+        }
+    }
+    Some(script)
+}
+
+pub fn shot(data: &[u8], shot: &Shot, limit: usize) -> Option<Vec<u32>> {
+    let mut reader = Reader(data.get(10..)?);
     let flags = reader.byte()?;
     reader.take(2)?;
     let everywhere = reader.palette(flags)?;
-    let mut clear = None;
-    loop {
-        match reader.byte()? {
-            0x21 => {
-                let kind = reader.byte()?;
-                let content = reader.blocks();
-                if let (0xf9, [flags, _, _, index, ..]) = (kind, &content[..]) {
-                    clear = (flags & 1 == 1).then_some(*index);
-                }
+    let mut reader = Reader(data.get(shot.at + 8..)?);
+    let flags = reader.byte()?;
+    let own = reader.palette(flags)?;
+    let palette = if own.is_empty() { everywhere } else { own };
+    let [_, _, w, h] = shot.area;
+    let count = w.checked_mul(h).filter(|count| (1..=limit).contains(count))?;
+    let smallest = u32::from(reader.byte()?);
+    let dots = unpack(&reader.blocks(), smallest, count)?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(count).ok()?;
+    pixels.resize(count, 0);
+    for (line, row) in dots.chunks(w).enumerate() {
+        let y = if flags & 0x40 == 0 { line } else { interlaced(line, h) };
+        for (dot, index) in pixels[y * w..].iter_mut().zip(row).filter(|(_, index)| shot.clear != Some(**index)) {
+            if let Some([r, g, b]) = palette.get(3 * usize::from(*index)..).and_then(|rest| rest.first_chunk::<3>()) {
+                *dot = u32::from_be_bytes([255, *r, *g, *b]);
             }
-            0x2c => {
-                let (left, top, w, h) = (reader.size()?, reader.size()?, reader.size()?, reader.size()?);
-                let flags = reader.byte()?;
-                let own = reader.palette(flags)?;
-                let palette = if own.is_empty() { everywhere } else { own };
-                let smallest = u32::from(reader.byte()?);
-                let dots = unpack(&reader.blocks(), smallest, w.checked_mul(h)?.min(limit))?;
-                for (line, row) in dots.chunks(w.max(1)).enumerate() {
-                    let y = top + if flags & 0x40 == 0 { line } else { interlaced(line, h) };
-                    if y >= height {
-                        continue;
-                    }
-                    for (x, index) in row.iter().enumerate().take(width.saturating_sub(left)) {
-                        if let (true, Some(color)) = (clear != Some(*index), palette.get(3 * usize::from(*index)..).and_then(|rest| rest.get(..3))) {
-                            let [r, g, b] = [0, 1, 2].map(|channel| u32::from(color[channel]));
-                            picture.pixels[y * width + left + x] = 0xff00_0000 | r << 16 | g << 8 | b;
-                        }
-                    }
-                }
-                return Some(picture);
-            }
-            _ => return None,
         }
     }
+    Some(pixels)
 }
 
 /// Em que linha cai a que vem em `index`: primeiro de 8 em 8, depois as do meio.

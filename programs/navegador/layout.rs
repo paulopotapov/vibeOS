@@ -533,7 +533,13 @@ impl<'a> Layouter<'a> {
         layers.sort_by(f64::total_cmp);
         layers.dedup();
         let base = f64::from(level.unwrap_or(0).clamp(-100_000, 100_000));
-        let base = if base == 0.0 && is_moved { 0.1 } else { base };
+        let base = if base == 0.0 { 0.1 } else { base };
+        // Se lá dentro já se pinta tudo pela ordem da página, por fora também basta essa ordem: assim
+        // o que vem a seguir, à mesma altura, fica por cima do conjunto todo.
+        if whole.items.iter().skip(whole.own).map(|item| item.layer).is_sorted() {
+            whole.items.iter_mut().for_each(|item| item.layer = base);
+            return;
+        }
         let count = layers.len() as f64 + 1.0;
         let own = whole.own;
         for (at, item) in whole.items.iter_mut().enumerate() {

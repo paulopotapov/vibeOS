@@ -9,8 +9,9 @@ use crate::canvas::{Canvas, Glyphs, Rect, Style};
 use crate::desktop::theme;
 use crate::editor::{self, Ink};
 use crate::fs::Kind;
+use crate::picture::reel::Reel;
 use crate::picture::{self, Picture};
-use crate::{archives, files};
+use crate::{archives, clock, files};
 
 const LINE: i32 = 18;
 const LETTER: i32 = 8;
@@ -35,6 +36,8 @@ pub struct Peek {
     generation: u32,
     content: Content,
     details: String,
+    /// A imagem, se for das que se mexem, e quando passa à seguinte.
+    reel: Option<(Reel, u64)>,
 }
 
 impl Peek {
@@ -45,7 +48,34 @@ impl Peek {
             Ok(found) => found,
             Err(reason) => (Content::Nothing(reason), String::new()),
         };
-        Self { path: path.to_string(), size: (area.w, area.h), generation, content, details }
+        let mut reel = None;
+        if let Content::Picture(_) = content {
+            let data = files::with(|fs| fs.read(path)).ok();
+            reel = data.and_then(|data| Reel::open(&data, MAX_DOTS)).and_then(|mut reel| {
+                let wait = reel.advance()?;
+                Some((reel, clock::milliseconds() + u64::from(wait)))
+            });
+        }
+        Self { path: path.to_string(), size: (area.w, area.h), generation, content, details, reel }
+    }
+
+    /// Quantos milésimos faltam para a imagem mudar.
+    pub fn pause(&self) -> u64 {
+        self.reel.as_ref().map_or(u64::MAX, |(_, due)| due.saturating_sub(clock::milliseconds()))
+    }
+
+    /// Passa à imagem seguinte, se já for altura. Verdade se mudou.
+    pub fn roll(&mut self) -> bool {
+        let now = clock::milliseconds();
+        let Some((reel, due)) = self.reel.as_mut().filter(|(_, due)| *due <= now) else { return false };
+        let Some(wait) = reel.advance() else {
+            self.reel = None;
+            return false;
+        };
+        *due = now + u64::from(wait);
+        let inside = Rect::new(0, 0, self.size.0, self.size.1).grow(-MARGIN);
+        self.content = Content::Picture(fitted(reel.picture(), inside));
+        true
     }
 
     pub fn is_fresh(&self, path: &str, area: Rect) -> bool {

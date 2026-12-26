@@ -188,6 +188,12 @@ class Picture:
         start = (y * self.width + x) * 3
         return int.from_bytes(self.pixels[start:start + 3], "big")
 
+    def part(self, area: tuple[int, int, int, int]) -> bytes:
+        """Os pontos que estão dentro de (x, y, largura, altura)."""
+        x, y, width, height = area
+        starts = ((row * self.width + x) * 3 for row in range(y, y + height))
+        return b"".join(self.pixels[start:start + width * 3] for start in starts)
+
     def find(self, color: int, start: tuple[int, int] = (0, 0)) -> tuple[int, int]:
         """O primeiro ponto desta cor a partir de `start`, linha a linha."""
         wanted = color.to_bytes(3, "big")

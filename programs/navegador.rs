@@ -62,6 +62,8 @@ mod picture;
 mod picture_writer;
 #[path = "navegador/reader.rs"]
 mod reader;
+#[path = "navegador/reels.rs"]
+mod reels;
 #[path = "navegador/scripts.rs"]
 mod scripts;
 #[path = "navegador/selector.rs"]
@@ -228,6 +230,8 @@ struct Page {
     /// O que ela tem a tocar.
     hall: Rc<audio::hall::Hall>,
     dots: usize,
+    /// As imagens dela que se mexem.
+    reels: Vec<reels::Moving>,
     /// As imagens dos fundos, pelo endereço. Nada se não prestarem.
     backdrops: BTreeMap<String, Option<Rc<Image>>>,
     waiting_backdrops: VecDeque<String>,
@@ -262,6 +266,7 @@ impl Page {
             lent: BTreeMap::new(),
             hall: Rc::default(),
             dots: 0,
+            reels: Vec::new(),
             backdrops: BTreeMap::new(),
             waiting_backdrops: VecDeque::new(),
             ready: Ready::default(),
@@ -651,13 +656,15 @@ impl Browser {
 
     /// As imagens novas, e as que passaram a ser outras.
     fn seek_pictures(&mut self) {
+        let view = self.view();
         let page = &mut self.page;
-        for (place, mut nodes) in pictures_of(page) {
+        for (place, mut nodes) in pictures_of(page, &view) {
             nodes.retain(|node| page.wanted.get(node) != Some(&place));
             for node in &nodes {
                 page.sizes.remove(node);
                 page.pictures.remove(node);
                 page.wanted.insert(*node, place.clone());
+                page.unwatch(*node);
             }
             if !nodes.is_empty() {
                 page.waiting.push_back((place, nodes));
@@ -701,6 +708,9 @@ impl Browser {
         if let Some(picture) = &picture {
             self.keep(picture, nodes, room);
         }
+        if let (Some(Image::Dots(_)), Some(data)) = (&picture, data) {
+            self.page.watch(data, nodes, None);
+        }
         self.tell_picture(nodes, is_good, picture.map(|picture| picture.whole()));
     }
 
@@ -721,8 +731,7 @@ impl Browser {
                         continue;
                     }
                     self.page.dots += count;
-                    let look = self.page.layout.looks.get(node).and_then(Option::as_ref);
-                    let (fit, radius) = look.map_or_else(Default::default, |look| (look.fit, look.corners(item.w).0));
+                    let (fit, radius) = self.page.frame_of(item, node);
                     let shown = Rc::new(picture.fitted((item.w, item.h), fit, radius, zoom));
                     done.push(((item.w, item.h), shown.clone()));
                     shown
@@ -1627,7 +1636,7 @@ impl Browser {
             let next_face = self.page.styles.book.next();
             let is_loading = next_face.is_some() || !self.page.waiting.is_empty() || !self.page.waiting_backdrops.is_empty();
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()) })) else {
                 if !self.is_felt {
                     self.feel();
                 }
@@ -1635,6 +1644,10 @@ impl Browser {
                 let is_time = system::time() >= drawn + if self.is_old { FRAME } else { FRAME / 2 };
                 if !self.is_old && system::time() >= self.next_move {
                     self.animate();
+                }
+                let seen = (self.page.scroll, self.page.scroll + self.window.height - BAR);
+                if let Some(area) = self.page.roll(seen, self.size as f32 / 16.0) {
+                    self.wet = Some(self.wet.map_or(area, |wet| wet.join(area)));
                 }
                 if !((self.is_old || self.wet.is_some()) && is_time) && self.work() {
                     continue;
@@ -1716,17 +1729,20 @@ impl Browser {
 }
 
 /// As imagens de uma página, cada uma com os nós onde aparece.
-fn pictures_of(page: &Page) -> VecDeque<(Place, Vec<usize>)> {
+fn pictures_of(page: &Page, view: &css::View) -> VecDeque<(Place, Vec<usize>)> {
     let mut found: VecDeque<(Place, Vec<usize>)> = VecDeque::new();
     let document = &page.document;
     let all = document.inside(0).into_iter().map(|index| (index, &document.nodes[index]));
     for (index, node) in all.filter(|(_, node)| node.name == "img") {
-        // Muitos sites só põem a imagem verdadeira quando se chega perto dela.
+        // Muitos sites só põem a imagem verdadeira quando se chega perto dela. Outros têm
+        // várias versões, e uma delas pode ser a única que se sabe ler.
         let real = node.attribute("src").filter(|link| !link.starts_with("data:"));
-        let Some(link) = real.or(node.attribute("data-src")).or(node.attribute("data-original")).or(node.attribute("src")) else { continue };
-        if !sheets::is_readable(link) {
-            continue;
-        }
+        let real = real.or(node.attribute("data-src")).or(node.attribute("data-original")).filter(|link| sheets::is_readable(link));
+        let set = |node: usize| {
+            let node = &document.nodes[node];
+            node.attribute("srcset").or(node.attribute("data-srcset")).and_then(|set| sheets::offered(set, page.layout.width))
+        };
+        let Some(link) = sheets::sources(document, index, view).find_map(set).or(real).or_else(|| set(index)).or(node.attribute("src").filter(|link| sheets::is_readable(link))) else { continue };
         let Some(from) = page.join(link) else { continue };
         match found.iter().position(|(other, _)| *other == from) {
             Some(known) => found[known].1.push(index),
@@ -1743,7 +1759,7 @@ fn title_of(page: &Page) -> String {
 
 /// O HTML a mostrar para o que veio do servidor ou do disco.
 fn is_picture(data: &[u8]) -> bool {
-    [&b"\x89PNG\r\n"[..], b"\xff\xd8\xff", b"GIF8", b"<svg"].iter().any(|start| data.starts_with(start)) || data.starts_with(b"<?xml") && svg::Drawing::read(data).is_some()
+    [&b"\x89PNG\r\n"[..], b"\xff\xd8\xff", b"GIF8", b"<svg"].iter().any(|start| data.starts_with(start)) || data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") || data.starts_with(b"<?xml") && svg::Drawing::read(data).is_some()
 }
 
 /// Uma página só com esta imagem.

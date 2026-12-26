@@ -5,6 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::picture::reel::Reel;
 use super::picture::{self, Picture};
 
 /// A maior imagem que se abre, e quantos pontos podem ficar guardados noutros tamanhos.
@@ -14,6 +15,8 @@ const MAX_KEPT: usize = 2 << 20;
 #[derive(Default)]
 pub struct Sprites {
     originals: BTreeMap<String, Picture>,
+    /// As que se mexem, e quando é que cada uma muda.
+    reels: BTreeMap<String, (Reel, u64)>,
     /// Por nome, largura e altura; negativas, viram a imagem ao contrário.
     sized: BTreeMap<(String, i32, i32), Sprite>,
     kept: usize,
@@ -29,12 +32,44 @@ pub struct Sprite {
 
 impl Sprites {
     /// A imagem tal como está no ficheiro, que `read` vai buscar.
-    pub fn original(&mut self, name: &str, read: impl FnOnce() -> Result<Vec<u8>, &'static str>) -> Result<&Picture, &'static str> {
+    /// Uma que se mexe vem como está neste momento, `now` em milésimos.
+    pub fn original(&mut self, name: &str, now: u64, read: impl FnOnce() -> Result<Vec<u8>, &'static str>) -> Result<&Picture, &'static str> {
         if !self.originals.contains_key(name) {
-            let picture = picture::decode(&read()?, MAX_DOTS).ok_or("não é uma imagem que se perceba")?;
+            let data = read()?;
+            let picture = picture::decode(&data, MAX_DOTS).ok_or("não é uma imagem que se perceba")?;
             self.originals.insert(name.into(), picture);
+            if let Some(mut reel) = Reel::open(&data, MAX_DOTS) {
+                let wait = reel.advance().unwrap_or(0);
+                self.reels.insert(name.into(), (reel, now + u64::from(wait)));
+            }
+        }
+        if self.reels.get(name).is_some_and(|(_, due)| *due <= now) {
+            self.roll(name, now);
         }
         Ok(&self.originals[name])
+    }
+
+    /// Passa uma das que se mexem para a imagem que se devia estar a ver.
+    fn roll(&mut self, name: &str, now: u64) {
+        let Some((reel, due)) = self.reels.get_mut(name) else { return };
+        // Se esteve muito tempo sem se desenhar, continua de onde ficou.
+        if now - *due > 1_000 {
+            *due = now;
+        }
+        while *due <= now {
+            let Some(wait) = reel.advance() else {
+                self.reels.remove(name);
+                return;
+            };
+            *due += u64::from(wait);
+        }
+        self.originals.insert(name.into(), reel.picture().clone());
+        let kept = &mut self.kept;
+        self.sized.retain(|(other, ..), sprite| {
+            let stays = other != name;
+            *kept -= if stays { 0 } else { sprite.pixels.len() };
+            stays
+        });
     }
 
     /// Uma imagem que já se leu, neste tamanho.

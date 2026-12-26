@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use super::inflate::zlib;
+use super::reel::{After, Script, Shot};
 use super::Picture;
 
 struct Header {
@@ -14,37 +15,94 @@ struct Header {
     interlaced: bool,
 }
 
+/// Um ficheiro PNG é uma fila de bocados com tamanho e nome. O número é onde começa o conteúdo.
+fn chunks(data: &[u8], from: usize) -> impl Iterator<Item = (usize, &[u8; 4], &[u8])> {
+    let mut at = from;
+    core::iter::from_fn(move || {
+        let (len, rest) = data.get(at..)?.split_first_chunk::<4>()?;
+        let (name, rest) = rest.split_first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*len) as usize;
+        let start = at + 8;
+        // Depois do conteúdo vem uma soma de controlo, que não faz falta.
+        at = start.saturating_add(len).saturating_add(4);
+        Some((start, name, &rest[..len.min(rest.len())]))
+    })
+    .take_while(|(_, name, _)| *name != b"IEND")
+}
+
+fn read_header(content: &[u8]) -> Option<Header> {
+    let [a, b, c, d, e, f, g, h, depth, kind, 0, 0, interlaced @ 0..=1] = *content else { return None };
+    let good = matches!((kind, depth), (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16));
+    let size = |bytes: [u8; 4]| u32::from_be_bytes(bytes) as usize;
+    good.then_some(Header { width: size([a, b, c, d]), height: size([e, f, g, h]), depth: depth.into(), kind, interlaced: interlaced == 1 })
+}
+
 pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
-    let mut rest = data.get(8..)?;
     let mut header = None;
     let (mut palette, mut clear, mut packed): (&[u8], &[u8], Vec<u8>) = (&[], &[], Vec::new());
-    while let Some((len, after)) = rest.split_first_chunk::<4>() {
-        let len = u32::from_be_bytes(*len) as usize;
-        let Some((name, after)) = after.split_first_chunk::<4>() else { break };
-        let content = &after[..len.min(after.len())];
+    for (_, name, content) in chunks(data, 8) {
         match name {
-            b"IHDR" => {
-                let [a, b, c, d, e, f, g, h, depth, kind, 0, 0, interlaced @ 0..=1] = *content else { return None };
-                let good = matches!((kind, depth), (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16));
-                header = Some(Header {
-                    width: u32::from_be_bytes([a, b, c, d]) as usize,
-                    height: u32::from_be_bytes([e, f, g, h]) as usize,
-                    depth: depth.into(),
-                    kind,
-                    interlaced: interlaced == 1,
-                })
-                .filter(|_| good);
-            }
+            b"IHDR" => header = Some(read_header(content)?),
             b"PLTE" => palette = content,
             b"tRNS" => clear = content,
             b"IDAT" => packed.extend_from_slice(content),
-            b"IEND" => break,
             _ => {}
         }
-        // Depois do conteúdo vem uma soma de controlo, que não faz falta.
-        rest = after.get(len.saturating_add(4)..).unwrap_or(&[]);
     }
-    let header = header?;
+    unpack(&header?, palette, clear, &packed, limit)
+}
+
+/// As imagens de uma que se mexe. Uma PNG normal não tem nenhuma.
+pub fn shots(data: &[u8], most: usize) -> Option<Script> {
+    let mut script = Script::default();
+    let mut has_control = false;
+    for (start, name, content) in chunks(data, 8) {
+        let number = |at: usize| Some(u32::from_be_bytes(*content.get(at..)?.first_chunk::<4>()?));
+        match name {
+            b"IHDR" => (script.width, script.height) = (number(0)? as usize, number(4)? as usize),
+            b"acTL" => (has_control, script.plays) = (true, number(4)?),
+            b"fcTL" if has_control && script.shots.len() < most => {
+                let [w, h, x, y] = [number(4)?, number(8)?, number(12)?, number(16)?].map(|value| value as usize);
+                let [a, b, c, d, after, blend] = *content.get(20..)?.first_chunk::<6>()?;
+                let (part, whole) = (u32::from(u16::from_be_bytes([a, b])), u32::from(u16::from_be_bytes([c, d])));
+                let after = match after {
+                    1 => After::Clear,
+                    2 => After::Restore,
+                    _ => After::Keep,
+                };
+                let wait = 1000 * part / if whole == 0 { 100 } else { whole };
+                script.shots.push(Shot { area: [x, y, w, h], wait, after, is_over: blend == 1, at: start + content.len() + 4, end: data.len(), clear: None });
+            }
+            _ => {}
+        }
+    }
+    Some(script)
+}
+
+pub fn shot(data: &[u8], shot: &Shot, limit: usize) -> Option<Vec<u32>> {
+    let mut header = None;
+    let (mut palette, mut clear, mut packed): (&[u8], &[u8], Vec<u8>) = (&[], &[], Vec::new());
+    for (_, name, content) in chunks(data, 8).take_while(|(_, name, _)| *name != b"IDAT") {
+        match name {
+            b"IHDR" => header = Some(read_header(content)?),
+            b"PLTE" => palette = content,
+            b"tRNS" => clear = content,
+            _ => {}
+        }
+    }
+    for (_, name, content) in chunks(data, shot.at).take_while(|(_, name, _)| *name != b"fcTL") {
+        match name {
+            b"IDAT" => packed.extend_from_slice(content),
+            // Os outros trazem um número de ordem à frente.
+            b"fdAT" => packed.extend_from_slice(content.get(4..)?),
+            _ => {}
+        }
+    }
+    let header = Header { width: shot.area[2], height: shot.area[3], ..header? };
+    unpack(&header, palette, clear, &packed, limit).map(|picture| picture.pixels)
+}
+
+fn unpack(header: &Header, palette: &[u8], clear: &[u8], packed: &[u8], limit: usize) -> Option<Picture> {
     let mut picture = Picture::new(header.width, header.height, limit)?;
     let channels = match header.kind {
         2 => 3,
@@ -63,7 +121,7 @@ pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
         (header.width.saturating_sub(x).div_ceil(step_x), header.height.saturating_sub(y).div_ceil(step_y))
     };
     let total = passes.iter().map(|pass| size(*pass)).filter(|(w, _)| *w > 0).map(|(w, h)| h * (1 + (w * bits).div_ceil(8))).sum();
-    let mut data = zlib(&packed, total)?;
+    let mut data = zlib(packed, total)?;
     data.resize(total, 0);
     let mut data = &mut data[..];
     for pass in passes {
@@ -78,7 +136,7 @@ pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
         for (row, line) in part.chunks_exact(1 + line).enumerate() {
             let start = (pass[1] + row * pass[3]) * header.width + pass[0];
             let places = picture.pixels[start..].iter_mut().step_by(pass[2]).take(width);
-            places.enumerate().for_each(|(x, dot)| *dot = color(&header, &line[1..], x, palette, clear));
+            places.enumerate().for_each(|(x, dot)| *dot = color(header, &line[1..], x, palette, clear));
         }
     }
     Some(picture)

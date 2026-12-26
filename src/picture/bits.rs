@@ -1,4 +1,4 @@
-//! Códigos de Huffman: os símbolos que aparecem mais gastam menos bits.
+//! Bits soltos, e códigos de Huffman: os símbolos que aparecem mais gastam menos bits.
 
 use alloc::vec::Vec;
 
@@ -67,5 +67,64 @@ impl Codes {
             first = (first + count) << 1;
         }
         None
+    }
+}
+
+/// Bits lidos a começar pelos de baixo de cada byte. Depois do fim só há zeros.
+pub struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+    bits: u64,
+    count: u32,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, at: 0, bits: 0, count: 0 }
+    }
+
+    /// Ficam sempre pelo menos 32 à mão.
+    fn fill(&mut self) {
+        if self.count > 32 {
+            return;
+        }
+        if let Some(four) = self.data.get(self.at..).and_then(|rest| rest.first_chunk::<4>()) {
+            self.bits |= u64::from(u32::from_le_bytes(*four)) << self.count;
+            self.at += 4;
+            self.count += 32;
+            return;
+        }
+        while self.count <= 56 {
+            self.bits |= u64::from(self.data.get(self.at).copied().unwrap_or(0)) << self.count;
+            self.at += 1;
+            self.count += 8;
+        }
+    }
+
+    pub fn take(&mut self, count: u32) -> usize {
+        self.fill();
+        let value = self.bits & ((1 << count) - 1);
+        self.bits >>= count;
+        self.count -= count;
+        value as usize
+    }
+
+    pub fn symbol(&mut self, codes: &Codes) -> Option<usize> {
+        self.fill();
+        // Aqui os códigos vêm ao contrário do resto dos números.
+        let (symbol, len) = codes.find((self.bits as u16).reverse_bits())?;
+        self.bits >>= len;
+        self.count -= len;
+        Some(symbol.into())
+    }
+
+    /// Salta o que falta do byte em que vai.
+    pub fn finish_byte(&mut self) {
+        self.take(self.count % 8);
+    }
+
+    /// Verdade se já se leram mais bits do que havia.
+    pub fn is_past_the_end(&self) -> bool {
+        self.at * 8 > self.data.len() * 8 + self.count as usize
     }
 }

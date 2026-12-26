@@ -1,6 +1,7 @@
 //! As imagens de `imagens/`, comparadas com o que outro programa (Pillow) lê nelas:
 //! ao lado de cada uma está um `.rgba` com os pontos certos.
 
+use crate::picture::reel::Reel;
 use crate::picture::{decode, inflate, Picture};
 use crate::sprites::resize;
 
@@ -39,6 +40,69 @@ fn pictures_look_right() {
             assert!(if full { worst <= 4 } else { average < 12.0 }, "{name}: {worst} {average}");
         } else {
             assert_eq!(worst, 0, "{name}");
+        }
+    }
+}
+
+/// Um número que muda se algum ponto mudar. A cor do que não se vê não conta.
+fn mark(picture: &Picture) -> u32 {
+    let dots = picture.pixels.iter().map(|dot| if dot >> 24 == 0 { 0 } else { *dot });
+    dots.fold(0x811c_9dc5, |mark, dot| (mark ^ dot).wrapping_mul(0x0100_0193))
+}
+
+/// As de `mexidas/`: quantas vezes se veem ao todo, e o tempo e a marca de cada imagem.
+/// Foram comparadas com as que o Chromium mostra, ponto a ponto, quando se escreveu isto.
+#[test]
+fn moving_pictures_look_right() {
+    let known = include_str!("mexidas/certas.txt");
+    let mut all = String::new();
+    for line in known.lines() {
+        let name = line.split(' ').next().unwrap();
+        let mut reel = Reel::open(&std::fs::read(format!("tests/mexidas/{name}")).unwrap(), LIMIT).unwrap();
+        let mut found = Vec::new();
+        let mut total = 0;
+        while let Some(wait) = reel.advance().filter(|_| total < 50) {
+            let shot = format!("{wait}:{:08x}", mark(reel.picture()));
+            if total < reel.len() {
+                found.push(shot);
+            } else {
+                // Cada volta é igual à primeira.
+                assert_eq!(found[total % reel.len()], shot, "{name}");
+            }
+            total += 1;
+        }
+        let plays = if total == 50 { 0 } else { total / reel.len() };
+        all += &format!("{name} {plays} {}\n", found.join(" "));
+        // Quem só quer uma imagem parada fica com a primeira.
+        let first = decode(&std::fs::read(format!("tests/mexidas/{name}")).unwrap(), LIMIT).unwrap();
+        if !name.ends_with(".png") {
+            assert!(found[0].ends_with(&format!(":{:08x}", mark(&first))), "{name}");
+        }
+    }
+    assert_eq!(all, known);
+    for (_, data, _) in samples() {
+        assert!(Reel::open(&data, LIMIT).is_none());
+    }
+}
+
+#[test]
+fn broken_moving_pictures_are_harmless() {
+    let mut random = crate::Random(21);
+    for name in ["gif1.gif", "gif2.gif", "png1.png", "png2.png", "webp1.webp", "webp3.webp"] {
+        let data = std::fs::read(format!("tests/mexidas/{name}")).unwrap();
+        for _ in 0..300 {
+            let mut bad = data.clone();
+            for _ in 0..=random.below(5) {
+                let at = if random.below(2) == 0 { random.below(80) } else { random.below(bad.len()) };
+                bad[at] = random.next() as u8;
+            }
+            bad.truncate(random.below(2 * bad.len()).max(1));
+            let Some(mut reel) = Reel::open(&bad, 1 << 16) else { continue };
+            for _ in 0..8 {
+                reel.advance();
+            }
+            let picture = reel.picture();
+            assert_eq!(picture.width * picture.height, picture.pixels.len());
         }
     }
 }

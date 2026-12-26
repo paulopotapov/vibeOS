@@ -1736,7 +1736,7 @@ fn picture(name: &str) -> &'static Picture {
             _ => "não é um ficheiro",
         })
     };
-    runtime().sprites.original(name, read).unwrap_or_else(|reason| fail(&alloc::format!("não consegui abrir a imagem {name}: {reason}")))
+    runtime().sprites.original(name, system::time(), read).unwrap_or_else(|reason| fail(&alloc::format!("não consegui abrir a imagem {name}: {reason}")))
 }
 
 fn draw_at(name: &str, x: i32, y: i32, width: i32, height: i32) {

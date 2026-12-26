@@ -732,6 +732,25 @@ def peek(vm: Desktop) -> None:
     vm.keys("spc")
     eventually("Espaço fecha", lambda: vm.picture().count(PROGRAM, middle) == 0)
     close(vm, "Ficheiros")
+    # Uma imagem das que se mexem, aqui e num programa.
+    vm.run("mkdir lume")
+    vm.run("cp /exemplos/fogueira.gif /lume/fogueira.gif")
+    x, y = opening(vm, "Ficheiros", lambda: vm.run("open lume"))
+    vm.keys("f", "spc")
+    seen = set()
+    eventually("espreitar uma imagem que se mexe", lambda: seen.add(vm.picture().part((x + 10, y + 60, 700, 350))) or len(seen) > 3)
+    vm.keys("spc")
+    close(vm, "Ficheiros")
+    vm.save("lume/ver.vibe", 'window("Lume", 300, 200)\nwhile frame(16) {\nclear(0x123456)\ndraw("fogueira.gif", 20, 20)\n}')
+    opening(vm, "Editor", lambda: vm.run("open lume/ver.vibe"))
+    opening(vm, "vibe", lambda: vm.keys("ctrl-r"))
+    x, y = vm.window()
+    seen.clear()
+    eventually("num programa também se mexe", lambda: seen.add(vm.picture().part((x, y, 300, 200))) or len(seen) > 3)
+    vm.click(x + 18, y - 16)
+    eventually("e fecha-se", lambda: "vibe" not in vm.run("tasks"))
+    close(vm, "Terminal")
+    close(vm, "Editor")
 
 
 def values(vm: Desktop) -> None:

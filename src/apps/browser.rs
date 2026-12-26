@@ -578,8 +578,13 @@ pub extern "C" fn run(argument: usize) {
         let bounds = window.canvas.bounds();
         // Uma vez por segundo vê se alguém mexeu no disco.
         let event = loop {
-            match window.wait(Some(1_000)) {
-                None if state.generation == files::generation() => {}
+            let pause = state.peek.as_ref().map_or(1_000, |peek| peek.pause().min(1_000));
+            match window.wait(Some(pause)) {
+                None if state.generation == files::generation() => {
+                    if state.peek.as_mut().is_some_and(Peek::roll) {
+                        state.draw(&mut window);
+                    }
+                }
                 event => break event,
             }
         };

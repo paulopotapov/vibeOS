@@ -139,7 +139,7 @@ fn app_for(path: &str) -> usize {
         Some((_, "bmp")) => PAINT,
         Some((_, "csv" | "tsv")) => SHEET,
         Some((_, "md")) => NOTES,
-        Some((_, "html" | "htm" | "png" | "jpg" | "jpeg" | "gif")) => INTERNET,
+        Some((_, "html" | "htm" | "png" | "jpg" | "jpeg" | "gif" | "webp")) => INTERNET,
         Some((_, "musica")) => MUSIC,
         Some((_, "wav")) => TERMINAL,
         _ => EDITOR,

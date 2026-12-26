@@ -31,6 +31,20 @@ def png(width: int, height: int, color: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size + b"\x08\2\0\0\0") + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
+def gif(size: int, colors: list[int], wait: int, forever: bool) -> bytes:
+    """Um quadrado que muda de cor de `wait` em `wait` centésimos."""
+    # Os pontos são todos o número zero; o 4 recomeça a lista de códigos e o 5 acaba.
+    codes = [4, 0, 0] * (size * size // 2) + [5]
+    bits = sum(code << 3 * at for at, code in enumerate(codes))
+    packed = bits.to_bytes(len(codes) * 3 // 8 + 1, "little")
+    blocks = b"".join(bytes([len(packed[at:at + 255])]) + packed[at:at + 255] for at in range(0, len(packed), 255))
+    side = size.to_bytes(2, "little")
+    frames = b"".join(
+        b"!\xf9\4\0" + wait.to_bytes(2, "little") + b"\0\0,\0\0\0\0" + side + side + b"\x81" + color.to_bytes(3, "big") + b"\0" * 9 + b"\2" + blocks + b"\0"
+        for color in colors)
+    return b"GIF89a" + side + side + b"\0\0\0" + (b"!\xff\x0bNETSCAPE2.0\3\1\0\0\0" if forever else b"") + frames + b";"
+
+
 PAGES = {
     "/": ("text/html; charset=utf-8", INDEX),
     "/pasta/dois.html": ("text/html", "<title>Dois</title><p><a href='../tres'>Três</a>"),
@@ -259,6 +273,39 @@ def run(qemu: str, image: str, folder: str) -> None:
         address("/ameixa.png")
         time.sleep(0.5)
         check("e uma do disco", plum(100 * 60)())
+
+        # Fotografias WebP, que têm de sair com os pontos certos, e imagens que se mexem.
+        samples = pathlib.Path(__file__).parent / "imagens"
+        photos = {"foto.webp": (97, 10), "foto-simples.webp": (90, 120), "exata.webp": (64, 260), "ecra.webp": (120, 340)}
+        PAGES.update({f"/{name}": ("image/webp", (samples / name).read_bytes()) for name in photos})
+        PAGES["/roda.gif"] = ("image/gif", gif(30, [0x9a1b2c, 0x1b9a2c, 0x2c1b9a], 12, True))
+        PAGES["/para.gif"] = ("image/gif", gif(30, [0x7b6a10, 0x107b6a], 20, False))
+        PAGES["/vivas"] = ("text/html", """<style>* { margin: 0 } img, i { position: absolute; left: 0 } i { left: 400px; top: 200px; width: 90px; height: 60px; background: url(roda.gif) }</style>
+            <picture><source type=image/avif srcset=nunca><source media="(min-width: 5000px)" srcset=nunca><source srcset="nunca.avif 900w, foto.webp 400w"><img src=nunca style="top: 10px"></picture>""" + "".join(f"<img src={name} style='top: {top}px'>" for name, (_, top) in list(photos.items())[1:]) + """
+            <img src=roda.gif style="left: 200px; top: 10px"><img src=para.gif style="left: 300px; top: 10px"><i></i>
+            <img src=roda.gif style="left: 200px; top: 60px; opacity: .8"><div style="position: absolute; left: 200px; top: 60px; width: 30px; height: 30px; background: #345678"></div>""")
+        went("uma página com fotografias WebP", "/ecra.webp", lambda: address(f"{home}/vivas"))
+
+        def looks_right(name: str) -> bool:
+            (width, top), dots, picture = photos[name], (samples / f"{name}.rgba").read_bytes(), vm.picture()
+            for row in range(len(dots) // 4 // width):
+                line = dots[row * width * 4:][:width * 4]
+                start = ((y + 46 + top + row) * picture.width + x) * 3
+                if picture.pixels[start:start + width * 3] != bytes(value for at, value in enumerate(line) if at % 4 < 3):
+                    return False
+            return True
+
+        for name in photos:
+            eventually(f"{name} sai com os pontos todos certos", lambda: looks_right(name))
+        check("e só se pede a versão que se vai usar", "/nunca" not in asked and "/nunca.avif" not in asked, str(asked))
+        turns = set()
+        eventually("um GIF anda sozinho", lambda: turns.add(vm.picture().at(x + 210, y + 46 + 20)) or turns >= {0x9a1b2c, 0x1b9a2c, 0x2c1b9a})
+        turns.clear()
+        eventually("e também num fundo", lambda: turns.add(vm.picture().at(x + 480, y + 46 + 250)) or turns >= {0x9a1b2c, 0x1b9a2c, 0x2c1b9a})
+        check("o que vem depois fica por cima dela", vm.picture().count(0x345678, (x + 200, y + 46 + 60, 30, 30)) == 900)
+        eventually("outro só dá uma volta, e fica na última", lambda: vm.picture().at(x + 310, y + 46 + 20) == 0x107b6a)
+        time.sleep(0.6)
+        check("e já não sai de lá", vm.picture().at(x + 310, y + 46 + 20) == 0x107b6a)
 
         # As folhas de estilo, uma dentro da outra, e o que elas pedem.
         PAGES["/vestida"] = ("text/html", "<link rel=stylesheet href=/estilos/uma.css><header>cimo</header><main>meio</main><aside></aside>")

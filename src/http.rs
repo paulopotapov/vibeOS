@@ -324,7 +324,7 @@ impl Request<'_> {
         let mut head = alloc::format!("{} {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: Mozilla/5.0 (vibeOS)\r\n", self.method, url.path, url.host);
         let after = if session.most > 0 { "keep-alive" } else { "close" };
         let usual = [
-            ("Accept", "text/html, text/plain, image/png, image/jpeg, image/gif, */*;q=0.1"),
+            ("Accept", "text/html, text/plain, image/png, image/jpeg, image/gif, image/webp, */*;q=0.1"),
             ("Accept-Language", "pt-PT, pt, en"),
             ("Connection", after),
         ];

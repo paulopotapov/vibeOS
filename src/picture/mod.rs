@@ -1,4 +1,4 @@
-//! Lê imagens: PNG, JPEG e GIF. As imagens vêm da internet, por isso tudo o que dizem
+//! Lê imagens: PNG, JPEG, GIF e WebP. As imagens vêm da internet, por isso tudo o que dizem
 //! é confirmado, e uma estragada dá `None` ou só a parte que se aproveita.
 
 use alloc::vec::Vec;
@@ -8,6 +8,8 @@ mod gif;
 pub mod inflate;
 mod jpeg;
 mod png;
+pub mod reel;
+mod webp;
 
 /// Cada ponto é 0xAARRGGBB; com A a zero não se vê.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +109,8 @@ pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
     match data {
         [0x89, b'P', b'N', b'G', ..] => png::decode(data, limit),
         [0xff, 0xd8, ..] => jpeg::decode(data, limit),
-        [b'G', b'I', b'F', b'8', ..] => gif::decode(data, limit),
+        [b'G', b'I', b'F', b'8', ..] => reel::first(data, limit),
+        [b'R', b'I', b'F', b'F', ..] => webp::decode(data, limit).or_else(|| reel::first(data, limit)),
         _ => None,
     }
 }

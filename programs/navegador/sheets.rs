@@ -23,6 +23,13 @@ type Key = (usize, i32, i32);
 #[derive(Default)]
 pub struct Ready(RefCell<BTreeMap<Key, Rc<Shown>>>);
 
+impl Ready {
+    /// Esta imagem vai deixar de existir, e o endereço dela pode ser de outra a seguir.
+    pub fn forget(&self, picture: &Rc<Image>) {
+        self.0.borrow_mut().retain(|(address, ..), _| *address != Rc::as_ptr(picture) as usize);
+    }
+}
+
 impl Place {
     /// O contrário de `show`.
     fn known(address: &str) -> Option<Self> {
@@ -36,7 +43,39 @@ impl Place {
 /// O navegador não lê os formatos mais novos.
 pub fn is_readable(link: &str) -> bool {
     let name = link.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    link.starts_with("data:") || ![".webp", ".avif", ".ico"].iter().any(|end| name.ends_with(end))
+    link.starts_with("data:") || ![".avif", ".ico"].iter().any(|end| name.ends_with(end))
+}
+
+/// Das várias versões de uma imagem que a página oferece em `srcset`, a que serve para esta
+/// largura: a mais pequena que chegue, ou então a maior.
+pub fn offered(set: &str, width: i32) -> Option<&str> {
+    let mut best: Option<(&str, f32)> = None;
+    for part in set.split(", ").flat_map(|part| part.split(",\n")) {
+        let mut words = part.trim().trim_end_matches(',').split_ascii_whitespace();
+        let Some(link) = words.next().filter(|link| is_readable(link)) else { continue };
+        // Os tamanhos vêm em pontos ("640w"), ou em vezes o tamanho normal ("2x").
+        let size = words.next().map_or(Some(1.0), |size| match size.strip_suffix('w') {
+            Some(dots) => dots.parse::<f32>().ok().map(|dots| dots / width.max(1) as f32),
+            None => size.strip_suffix('x')?.parse().ok(),
+        });
+        let Some(size) = size else { continue };
+        let is_better = best.is_none_or(|(_, other)| if size >= 1.0 { other < 1.0 || size < other } else { size > other });
+        if is_better {
+            best = Some((link, size));
+        }
+    }
+    best.map(|(link, _)| link)
+}
+
+/// Num `<picture>`, as versões que vêm antes da imagem e que servem para esta janela.
+pub fn sources<'a>(document: &'a Document, image: usize, view: &'a View) -> impl Iterator<Item = usize> + 'a {
+    let parent = document.nodes[image].parent;
+    let kids = parent.filter(|parent| document.nodes[*parent].name == "picture").map_or(&[][..], |parent| &document.nodes[parent].children);
+    kids.iter().copied().take_while(move |kid| *kid != image).filter(move |kid| {
+        let node = &document.nodes[*kid];
+        let kind = node.attribute("type").unwrap_or("").trim();
+        node.name == "source" && ["", "image/webp", "image/png", "image/apng", "image/jpeg", "image/gif", "image/svg+xml"].contains(&kind) && node.attribute("media").is_none_or(|wanted| css::media(wanted, view))
+    })
 }
 
 impl Page {
@@ -438,7 +477,10 @@ impl Browser {
             _ => None,
         };
         let used: usize = self.page.backdrops.values().flatten().map(|image| image.weight()).sum();
-        let image = data.and_then(|data| Image::read(&data, MAX_BACKDROP_DOTS.saturating_sub(used).max(1)));
+        let image = data.as_ref().and_then(|data| Image::read(data, MAX_BACKDROP_DOTS.saturating_sub(used).max(1)));
+        if let (Some(Image::Dots(_)), Some(data)) = (&image, &data) {
+            self.page.watch(data, &[], Some(address.clone()));
+        }
         self.page.backdrops.insert(address, image.map(Rc::new));
     }
 }

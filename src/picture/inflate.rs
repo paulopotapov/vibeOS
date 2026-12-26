@@ -2,46 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::bits::Codes;
-
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-    bits: u64,
-    count: u32,
-}
-
-impl Reader<'_> {
-    /// Depois do fim só há zeros. Quem passar muito disso está estragado.
-    fn fill(&mut self) {
-        while self.count <= 56 {
-            self.bits |= u64::from(self.data.get(self.at).copied().unwrap_or(0)) << self.count;
-            self.at += 1;
-            self.count += 8;
-        }
-    }
-
-    fn take(&mut self, count: u32) -> usize {
-        self.fill();
-        let value = self.bits & ((1 << count) - 1);
-        self.bits >>= count;
-        self.count -= count;
-        value as usize
-    }
-
-    fn symbol(&mut self, codes: &Codes) -> Option<usize> {
-        self.fill();
-        // Aqui os códigos vêm ao contrário do resto dos números.
-        let (symbol, len) = codes.find((self.bits as u16).reverse_bits())?;
-        self.bits >>= len;
-        self.count -= len;
-        Some(symbol.into())
-    }
-
-    fn is_past_the_end(&self) -> bool {
-        self.at > self.data.len() + 8
-    }
-}
+use super::bits::{Codes, Reader};
 
 /// Com o cabeçalho "zlib", como nas PNG.
 pub fn zlib(data: &[u8], limit: usize) -> Option<Vec<u8>> {
@@ -52,14 +13,14 @@ pub fn zlib(data: &[u8], limit: usize) -> Option<Vec<u8>> {
 
 /// Se os dados acabarem antes do tempo, devolve o que conseguiu.
 pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let mut reader = Reader { data, at: 0, bits: 0, count: 0 };
+    let mut reader = Reader::new(data);
     let mut out = Vec::new();
     loop {
         let last = reader.take(1) == 1;
         match reader.take(2) {
             0 => {
                 // Bytes tal e qual, a começar num byte certo.
-                reader.take(reader.count % 8);
+                reader.finish_byte();
                 let len = reader.take(16);
                 if reader.take(16) != len ^ 0xffff {
                     return None;

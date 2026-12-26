@@ -133,6 +133,26 @@ abrir /exemplos/jornal.html
 
 O botão Engrossar mostra que o mesmo ficheiro sabe desenhar letras finas, grossas e tudo o que há no meio. As duas letras do jornal estão ao lado dele, em `/exemplos/fraunces.woff2` e `/exemplos/caveat.woff2`: podes usá-las nas tuas páginas. Foram feitas por outras pessoas, que as deixam usar a toda a gente (`/exemplos/letras-licenca.txt`).
 
+## Fotografias e imagens que se mexem
+
+Quase todos os sites guardam as fotografias num formato chamado WebP, que ocupa menos. O navegador abre-o, e as imagens animadas mexem-se.
+
+![Uma noite na serra, com uma fogueira a arder, dentro do navegador](imagens/navegador-imagens.png)
+
+Para experimentar sem internet:
+
+```
+abrir /exemplos/acampamento.html
+```
+
+A serra é uma fotografia WebP, a luz do fogo é outra, meio transparente, e a fogueira é um GIF.
+
+- Abre fotografias PNG, JPEG, WebP e GIF. As animadas podem ser GIF, WebP ou PNG.
+- Uma imagem só se mexe enquanto se vê. Se deslizares a página e ela sair do ecrã, para, e o computador descansa.
+- Se um site tiver a mesma fotografia em vários tamanhos, só se pede a que serve para a tua janela.
+- Também se mexem nos Ficheiros, quando carregas em `Espaço` para as espreitar, e nos teus programas `.vibe`.
+- As fotografias AVIF ainda não abrem.
+
 ## Jogos e desenhos
 
 Muitos sites têm um sítio onde os programas deles pintam o que quiserem: um jogo, um gráfico, um quadro para desenhar. Aqui também funciona.
