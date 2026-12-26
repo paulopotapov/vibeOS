@@ -216,7 +216,7 @@ impl Browser {
         // O que um clique faz pode ser ao carregar, nas páginas sem programas, ou ao largar.
         let next = if self.pressed.is_some() { self.release_page(x, y) } else { pressed };
         // Ninguém fica a arrastar o rato.
-        (self.dragging, self.selecting, self.selection) = (None, false, None);
+        (self.dragging, self.selecting, self.selection, self.active) = (None, false, None, None);
         self.follow_up(next);
         Ok(())
     }

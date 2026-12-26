@@ -234,7 +234,7 @@ impl Browser {
         let (machine, bridge) = (&mut script.machine, script.bridge);
         let world = dom::world(machine);
         (world.width, world.height, world.size) = (self.window.width - SCROLL, self.window.height - BAR, self.size);
-        (world.hover, world.time) = (self.hover, system::time());
+        (world.hover, world.active, world.time) = (self.hover, self.active, system::time());
         world.address = full(&self.page.trail[self.page.step]);
         world.url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
         self.lend(world);
@@ -305,6 +305,7 @@ impl Browser {
             page.waiting.iter_mut().for_each(|(_, nodes)| nodes.retain(|node| !gone.contains(node)));
             page.document.recycle();
             self.hover = self.hover.filter(|node| !gone.contains(node));
+            self.active = self.active.filter(|node| !gone.contains(node));
         }
         self.seek_pictures();
         self.page.wants_sheets = true;

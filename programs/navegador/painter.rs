@@ -22,6 +22,7 @@ pub struct Painter<'a> {
     pub shows_numbers: bool,
     pub glow: Option<usize>,
     pub hover: Option<usize>,
+    pub active: Option<usize>,
     pub entry: &'a Entry,
 }
 

@@ -265,7 +265,6 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 ## O que ainda falta
 
 - Enviar ficheiros teus por um formulário.
-- As animações feitas só com JavaScript por um dos caminhos que os sites usam (`animate`): saltam logo para o fim.
 - As letras de línguas que se escrevem da direita para a esquerda, ou em que cada letra muda com a do lado, como o árabe.
 - Vídeo, músicas em OGG e AAC, e jogos em três dimensões.
 - Alguns sites muito grandes ou muito recentes podem não abrir bem.

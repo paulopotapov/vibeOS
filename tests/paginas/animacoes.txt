@@ -1,0 +1,88 @@
+a running true ida null 0 1 true true
+paused true
+0 0 0px 0 0 paused
+250 0.25 50px 0.25 0 paused
+999 0.999 200px 0.999 0 paused
+1000 1 200px 1 1 paused
+1500 0.5 100px 0.5 1 paused
+2000 1 100px null null paused
+-10 1 100px null null paused
+{"delay":0,"direction":"alternate","duration":1000,"easing":"linear","endDelay":0,"fill":"auto","iterationStart":0,"iterations":2} 2000 2000
+0.017 2150
+0.315 0.315
+0 0
+1 100px
+opacity: 1;
+idle null null 1
+composite=auto computedOffset=0 easing=linear offset=null opacity=0 | composite=auto computedOffset=1 easing=linear offset=null opacity=1
+composite=auto computedOffset=0 easing=ease marginLeft=1px offset=null opacity=0 | composite=auto computedOffset=0.5 easing=ease offset=null opacity=0.5 | composite=auto computedOffset=1 easing=ease marginLeft=2px offset=null opacity=1
+composite=auto computedOffset=0 easing=linear offset=0 opacity=0 | composite=auto computedOffset=0.8 easing=ease-in offset=0.8 opacity=0.5 | composite=auto computedOffset=1 easing=ease-out offset=null opacity=1
+composite=auto computedOffset=0 easing=linear offset=null opacity=0 | composite=auto computedOffset=0.35 easing=linear offset=null opacity=0.1 | composite=auto computedOffset=0.7 easing=linear offset=0.7 opacity=0.2 | composite=auto computedOffset=0.85 easing=linear offset=null opacity=0.4 | composite=auto computedOffset=1 easing=linear offset=null opacity=1
+composite=auto computedOffset=0 easing=steps(3, start) offset=null transform=none | composite=add computedOffset=1 easing=linear offset=null transform=scale(2)
+backgroundColor=red composite=auto computedOffset=1 cssFloat=left easing=linear offset=null
+true true --x=1 composite=auto computedOffset=0 easing=linear offset=null | --x=2 composite=auto computedOffset=1 easing=linear offset=null
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+sem erro
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+sem erro
+sem erro
+::before SyntaxError
+linear 0/0px 0.1/10px 0.25/25px 0.5/50px 0.76/76px 0.99/99px 1/100px
+ease 0/0px 0.095/9px 0.409/41px 0.802/80px 0.964/96px 1/100px 1/100px
+ease-in-out 0/0px 0.02/2px 0.129/13px 0.5/50px 0.881/88px 1/100px 1/100px
+cubic-bezier(0.3, -0.6, 0.7, 1.6) 0/0px -0.103/-10px 0/0px 0.5/50px 1.013/101px 1.019/102px 1/100px
+steps(4) 0/0px 0/0px 0.25/25px 0.5/50px 0.75/75px 0.75/75px 1/100px
+steps(4, start) 0.25/25px 0.25/25px 0.5/50px 0.75/75px 1/100px 1/100px 1/100px
+steps(4, jump-none) 0/0px 0/0px 0.333/33px 0.667/67px 1/100px 1/100px 1/100px
+steps(4, jump-both) 0.2/20px 0.2/20px 0.4/40px 0.6/60px 0.8/80px 0.8/80px 1/100px
+linear(0, 0.8 30%, 0.6, 1) 0/0px 0.267/27px 0.667/67px 0.686/69px 0.726/73px 0.989/99px 1/100px
+{"iterations":2.5} 0/0px 0.1/10px 0.7/70px 0/0px 0.5/50px 0.5/50px 0.5/50px
+{"iterationStart":0.5} 0.5/50px 0.6/60px 0.2/20px 0.5/50px 0.5/50px 0.5/50px 0.5/50px
+{"iterations":3,"direction":"alternate-reverse"} 1/100px 0.9/90px 0.3/30px 0/0px 0.5/50px 0.5/50px 0/0px
+{"iterations":0} 0/0px 0/0px 0/0px 0/0px 0/0px 0/0px 0/0px
+{"duration":0} 1/100px 1/100px 1/100px 1/100px 1/100px 1/100px 1/100px
+{"duration":0,"iterations":null} 1/100px 1/100px 1/100px 1/100px 1/100px 1/100px 1/100px
+{"delay":50} 0/0px 0/0px 0.2/20px 0.5/50px 1/100px 1/100px 1/100px
+{"delay":-50} 0.5/50px 0.6/60px 1/100px 1/100px 1/100px 1/100px 1/100px
+{"endDelay":-30} 0/0px 0.1/10px 0.7/70px 1/100px 1/100px 1/100px 1/100px
+{"fill":"none","delay":20} null/0px null/0px 0.5/50px 0.8/80px null/0px null/0px null/0px
+{"fill":"forwards","delay":20} null/0px null/0px 0.5/50px 0.8/80px 1/100px 1/100px 1/100px
+200px 2px 2 true
+15px paused
+100px 15px true
+100px
+true some running 1000 both true
+0.25 paused true
+0.5 finished
+1 0
+true width running 1000
+300px 0
+number true [object Animation]
+acabou true finished 100
+cancelada AbortError
+oncancel null
+onfinish finish 100 true true true
+ouviu
+pronta true false running true
+matrix(1, 0, 0, 1, 100, 0) finished
+1 running 100
+0 finished none
+2 running
+outra vez 100
+removed active persisted 0.6 1 2
+InvalidStateError InvalidStateError 1
+sem erro InvalidStateError
+0 1

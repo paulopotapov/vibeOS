@@ -108,6 +108,8 @@ mod saved;
 mod shapes;
 #[path = "navegador/speakers.rs"]
 mod speakers;
+#[path = "navegador/motion.rs"]
+mod motion;
 #[path = "navegador/studio.rs"]
 mod studio;
 #[path = "navegador/svg.rs"]
@@ -140,6 +142,7 @@ use painter::Painter;
 use picture::Picture;
 use popup::Popup;
 use reader::Numbers;
+use selector::Touch;
 use scripts::{Script, Trip};
 use sheets::{Image, Ready};
 use system::{abi, Connection, Window};
@@ -420,12 +423,14 @@ struct Browser {
     pointer: Option<(i32, i32)>,
     shape: u64,
     hover: Option<usize>,
+    /// A etiqueta em que se está a carregar.
+    active: Option<usize>,
     /// Falso se o rato ou a página mudaram de sítio desde a última vez que se viu.
     is_felt: bool,
     /// Quando é que as animações podem andar outra vez.
     next_move: u64,
-    /// Onde estavam o cursor e o rato quando se arrumou a página.
-    felt: (Option<usize>, Option<usize>),
+    /// O que `touched` dizia quando se arrumou a página.
+    felt: Touch,
     closed: bool,
     /// O que se vê já não é o que está na janela.
     is_old: bool,
@@ -657,9 +662,10 @@ impl Browser {
             pointer: None,
             shape: abi::POINTER_ARROW,
             hover: None,
+            active: None,
             is_felt: true,
             next_move: 0,
-            felt: (None, None),
+            felt: Touch::default(),
             closed: false,
             is_old: true,
             wet: None,
@@ -693,7 +699,7 @@ impl Browser {
         document.complete(0);
         let mut page = Page::new(place, document);
         self.load_sheets(&mut page);
-        page.arrange(self.view(), (None, None));
+        page.arrange(self.view(), Touch::default());
         page
     }
 
@@ -819,14 +825,14 @@ impl Browser {
         self.scroll_by(0);
     }
 
-    /// Onde estão o cursor e o rato.
-    fn touched(&self) -> (Option<usize>, Option<usize>) {
-        (if let Focus::Field(node) = self.focus { Some(node) } else { None }, self.hover)
+    /// Onde estão o cursor, o rato e o botão dele.
+    fn touched(&self) -> Touch {
+        [if let Focus::Field(node) = self.focus { Some(node) } else { None }, self.hover, self.active]
     }
 
     /// A página é outra: o que estava debaixo do rato já não existe.
     fn lift_pointer(&mut self) {
-        (self.hover, self.felt, self.is_felt, self.pressed) = (None, (None, None), false, None);
+        (self.hover, self.active, self.felt, self.is_felt, self.pressed) = (None, None, Touch::default(), false, None);
         (self.entry, self.popup) = (Entry::default(), None);
     }
 
@@ -909,7 +915,7 @@ impl Browser {
         let document = &self.page.document;
         let around = |node: Option<usize>| core::iter::successors(node, |node| document.nodes[*node].parent).collect::<Vec<_>>();
         let mut changed = Vec::new();
-        for (old, new) in [(old.0, new.0), (old.1, new.1)] {
+        for (old, new) in old.into_iter().zip(new) {
             let (old, new) = (around(old), around(new));
             changed.extend(old.iter().filter(|node| !new.contains(node)));
             changed.extend(new.iter().filter(|node| !old.contains(node)));
@@ -996,7 +1002,7 @@ impl Browser {
     }
 
     fn painter(&self) -> Painter<'_> {
-        Painter { window: Board::screen(&self.window), page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node), hover: self.hover, entry: &self.entry }
+        Painter { window: Board::screen(&self.window), page: &self.page, focus: self.focus, line: &self.line, search: &self.search, selection: self.selection.map(Selection::sorted), shows_numbers: self.shows_numbers, glow: self.glow.map(|(node, _)| node), hover: self.hover, active: self.active, entry: &self.entry }
     }
 
     /// Pinta só este bocado da folha. Falso se houver algo por cima dela, e tiver de ser tudo.
@@ -1440,6 +1446,7 @@ impl Browser {
             }
         }
         self.selection = None;
+        self.active = self.hover;
         if self.page.script.is_some() {
             return self.press_page(x, y);
         }
@@ -1738,7 +1745,7 @@ impl Browser {
             self.report();
             self.sound();
             self.save(false);
-            if self.touched().0 != self.felt.0 {
+            if [self.touched()[0], self.touched()[2]] != [self.felt[0], self.felt[2]] {
                 self.restyle();
             }
             // Só se desenha quando já não há nada à espera: quem escreve depressa não
@@ -1824,7 +1831,7 @@ impl Browser {
                 }
                 abi::EVENT_CHOSEN => self.chosen(a as usize),
                 abi::EVENT_RELEASE => {
-                    (self.dragging, self.selecting) = (None, false);
+                    (self.dragging, self.selecting, self.active) = (None, false, None);
                     self.drop_entry();
                     self.release_page(a, b)
                 }

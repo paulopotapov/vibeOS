@@ -16,6 +16,9 @@ const MAX_OPTIONS: usize = 12;
 /// Quantas letras de um nome se dizem.
 const MAX_NAME: usize = 60;
 
+/// Até que tamanho um fundo sem nada escrito nem nome pode ser um botão.
+const MAX_ICON: i32 = 96;
+
 /// Quantas letras à volta de uma coisa servem para a reconhecer.
 const MAX_AROUND: usize = 160;
 
@@ -30,6 +33,8 @@ pub struct Numbers {
     last: u32,
     /// O que não é ligação nem campo mas também ouve cliques.
     clickable: BTreeSet<usize>,
+    /// Dessas e das ligações, as que são só um fundo pintado, sem nada escrito nem desenhado.
+    bare: BTreeSet<usize>,
 }
 
 struct Given {
@@ -74,6 +79,16 @@ impl Numbers {
         // Quem ouve por tudo o que tem lá dentro não é um botão: os botões são os de dentro.
         let is_outer = |node: &usize| document.inside(*node).into_iter().skip(1).any(|inner| is_usual(inner) || found.contains(&inner));
         self.clickable = found.iter().copied().filter(|node| !is_outer(node)).collect();
+        self.bare.clear();
+        let full: BTreeSet<usize> = layout.items.iter().filter_map(|item| self.target(document, item)).collect();
+        for item in layout.items.iter().filter(|item| matches!(item.kind, Kind::Fill(_) | Kind::Panel(_)) && item.w > 0 && item.h > 0) {
+            let mut around = core::iter::successors(Some(item.source), |node| document.nodes[*node].parent);
+            let Some(node) = around.find(|node| self.clickable.contains(node) || is_link(document, *node)).filter(|node| !full.contains(node)) else { continue };
+            // Um fundo grande e sem nome costuma ser só o que tapa a página atrás de uma janela.
+            if item.w <= MAX_ICON && item.h <= MAX_ICON || hint(document, node).is_some() {
+                self.bare.insert(node);
+            }
+        }
         let mut visible: Vec<usize> = Vec::new();
         let mut seen = BTreeSet::new();
         visible.extend(layout.items.iter().filter_map(|item| self.target(document, item)).filter(|node| seen.insert(*node)));
@@ -105,6 +120,9 @@ impl Numbers {
     /// A coisa de que este bocado da página faz parte.
     fn target(&self, document: &Document, item: &Item) -> Option<usize> {
         match item.kind {
+            Kind::Fill(_) | Kind::Panel(_) if !self.bare.is_empty() => {
+                return core::iter::successors(Some(item.source), |node| document.nodes[*node].parent).find(|node| self.bare.contains(node));
+            }
             Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Fill(_) | Kind::Panel(_) | Kind::Dot(_) => return None,
             // As barras que se enchem sozinhas não se usam.
             Kind::Field(_) => return item.node.filter(|node| page::field(document, *node).is_some_and(Field::is_live)),
@@ -295,6 +313,7 @@ pub fn read(document: &Document, values: &Values, layout: &Layout, numbers: &Num
             Kind::Text { text, .. } => text.to_string(),
             Kind::Dot(_) => String::from("-"),
             Kind::Field(_) => String::new(),
+            Kind::Fill(_) | Kind::Panel(_) if node.is_some() => String::new(),
             Kind::Fill(_) | Kind::Panel(_) | Kind::Anchor | Kind::Gap(_) | Kind::Bend(_) | Kind::Round(_) | Kind::Picture(_) => continue,
         };
         let is_list = matches!(item.kind, Kind::Dot(_)) && out.rsplit('\n').next().is_some_and(|line| line.starts_with("- "));

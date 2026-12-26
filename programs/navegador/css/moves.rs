@@ -12,16 +12,24 @@ use super::turn::{self, Step};
 use super::values::{mix, parts, words, Color, Length};
 use super::veil::Veil;
 
+fn floor(value: f32) -> f32 {
+    let whole = value as i32 as f32;
+    if whole > value { whole - 1.0 } else { whole }
+}
+
 /// A que velocidade se vai do princípio ao fim.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ease {
     Curve([f32; 4]),
-    /// Aos saltos. Verdadeiro se o primeiro é logo no princípio.
-    Steps(u32, bool),
+    /// Aos saltos: em quantos bocados se parte o tempo, se o primeiro salto é logo no princípio,
+    /// e quantos saltos são precisos para lá chegar.
+    Steps(u32, bool, u32),
+    /// A direito, de sítio em sítio: a que altura do tempo, e quanto já se andou.
+    Points(Rc<[(f32, f32)]>),
 }
 
 impl Ease {
-    const LINEAR: Self = Ease::Curve([0.0, 0.0, 1.0, 1.0]);
+    pub const LINEAR: Self = Ease::Curve([0.0, 0.0, 1.0, 1.0]);
     const USUAL: Self = Ease::Curve([0.25, 0.1, 0.25, 1.0]);
 
     pub fn read(text: &str) -> Option<Self> {
@@ -31,36 +39,95 @@ impl Ease {
             "ease-in" => Ease::Curve([0.42, 0.0, 1.0, 1.0]),
             "ease-out" => Ease::Curve([0.0, 0.0, 0.58, 1.0]),
             "ease-in-out" => Ease::Curve([0.42, 0.0, 0.58, 1.0]),
-            "step-start" => Ease::Steps(1, true),
-            "step-end" => Ease::Steps(1, false),
+            "step-start" => Ease::Steps(1, true, 1),
+            "step-end" => Ease::Steps(1, false, 1),
             _ => match super::values::function(text)? {
                 ("cubic-bezier", inside) => {
                     let all: Vec<f32> = parts(inside, b',').into_iter().filter_map(|part| part.trim().parse().ok()).collect();
                     let [x1, y1, x2, y2] = <[f32; 4]>::try_from(all).ok()?;
-                    Ease::Curve([x1.clamp(0.0, 1.0), y1, x2.clamp(0.0, 1.0), y2])
+                    if !(0.0..=1.0).contains(&x1) || !(0.0..=1.0).contains(&x2) {
+                        return None;
+                    }
+                    Ease::Curve([x1, y1, x2, y2])
                 }
                 ("steps", inside) => {
                     let (count, way) = inside.split_once(',').unwrap_or((inside, "end"));
-                    Ease::Steps(count.trim().parse().ok().filter(|count| *count > 0)?, matches!(way.trim(), "start" | "jump-start" | "jump-both"))
+                    let count: u32 = count.trim().parse().ok().filter(|count| *count > 0)?;
+                    match way.trim() {
+                        "end" | "jump-end" => Ease::Steps(count, false, count),
+                        "start" | "jump-start" => Ease::Steps(count, true, count),
+                        "jump-both" => Ease::Steps(count, true, count.checked_add(1)?),
+                        "jump-none" => Ease::Steps(count, false, count.checked_sub(1).filter(|count| *count > 0)?),
+                        _ => return None,
+                    }
                 }
-                // Uma lista de sítios por onde passa: vai a direito.
-                ("linear", _) => Ease::LINEAR,
+                ("linear", inside) => Ease::points(inside)?,
                 _ => return None,
             },
         })
     }
 
-    /// Quanto já se andou, se já passou esta parte do tempo.
-    pub fn at(self, part: f32) -> f32 {
+    /// O que está dentro de `linear(...)`: cada sítio diz quanto se andou e, se quiser, a que
+    /// alturas do tempo. As que faltam ficam a meio das outras.
+    fn points(text: &str) -> Option<Self> {
+        let mut all: Vec<(Option<f32>, f32)> = Vec::new();
+        for one in parts(text, b',') {
+            let (mut value, mut places) = (None, Vec::new());
+            for word in words(one.trim()) {
+                match word.strip_suffix('%') {
+                    Some(place) => places.push(place.parse::<f32>().ok()? / 100.0),
+                    None if value.is_none() => value = Some(word.parse::<f32>().ok()?),
+                    None => return None,
+                }
+            }
+            let value = value.filter(|value| value.is_finite() && places.len() <= 2)?;
+            all.push((places.first().copied(), value));
+            all.extend(places.get(1).map(|place| (Some(*place), value)));
+        }
+        if all.len() < 2 {
+            return None;
+        }
+        let last = all.len() - 1;
+        all[0].0 = all[0].0.or(Some(0.0));
+        all[last].0 = all[last].0.or(Some(1.0));
+        let mut points: Vec<(f32, f32)> = Vec::new();
+        for at in 0..all.len() {
+            let before = points.last().copied();
+            let least = |place: f32| before.map_or(place, |(before, _)| place.max(before));
+            let place = all[at].0.map(least).unwrap_or_else(|| {
+                let next = (at..all.len()).find(|next| all[*next].0.is_some()).unwrap_or(last);
+                let (from, to) = (least(0.0), least(all[next].0.unwrap_or(1.0)));
+                from + (to - from) / (next - at + 1) as f32
+            });
+            points.push((place, all[at].1));
+        }
+        Some(Ease::Points(points.into()))
+    }
+
+    /// Quanto já se andou, se já passou esta parte do tempo. Antes do princípio e depois do fim
+    /// continua-se pelo mesmo caminho.
+    pub fn at(&self, part: f32) -> f32 {
         let [x1, y1, x2, y2] = match self {
-            Ease::Curve(points) => points,
-            Ease::Steps(count, is_early) => {
-                let step = (part * count as f32) as u32 + u32::from(is_early);
-                return step.min(count) as f32 / count as f32;
+            Ease::Curve(points) => *points,
+            Ease::Steps(count, is_early, jumps) => {
+                let step = floor(part * *count as f32) + if *is_early { 1.0 } else { 0.0 };
+                let least = if part < 0.0 { step } else { step.max(0.0) };
+                return if part <= 1.0 { least.min(*jumps as f32) } else { least } / *jumps as f32;
+            }
+            Ease::Points(points) => {
+                let after = points.iter().position(|(place, _)| *place > part).unwrap_or(points.len() - 1).max(1);
+                let ((from, a), (to, b)) = (points[after - 1], points[after]);
+                return if to > from { a + (b - a) * (part - from) / (to - from) } else { b };
             }
         };
-        if (x1, x2) == (y1, y2) || part <= 0.0 || part >= 1.0 {
-            return part.clamp(0.0, 1.0);
+        if (x1, x2) == (y1, y2) {
+            return part;
+        }
+        if part <= 0.0 {
+            return if x1 > 0.0 { part * y1 / x1 } else if y1 == 0.0 && x2 > 0.0 { part * y2 / x2 } else { 0.0 };
+        }
+        if part >= 1.0 {
+            return 1.0 + if x2 < 1.0 { (part - 1.0) * (1.0 - y2) / (1.0 - x2) } else if y2 == 1.0 && x1 < 1.0 { (part - 1.0) * (1.0 - y1) / (1.0 - x1) } else { 0.0 };
         }
         let curve = |a: f32, b: f32, t: f32| 3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t;
         // A curva sobe sempre: procura-se ao meio o sítio que dá este tempo.
@@ -110,8 +177,8 @@ impl Default for Motion {
     }
 }
 
-fn round<T: Copy>(all: &[T], at: usize) -> T {
-    all[at % all.len()]
+fn round<T: Clone>(all: &[T], at: usize) -> T {
+    all[at % all.len()].clone()
 }
 
 /// Um tempo, em milésimos.
@@ -178,7 +245,6 @@ impl Motion {
                 core::mem::swap(&mut self.eases[0], &mut new.eases[0]);
             }
             "animation" => {
-                let own = Motion::default();
                 (self.names, self.counts, self.ways, self.fills, self.is_paused) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 (self.times[1], self.waits[1], self.eases[1]) = (Vec::new(), Vec::new(), Vec::new());
                 for one in all {
@@ -203,7 +269,7 @@ impl Motion {
                     self.names.push(name.unwrap_or("none").trim_matches(['"', '\'']).into());
                     self.times[1].push(times.first().copied().unwrap_or(0.0));
                     self.waits[1].push(times.get(1).copied().unwrap_or(0.0));
-                    self.eases[1].push(ease.unwrap_or(own.eases[1][0]));
+                    self.eases[1].push(ease.unwrap_or(Ease::USUAL));
                     self.counts.push(many.unwrap_or(1.0));
                     self.ways.push(ways.unwrap_or_default());
                     self.fills.push(fills.unwrap_or_default());
@@ -246,7 +312,7 @@ impl Motion {
             for group in groups(name) {
                 // Se se disser duas vezes, vale a última.
                 found.retain(|(other, ..)| other != group);
-                found.push((group, own.0, own.1, own.2));
+                found.push((group, own.0, own.1, own.2.clone()));
             }
         }
         found.retain(|(_, time, wait, _)| time + wait > 0.0);
@@ -495,6 +561,134 @@ impl Run {
     }
 }
 
+/// Os passos que um programa escreveu para uma animação: a que altura, a que velocidade se sai
+/// dali, e o que fica diferente.
+pub struct Frames(pub Vec<(f32, Ease, Vec<(String, String)>)>);
+
+/// De onde vêm os passos: do nome de um `@keyframes`, ou de um programa.
+pub enum Source<'a> {
+    Named(&'a str),
+    Written(&'a Frames),
+}
+
+/// Como corre uma animação pedida por um programa, em milésimos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timing {
+    pub wait: f64,
+    pub rest: f64,
+    pub time: f64,
+    pub count: f64,
+    /// Em que vez começa: 0.5 é a meio da primeira.
+    pub from: f64,
+    /// Se a primeira vez vai ao contrário, e se as vezes seguintes trocam.
+    pub way: (bool, bool),
+    /// Se conta antes de começar, e se fica depois de acabar.
+    pub fill: (bool, bool),
+    pub ease: Ease,
+}
+
+/// Em que ponto vai uma animação.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    /// Negativo se ainda não começou, positivo se já acabou.
+    pub phase: i8,
+    /// Que parte dos passos já andou. Nada se nesta altura não conta.
+    pub part: Option<f64>,
+    /// Em que vez vai.
+    pub turn: f64,
+}
+
+impl Timing {
+    pub fn read(way: &str, fills: &str, ease: &str) -> Option<Self> {
+        let ease = Ease::read(ease)?;
+        Some(Timing { wait: 0.0, rest: 0.0, time: 0.0, count: 1.0, from: 0.0, way: self::way(way)?, fill: fill(fills)?, ease })
+    }
+
+    /// Quanto dura a parte em que se mexe.
+    fn active(&self) -> f64 {
+        if self.time <= 0.0 || self.count <= 0.0 { 0.0 } else { self.time * self.count }
+    }
+
+    /// Quanto dura ao todo, com as esperas.
+    fn end(&self) -> f64 {
+        (self.wait + self.active() + self.rest).max(0.0)
+    }
+
+    /// Onde vai, quando o relógio dela marca `at`. `is_back` é se ele anda para trás.
+    pub fn place(&self, at: f64, is_back: bool) -> Spot {
+        let active = self.active();
+        let end = self.end();
+        let (first, last) = (self.wait.max(0.0).min(end), (self.wait + active).max(0.0).min(end));
+        let phase = if at < first || is_back && at == first { -1 } else if at > last || !is_back && at == last { 1 } else { 0 };
+        let passed = match phase {
+            -1 if self.fill.0 => (at - self.wait).max(0.0),
+            1 if self.fill.1 => (at - self.wait).min(active).max(0.0),
+            0 => at - self.wait,
+            _ => return Spot { phase, part: None, turn: 0.0 },
+        };
+        let turns = self.from + if self.time > 0.0 { passed / self.time } else if phase < 0 { 0.0 } else { self.count };
+        // Uma volta inteira acaba no fim dela, e não no princípio da seguinte.
+        let whole = if turns.is_finite() { turns as u64 as f64 } else { turns };
+        let part = if turns.is_finite() { turns - whole } else { self.from - self.from as u64 as f64 };
+        let is_full = part == 0.0 && phase >= 0 && passed == active && self.count > 0.0;
+        let (part, turn) = if is_full { (1.0, if turns.is_finite() { whole - 1.0 } else { turns }) } else { (part, whole) };
+        let is_odd = turn.is_finite() && turn as u64 % 2 == 1;
+        let part = if self.way.0 != (self.way.1 && is_odd) { 1.0 - part } else { part };
+        let part = if self.ease == Ease::LINEAR { part } else { f64::from(self.ease.at(part as f32)) };
+        Spot { phase, part: Some(part), turn }
+    }
+}
+
+/// Uma animação pedida por um programa. Quem manda no relógio dela é ele.
+#[derive(Clone)]
+pub struct Act {
+    id: u32,
+    frames: Rc<Frames>,
+    timing: Timing,
+    /// O relógio dela marcava `at` quando o do navegador marcava `since`, e anda a este passo.
+    at: f64,
+    since: u64,
+    rate: f64,
+    tracks: Vec<Track>,
+    /// Onde ia da última vez que se pintou.
+    seen: Option<Option<f64>>,
+    /// Um programa mexeu-lhe depois disso.
+    is_fresh: bool,
+}
+
+impl Act {
+    fn at(&self, time: u64) -> f64 {
+        if self.rate == 0.0 { self.at } else { self.at + (time as f64 - self.since as f64) * self.rate }
+    }
+
+    /// A que acaba fica onde está até o programa dela saber: se ele a quiser tirar da página, não
+    /// se chega a ver tudo de volta ao princípio.
+    fn spot(&self, time: u64) -> Spot {
+        let (at, is_back) = (self.at(time), self.rate < 0.0);
+        if self.rate > 0.0 && at >= self.timing.end() || is_back && at <= 0.0 {
+            return Timing { fill: (true, true), ..self.timing.clone() }.place(at, is_back);
+        }
+        self.timing.place(at, is_back)
+    }
+
+    /// Quanto falta para ser preciso pintá-la outra vez. Nada se vai ficar como está.
+    fn next(&self, time: u64) -> Option<f32> {
+        let (at, spot) = (self.at(time), self.spot(time));
+        if self.seen != Some(spot.part) {
+            return Some(0.0);
+        }
+        let (first, last) = (self.timing.wait, self.timing.wait + self.timing.active());
+        let left = match spot.phase {
+            _ if self.rate == 0.0 => return None,
+            0 => 0.0,
+            -1 if self.rate > 0.0 => (first - at) / self.rate,
+            1 if self.rate < 0.0 => (last - at) / self.rate,
+            _ => return None,
+        };
+        Some(left as f32)
+    }
+}
+
 #[derive(Clone)]
 struct Play {
     name: Rc<str>,
@@ -504,6 +698,19 @@ struct Play {
     tracks: Vec<Track>,
     has_begun: bool,
     is_over: bool,
+    /// Quem manda nela já não é a folha de estilo, é um programa.
+    is_led: bool,
+}
+
+/// O que um programa pode saber de uma mudança ou animação da folha de estilo.
+pub struct Known {
+    pub part: u8,
+    pub is_animation: bool,
+    pub name: Rc<str>,
+    /// Há quanto tempo anda, a contar com a espera.
+    pub at: f64,
+    pub is_held: bool,
+    pub timing: Timing,
 }
 
 /// Uma coisa que se mexe ou se pode mexer.
@@ -533,7 +740,10 @@ pub struct Told {
 #[derive(Clone, Default)]
 pub struct Moves {
     all: BTreeMap<(usize, u8), Moving>,
+    /// O que os programas pedem, por ordem: os últimos ganham aos primeiros.
+    acts: BTreeMap<(usize, u8), Vec<Act>>,
     turn: u32,
+    time: u64,
     /// Quando começou a contar: os milésimos de muitos dias não cabem bem num número destes.
     start: Option<u64>,
     now: f32,
@@ -552,6 +762,7 @@ impl Moves {
     fn tick(&mut self, time: u64) {
         let start = *self.start.get_or_insert(time);
         self.now = time.saturating_sub(start) as f32;
+        self.time = time;
     }
 
     /// Acabou a volta: o que não se encontrou já não está na página.
@@ -564,18 +775,111 @@ impl Moves {
     }
 
     pub fn forget(&mut self, node: usize) {
-        (0..3).for_each(|part| _ = self.all.remove(&(node, part)));
+        for part in 0..3 {
+            self.all.remove(&(node, part));
+            self.acts.remove(&(node, part));
+        }
+    }
+
+    /// Um programa pede uma animação, ou muda os passos de uma que já pediu. O relógio dela marca
+    /// `at` agora, e anda a este passo.
+    pub fn perform(&mut self, key: (usize, u8), id: u32, frames: Frames, timing: Timing, (at, rate): (f64, f64), time: u64) {
+        let all = self.acts.entry(key).or_default();
+        let place = all.iter().position(|act| act.id >= id).unwrap_or(all.len());
+        let is_known = all.get(place).is_some_and(|act| act.id == id);
+        let act = Act { id, frames: Rc::new(frames), timing, at, since: time, rate, tracks: Vec::new(), seen: None, is_fresh: true };
+        if is_known {
+            all[place] = act;
+        } else {
+            all.insert(place, act);
+        }
+    }
+
+    /// Só muda o relógio ou a maneira de correr de uma animação: os passos são os mesmos.
+    pub fn steer(&mut self, id: u32, timing: Timing, (at, rate): (f64, f64), time: u64) {
+        let Some(act) = self.acts.values_mut().flatten().find(|act| act.id == id) else { return };
+        act.is_fresh |= act.timing != timing || act.at(time) != at;
+        (act.timing, act.at, act.since, act.rate) = (timing, at, time, rate);
+        // A que para fica logo no sítio certo, mesmo que ainda não se tenha pintado aí.
+        act.is_fresh |= rate == 0.0 && act.seen != Some(act.spot(time).part);
+    }
+
+    /// Esta animação já não conta. Verdadeiro se ainda se via alguma coisa dela.
+    pub fn retire(&mut self, id: u32) -> bool {
+        let Some((key, all)) = self.acts.iter_mut().find(|(_, all)| all.iter().any(|act| act.id == id)) else { return false };
+        let key = *key;
+        let was_seen = all.iter().any(|act| act.id == id && act.seen.is_some_and(|seen| seen.is_some()));
+        all.retain(|act| act.id != id);
+        if all.is_empty() {
+            self.acts.remove(&key);
+        }
+        was_seen
+    }
+
+    /// Um programa mexeu numa animação que já estava pintada, e ainda não se vê.
+    pub fn is_behind(&self) -> bool {
+        self.acts.iter().any(|(key, acts)| self.all.contains_key(key) && acts.iter().any(|act| act.is_fresh))
+    }
+
+    pub fn has(&self, node: usize) -> bool {
+        self.all.range((node, 0)..(node, 3)).next().is_some()
+    }
+
+    /// O que a folha de estilo pôs a mexer neste nó.
+    pub fn known(&self, node: usize) -> Vec<Known> {
+        let mut found = Vec::new();
+        for (key, one) in self.all.range((node, 0)..(node, 3)) {
+            for run in &one.runs {
+                let timing = Timing { wait: 0.0, rest: 0.0, time: f64::from(run.time), count: 1.0, from: 0.0, way: (false, false), fill: (true, false), ease: run.ease.clone() };
+                found.push(Known { part: key.1, is_animation: false, name: run.group.into(), at: f64::from(self.now - run.since), is_held: false, timing });
+            }
+            let Some(motion) = one.aim.motion.as_deref() else { continue };
+            for (at, play) in one.plays.iter().enumerate().filter(|(_, play)| !play.tracks.is_empty()) {
+                let fill = round(&motion.fills, at);
+                if play.is_over && !fill.1 {
+                    continue;
+                }
+                let timing = Timing { wait: f64::from(round(&motion.waits[1], at)), rest: 0.0, time: f64::from(round(&motion.times[1], at)), count: f64::from(round(&motion.counts, at)), from: 0.0, way: round(&motion.ways, at), fill, ease: round(&motion.eases[1], at) };
+                found.push(Known { part: key.1, is_animation: true, name: play.name.clone(), at: f64::from(play.held.unwrap_or(self.now) - play.since), is_held: play.held.is_some(), timing });
+            }
+        }
+        found
+    }
+
+    /// Um programa pega numa coisa posta a mexer pela folha de estilo: acerta-lhe o relógio, ou
+    /// acaba com ela.
+    pub fn wind(&mut self, key: (usize, u8), name: &str, at: Option<f64>, is_held: bool) {
+        let now = self.now;
+        let Some(one) = self.all.get_mut(&key) else { return };
+        if let Some(play) = one.plays.iter_mut().find(|play| &*play.name == name) {
+            play.is_led = true;
+            match at {
+                Some(at) => (play.since, play.held, play.is_over) = (now - at as f32, is_held.then_some(now), false),
+                None => (play.tracks, play.is_over) = (Vec::new(), true),
+            }
+        } else if let Some(at) = one.runs.iter().position(|run| run.group == name) {
+            one.runs.remove(at);
+        }
     }
 
     /// A página quer que isto esteja assim. Devolve como está agora, a caminho disso.
-    pub fn aim(&mut self, key: (usize, u8), aim: &Rc<Look>, tracks: &dyn Fn(&str, &Look) -> Vec<Track>) -> Rc<Look> {
+    pub fn aim(&mut self, key: (usize, u8), aim: &Rc<Look>, tracks: &dyn Fn(Source, &Look) -> Vec<Track>) -> Rc<Look> {
         let (now, turn, is_still) = (self.now, self.turn, self.is_still);
         let motion = aim.motion.as_deref();
+        let mut none = Vec::new();
+        let acts = self.acts.get_mut(&key).unwrap_or(&mut none);
+        for act in acts.iter_mut() {
+            act.tracks = tracks(Source::Written(&act.frames), aim);
+        }
         let Some(one) = self.all.get_mut(&key) else {
-            let Some(motion) = motion else { return aim.clone() };
+            if motion.is_none() && acts.is_empty() {
+                return aim.clone();
+            }
             let mut one = Moving { aim: aim.clone(), shown: aim.clone(), runs: Vec::new(), plays: Vec::new(), turn };
-            one.start_plays(motion, now, tracks);
-            one.shown = one.look(now, is_still);
+            if let Some(motion) = motion {
+                one.start_plays(motion, now, tracks);
+            }
+            one.shown = one.look(now, is_still, acts, self.time);
             let shown = one.shown.clone();
             self.all.insert(key, one);
             return shown;
@@ -602,7 +906,7 @@ impl Moves {
                     }
                     continue;
                 }
-                let run = Run { group, since: now + if *wait < 0.0 { wait * share } else { *wait }, time: time * share, ease: *ease, share, from: before };
+                let run = Run { group, since: now + if *wait < 0.0 { wait * share } else { *wait }, time: time * share, ease: ease.clone(), share, from: before };
                 match old {
                     Some(at) => one.runs[at] = run,
                     None => one.runs.push(run),
@@ -618,9 +922,9 @@ impl Moves {
             Some(motion) => one.start_plays(motion, now, tracks),
             None => one.plays.clear(),
         }
-        one.shown = one.look(now, is_still);
+        one.shown = one.look(now, is_still, acts, self.time);
         let shown = one.shown.clone();
-        if motion.is_none() {
+        if motion.is_none() && acts.is_empty() {
             self.all.remove(&key);
         }
         shown
@@ -632,11 +936,14 @@ impl Moves {
         let now = self.now;
         let mut found = Vec::new();
         for (key, one) in &mut self.all {
-            if one.runs.is_empty() && one.plays.iter().all(|play| play.is_over || play.held.is_some()) {
+            let mut none = Vec::new();
+            let acts = self.acts.get_mut(key).unwrap_or(&mut none);
+            let is_idle = acts.iter().all(|act| act.next(time) != Some(0.0) && !act.is_fresh);
+            if one.runs.is_empty() && is_idle && one.plays.iter().all(|play| play.is_over || play.held.is_some()) {
                 continue;
             }
             let tell = |event: &'static str, name: &str, time: f32| Told { node: key.0, part: key.1, event, name: name.into(), time: time / 1000.0 };
-            let shown = one.look(now, false);
+            let shown = one.look(now, false, acts, time);
             for run in one.runs.iter().filter(|run| run.part(now) >= 1.0) {
                 self.told.push(tell("transitionend", run.group, run.time));
             }
@@ -665,7 +972,8 @@ impl Moves {
 
     /// As etiquetas que podem estar a mexer-se.
     pub fn movers(&self) -> impl Iterator<Item = usize> + '_ {
-        self.all.iter().filter(|(_, one)| !one.runs.is_empty() || one.plays.iter().any(|play| !play.is_over && play.held.is_none())).map(|(key, _)| key.0)
+        let is_acting = |key| self.acts.get(key).is_some_and(|acts| acts.iter().any(|act| act.next(self.time).is_some()));
+        self.all.iter().filter(move |(key, one)| !one.runs.is_empty() || one.plays.iter().any(|play| !play.is_over && play.held.is_none()) || is_acting(key)).map(|(key, _)| key.0)
     }
 
     /// Quanto falta para haver alguma coisa a mexer-se. Nada se estiver tudo parado.
@@ -676,19 +984,28 @@ impl Moves {
             let waiting = move |(at, play): (usize, &Play)| (!play.is_over && play.held.is_none() && !play.tracks.is_empty()).then(|| play.since + round(&motion.waits[1], at) - now);
             one.plays.iter().enumerate().filter_map(waiting)
         });
-        runs.chain(plays).reduce(f32::min).map(|left| left.max(0.0) as u64)
+        let acts = self.acts.iter().filter(|(key, _)| self.all.contains_key(key)).flat_map(|(_, acts)| acts).filter_map(|act| act.next(time));
+        runs.chain(plays).chain(acts).reduce(f32::min).map(|left| left.max(0.0) as u64)
     }
 }
 
 impl Moving {
-    fn start_plays(&mut self, motion: &Motion, now: f32, tracks: &dyn Fn(&str, &Look) -> Vec<Track>) {
+    fn start_plays(&mut self, motion: &Motion, now: f32, tracks: &dyn Fn(Source, &Look) -> Vec<Track>) {
         let mut old = core::mem::take(&mut self.plays);
         for (at, name) in motion.names.iter().enumerate() {
             let mut play = match old.iter().position(|play| play.name == *name) {
                 Some(at) => old.swap_remove(at),
-                None => Play { name: name.clone(), since: now, held: None, tracks: Vec::new(), has_begun: false, is_over: false },
+                None => Play { name: name.clone(), since: now, held: None, tracks: Vec::new(), has_begun: false, is_over: false, is_led: false },
             };
-            play.tracks = if &**name == "none" { Vec::new() } else { tracks(name, &self.aim) };
+            if play.is_led {
+                // Se já a acabaram, não volta.
+                if !play.tracks.is_empty() {
+                    play.tracks = tracks(Source::Named(name), &self.aim);
+                }
+                self.plays.push(play);
+                continue;
+            }
+            play.tracks = if &**name == "none" { Vec::new() } else { tracks(Source::Named(name), &self.aim) };
             match (round(&motion.is_paused, at), play.held) {
                 (true, None) => play.held = Some(now),
                 (false, Some(held)) => (play.since, play.held) = (play.since + now - held, None),
@@ -711,21 +1028,33 @@ impl Moving {
     }
 
     /// `is_still` é no papel: o que ia acabar já acabou, e o resto fica como está.
-    fn look(&self, now: f32, is_still: bool) -> Rc<Look> {
+    fn look(&self, now: f32, is_still: bool, acts: &mut [Act], time: u64) -> Rc<Look> {
         let mut look = self.changed(now);
-        let Some(motion) = self.aim.motion.as_deref() else { return look };
         for (at, play) in self.plays.iter().enumerate() {
+            let Some(motion) = self.aim.motion.as_deref() else { break };
             let ease = round(&motion.eases[1], at);
             let is_done = is_still && play.held.is_none() && round(&motion.counts, at).is_finite();
             let Some(part) = motion.place(at, if is_done { f32::MAX } else { play.held.unwrap_or(now) - play.since }) else { continue };
-            for track in &play.tracks {
-                let after = track.stops.iter().position(|(stop, ..)| *stop > part || part >= 1.0 && *stop >= 1.0).unwrap_or(track.stops.len() - 1).max(1);
-                let (Some((from_at, from, own)), Some((to_at, to, _))) = (track.stops.get(after - 1), track.stops.get(after)) else { continue };
-                let inside = if to_at > from_at { ((part - from_at) / (to_at - from_at)).clamp(0.0, 1.0) } else { 1.0 };
-                Rc::make_mut(&mut look).blend(track.group, from, to, own.unwrap_or(ease).at(inside));
-            }
+            play.tracks.iter().for_each(|track| track.put(&mut look, part, &ease));
+        }
+        for act in acts {
+            let is_done = is_still && act.rate != 0.0 && act.timing.count.is_finite();
+            let part = if is_done { act.timing.place(f64::MAX, false).part } else { act.spot(time).part };
+            (act.seen, act.is_fresh) = (Some(part), false);
+            let Some(part) = part else { continue };
+            act.tracks.iter().for_each(|track| track.put(&mut look, part as f32, &Ease::LINEAR));
         }
         look
+    }
+}
+
+impl Track {
+    /// Põe um aspeto como ele fica nesta altura. Fora de 0 a 1 vai-se além dos passos.
+    fn put(&self, look: &mut Rc<Look>, part: f32, ease: &Ease) {
+        let after = self.stops.iter().position(|(stop, ..)| *stop > part || part >= 1.0 && *stop >= 1.0).unwrap_or(self.stops.len() - 1).max(1);
+        let (Some((from_at, from, own)), Some((to_at, to, _))) = (self.stops.get(after - 1), self.stops.get(after)) else { return };
+        let inside = if to_at > from_at { (part - from_at) / (to_at - from_at) } else { 1.0 };
+        Rc::make_mut(look).blend(self.group, from, to, own.as_ref().unwrap_or(ease).at(inside));
     }
 }
 

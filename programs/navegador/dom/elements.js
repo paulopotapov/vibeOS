@@ -385,13 +385,6 @@
     releasePointerCapture() {}
     hasPointerCapture() { return false; }
     requestFullscreen() { return Promise.reject(new TypeError("Fullscreen is not supported")); }
-    // As coisas não se mexem: vão logo para onde iam.
-    animate() {
-      const animation = assign(new EventTarget(), { finished: Promise.resolve(), playState: "finished", currentTime: 0, cancel: nothing, play: nothing, pause: nothing, finish: nothing });
-      later(() => { animation.onfinish?.(); send(animation, new Event("finish")); });
-      return animation;
-    }
-    getAnimations() { return []; }
   }
   const isSheet = (node) => node === document.documentElement || node === document.body;
   for (const part of [child, holder, finder]) hide(Element.prototype, part);

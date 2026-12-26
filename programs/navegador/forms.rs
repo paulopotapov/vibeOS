@@ -225,14 +225,16 @@ impl Painter<'_> {
     fn button(&self, index: usize, Area { x, y, w, h }: Area, dress: &Dress, kind: Field, middle: i32, own: Area, clip: Area) {
         let (window, document) = (self.window, &self.page.document);
         let mut ink = dress.color;
+        let is_down = self.active.is_some_and(|active| document.is_inside(active, index));
         match &dress.panel {
             Some(panel) => self.panel(panel, (x, y), (w, h), clip),
             // O botão do vibeOS, para quem não pediu outro.
             None => {
                 let (paper, own) = match kind {
                     _ if document.is_disabled(index) => (0xeceef4, 0xa9afc2),
-                    Field::Submit => (ACCENT, WHITE),
-                    _ => (0xdcdff0, colors::TEXT),
+                    // Enquanto se carrega nele, fica mais escuro.
+                    Field::Submit => (if is_down { 0x6455dd } else { ACCENT }, WHITE),
+                    _ => (if is_down { 0xc3c8e0 } else { 0xdcdff0 }, colors::TEXT),
                 };
                 window.rounded(x, y, w, h, paper);
                 ink = own;

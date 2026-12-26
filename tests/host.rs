@@ -81,6 +81,8 @@ mod reader;
 mod saved;
 #[path = "../programs/navegador/shapes.rs"]
 mod shapes;
+#[path = "../programs/navegador/motion.rs"]
+mod motion;
 #[path = "../programs/navegador/studio.rs"]
 mod studio;
 #[path = "../programs/navegador/svg.rs"]

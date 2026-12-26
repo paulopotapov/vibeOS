@@ -7,7 +7,7 @@ use super::grounds::Kept;
 use super::css::{self, Sheet, View};
 use super::easel::Easel;
 use super::faces::{self, Face};
-use super::selector::Now;
+use super::selector::{Now, Touch};
 use super::*;
 
 /// Quantas folhas ficam guardadas, que as páginas de um site usam quase sempre as mesmas.
@@ -96,15 +96,15 @@ impl Page {
     }
 
     /// Arruma a página numa janela deste tamanho.
-    pub fn arrange(&mut self, view: View, (focus, hover): (Option<usize>, Option<usize>)) {
-        let now = Now { focus, hover, values: Some(&self.values), time: system::time() };
+    pub fn arrange(&mut self, view: View, [focus, hover, active]: Touch) {
+        let now = Now { focus, hover, active, values: Some(&self.values), time: system::time() };
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.settle();
     }
 
     /// Mexe o que se estiver a mexer. Falso se ficou tudo na mesma.
-    pub fn step(&mut self, view: View, (focus, hover): (Option<usize>, Option<usize>)) -> bool {
-        let now = Now { focus, hover, values: Some(&self.values), time: system::time() };
+    pub fn step(&mut self, view: View, [focus, hover, active]: Touch) -> bool {
+        let now = Now { focus, hover, active, values: Some(&self.values), time: system::time() };
         let is_changed = page::step(&self.document, &self.sizes, &mut self.styles, now, view, &mut self.layout);
         if is_changed {
             self.settle();

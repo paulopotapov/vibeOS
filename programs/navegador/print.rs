@@ -184,7 +184,7 @@ impl Browser {
             for (top, view) in parts.into_iter().chain([(slice.top - lead, Area { x: 0, y: lead - slice.rise, w: width, h: h + slice.rise })]) {
                 // A conta da altura é a mesma da janela: o que está em `top` fica no cimo da folha.
                 self.page.scroll = top + BAR;
-                let painter = Painter { window: Board::paper(&self.window, &desk), page: &self.page, focus: Focus::Page, line: &line, search: &search, selection: None, shows_numbers: false, glow: None, hover: None, entry: &entry };
+                let painter = Painter { window: Board::paper(&self.window, &desk), page: &self.page, focus: Focus::Page, line: &line, search: &search, selection: None, shows_numbers: false, glow: None, hover: None, active: None, entry: &entry };
                 painter.run(&self.page.layout.order, 0, view, false);
             }
             let own = links.iter().filter_map(|(area, target)| {

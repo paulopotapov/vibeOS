@@ -20,7 +20,7 @@ use super::css::{self, Styles, View};
 use super::page::{self, Field, Layout, Sizes, Values};
 use super::picture::Picture;
 use super::selector::{Now, Selector};
-use super::studio;
+use super::{motion, studio};
 
 const DOM: &str = concat!(
     include_str!("dom/events.js"),
@@ -29,6 +29,7 @@ const DOM: &str = concat!(
     include_str!("dom/canvas.js"),
     include_str!("dom/fonts.js"),
     include_str!("dom/document.js"),
+    include_str!("dom/motion.js"),
     include_str!("dom/network.js"),
     include_str!("dom/audio.js"),
     include_str!("dom/window.js"),
@@ -88,6 +89,8 @@ pub struct World {
     turn: u32,
     pub focus: Option<usize>,
     pub hover: Option<usize>,
+    /// Em que é que se está a carregar com o rato.
+    pub active: Option<usize>,
     /// Onde um programa pôs o cursor: em que campo, e quantas letras ficam para trás.
     pub caret: Option<(usize, usize)>,
     /// Que horas eram quando os programas começaram a correr, em milésimos.
@@ -122,7 +125,7 @@ pub struct World {
 
 impl World {
     fn now(&self) -> Now<'_> {
-        Now { focus: self.focus, hover: self.hover, values: Some(&self.values), time: self.time }
+        Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time }
     }
 
     pub fn new(document: Document) -> Self {
@@ -133,6 +136,13 @@ impl World {
     pub fn settle(&mut self) {
         if core::mem::take(&mut self.is_old) {
             self.arrange();
+        } else if self.styles.moves.is_behind() {
+            let now = Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time };
+            let view = self.view();
+            if page::step(&self.document, &self.sizes, &mut self.styles, now, view, &mut self.layout) {
+                self.layout.hold(self.scroll);
+                self.is_changed = true;
+            }
         }
     }
 
@@ -150,13 +160,13 @@ impl World {
     }
 
     pub fn arrange(&mut self) {
-        let now = Now { focus: self.focus, hover: self.hover, values: Some(&self.values), time: self.time };
+        let now = Now { focus: self.focus, hover: self.hover, active: self.active, values: Some(&self.values), time: self.time };
         let view = self.view();
         self.layout = page::arrange(&self.document, &self.sizes, &mut self.styles, now, view);
         self.layout.hold(self.scroll);
     }
 
-    fn touch(&mut self) {
+    pub fn touch(&mut self) {
         (self.is_old, self.is_changed) = (true, true);
         self.turn = self.turn.wrapping_add(1);
     }
@@ -244,11 +254,11 @@ fn maybe_node(machine: &Machine, call: &Call, at: usize) -> Option<usize> {
     node_of(machine, &machine.argument(call, at))
 }
 
-fn node(machine: &mut Machine, call: &Call, at: usize) -> Answer<usize> {
+pub fn node(machine: &mut Machine, call: &Call, at: usize) -> Answer<usize> {
     maybe_node(machine, call, at).ok_or_else(|| machine.type_error(if at == 0 { "Illegal invocation" } else { "parameter is not of type 'Node'" }))
 }
 
-fn text(machine: &mut Machine, call: &Call, at: usize) -> Answer<String> {
+pub fn text(machine: &mut Machine, call: &Call, at: usize) -> Answer<String> {
     Ok(machine.text_argument(call, at)?.show())
 }
 
@@ -824,7 +834,7 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, page: World
     machine.host = Some(Box::new(page));
     let bridge = machine.object();
     machine.roots.push(bridge.into());
-    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, brush::BRIDGE, studio::BRIDGE] {
+    for methods in [NODES, ATTRIBUTES, FIELDS, PLACES, OUTSIDE, motion::BRIDGE, brush::BRIDGE, studio::BRIDGE] {
         machine.set_methods(bridge, methods);
     }
     let made = machine.eval("vibeOS", DOM).and_then(|install| {

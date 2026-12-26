@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<style>
+  body { margin: 0; }
+  .caixa { width: 100px; height: 20px; background: rgb(10, 20, 30); opacity: 1; }
+  @keyframes some { from { opacity: 0; } to { opacity: 0.5; } }
+  #folha { animation: some 1s linear both; }
+  #passa { width: 100px; transition: width 1s linear; }
+</style>
+<div id="a" class="caixa"></div>
+<div id="b" class="caixa"></div>
+<div id="c" class="caixa"></div>
+<div id="d" class="caixa"></div>
+<div id="folha" class="caixa"></div>
+<div id="passa" class="caixa"></div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const say = (...all) => console.log(all.map((one) => (typeof one === "string" ? one : JSON.stringify(one))).join(" "));
+  const near = (number) => (typeof number === "number" ? Math.round(number * 1000) / 1000 : number);
+  const css = (id, name) => { const value = getComputedStyle($(id))[name]; return String(value).replace(/-?\d+\.\d+px/g, (one) => `${Math.round(parseFloat(one)) || 0}px`).replace(/-?\d+\.\d+/g, (one) => String(near(Number(one)))); };
+  const fails = (work) => { try { work(); return "sem erro"; } catch (thrown) { return thrown.name; } };
+
+  // Parada, e levada à mão.
+  const a = $("a").animate([{ opacity: 0, width: "0px" }, { opacity: 1, width: "200px" }], { duration: 1000, iterations: 2, direction: "alternate", id: "ida" });
+  say("a", a.playState, a.pending, a.id, a.startTime, a.currentTime, a.playbackRate, a instanceof Animation, a.effect instanceof KeyframeEffect);
+  a.pause();
+  say(a.playState, a.pending);
+  for (const time of [0, 250, 999, 1000, 1500, 2000, -10]) {
+    a.currentTime = time;
+    const { progress, currentIteration } = a.effect.getComputedTiming();
+    say(time, css("a", "opacity"), css("a", "width"), near(progress), currentIteration, a.playState);
+  }
+  say(a.effect.getTiming(), a.effect.getComputedTiming().endTime, a.effect.getComputedTiming().activeDuration);
+  a.currentTime = 2000;
+  a.effect.updateTiming({ fill: "both", easing: "ease-in", delay: 100, endDelay: 50 });
+  say(css("a", "opacity"), a.effect.getComputedTiming().endTime);
+  a.currentTime = 600;
+  say(css("a", "opacity"), near(a.effect.getComputedTiming().progress));
+  a.currentTime = 50;
+  say(css("a", "opacity"), a.effect.getComputedTiming().currentIteration);
+  a.effect.setKeyframes({ opacity: [0.2, 0.4, 1] });
+  a.currentTime = 1100 - 0.001;
+  say(css("a", "opacity"), css("a", "width"));
+  a.commitStyles();
+  say($("a").getAttribute("style").replace(/\d\.\d+/, (one) => String(near(Number(one)))));
+  a.cancel();
+  $("a").removeAttribute("style");
+  say(a.playState, a.currentTime, a.startTime, css("a", "opacity"));
+
+  // Como se podem escrever os passos.
+  const show = (steps, options = 100) => new KeyframeEffect(null, steps, options).getKeyframes().map((step) => Object.entries(step).map(([name, value]) => `${name}=${near(value)}`).sort().join(" ")).join(" | ");
+  say(show({ opacity: [0, 1] }));
+  say(show({ opacity: [0, 0.5, 1], marginLeft: ["1px", "2px"], easing: "ease" }));
+  say(show({ opacity: [0, 0.5, 1], offset: [0, 0.8], easing: ["linear", "ease-in", "ease-out"] }));
+  say(show([{ opacity: 0 }, { opacity: 0.1 }, { opacity: 0.2, offset: 0.7 }, { opacity: 0.4 }, { opacity: 1 }]));
+  say(show([{ transform: "none", easing: "steps(3, start)" }, { transform: "scale(2)", composite: "add" }]));
+  say(show({ cssFloat: ["left"], backgroundColor: "red" }));
+  say(show(null) === "", show([]) === "", show({ "--x": ["1", "2"] }));
+  for (const steps of [[{ offset: 2 }], [{ offset: 0.5 }, { offset: 0.2 }], [{ easing: "bola" }], "ola", [3], [{ composite: "mais" }]]) say(fails(() => new KeyframeEffect(null, steps)));
+  for (const options of [-1, NaN, { duration: "muito" }, { iterations: -1 }, { iterations: Infinity }, { iterationStart: -1 }, { fill: "x" }, { direction: "x" }, { easing: "x" }, { delay: Infinity }, { duration: "auto" }, { easing: "linear(0, 0.5 20%, 1)" }]) say(fails(() => new KeyframeEffect(null, null, options)));
+  say(new KeyframeEffect($("a"), { opacity: 1 }, { pseudoElement: "::before" }).pseudoElement, fails(() => new KeyframeEffect($("a"), null, { pseudoElement: "before" })));
+
+  // As curvas.
+  const at = (easing, part, more = {}) => {
+    const effect = new KeyframeEffect($("b"), [{ marginLeft: "0px" }, { marginLeft: "100px" }], { duration: 100, easing, fill: "both", ...more });
+    const animation = new Animation(effect);
+    animation.currentTime = part;
+    const answer = `${near(effect.getComputedTiming().progress)}/${css("b", "marginLeft")}`;
+    animation.cancel();
+    return answer;
+  };
+  for (const easing of ["linear", "ease", "ease-in-out", "cubic-bezier(0.3, -0.6, 0.7, 1.6)", "steps(4)", "steps(4, start)", "steps(4, jump-none)", "steps(4, jump-both)", "linear(0, 0.8 30%, 0.6, 1)"]) say(easing, [0, 10, 25, 50, 76, 99, 100].map((part) => at(easing, part)).join(" "));
+  for (const more of [{ iterations: 2.5 }, { iterationStart: 0.5 }, { iterations: 3, direction: "alternate-reverse" }, { iterations: 0 }, { duration: 0 }, { duration: 0, iterations: Infinity }, { delay: 50 }, { delay: -50 }, { endDelay: -30 }, { fill: "none", delay: 20 }, { fill: "forwards", delay: 20 }]) say(more, [0, 10, 70, 100, 150, 250, 300].map((part) => at("linear", part, more)).join(" "));
+
+  // Duas ao mesmo tempo: manda a última.
+  const one = $("c").animate({ width: ["10px", "20px"], height: ["1px", "3px"] }, { duration: 100, fill: "both" });
+  const two = $("c").animate({ width: ["100px", "300px"] }, { duration: 100, fill: "both" });
+  one.pause(); two.pause();
+  one.currentTime = two.currentTime = 50;
+  say(css("c", "width"), css("c", "height"), $("c").getAnimations().length, $("c").getAnimations()[0] === one);
+  two.effect = null;
+  say(css("c", "width"), two.playState);
+  one.effect.target = $("d");
+  say(css("c", "width"), css("d", "width"), document.getAnimations().includes(one));
+  one.cancel();
+  say(css("d", "width"));
+
+  // Uma a sério, até ao fim.
+  const heard = [];
+  const run = $("b").animate([{ transform: "translateX(0px)" }, { transform: "translateX(100px)" }], { duration: 100, fill: "forwards" });
+  run.onfinish = (event) => heard.push(`onfinish ${event.type} ${event.currentTime} ${event instanceof AnimationPlaybackEvent} ${event.target === run} ${event.isTrusted}`);
+  run.addEventListener("finish", () => heard.push("ouviu"));
+  run.ready.then((same) => heard.push(`pronta ${same === run} ${run.pending} ${run.playState} ${run.startTime !== null}`));
+  run.finished.then((same) => heard.push(`acabou ${same === run} ${run.playState} ${run.currentTime}`));
+  const stopped = $("b").animate({ opacity: [0, 1] }, 1000);
+  stopped.finished.catch((thrown) => heard.push(`cancelada ${thrown.name}`));
+  stopped.oncancel = (event) => heard.push(`oncancel ${event.currentTime}`);
+  setTimeout(() => stopped.cancel(), 30);
+  setTimeout(() => {
+    heard.sort().forEach((line) => say(line));
+    say(css("b", "transform"), run.playState);
+    run.reverse();
+    say(run.playbackRate, run.playState, run.currentTime);
+    run.finish();
+    say(run.currentTime, run.playState, css("b", "transform"));
+    run.playbackRate = 2;
+    say(run.playbackRate, run.playState);
+    run.play();
+    run.finished.then(() => say("outra vez", run.currentTime));
+    const old = $("d").animate({ opacity: [0, 0.3] }, { duration: 10, fill: "forwards" });
+    const young = $("d").animate({ opacity: [0, 0.6] }, { duration: 10, fill: "forwards" });
+    const kept = $("a").animate({ opacity: [0, 0.3] }, { duration: 10, fill: "forwards" });
+    kept.persist();
+    $("a").animate({ opacity: [0, 0.6] }, { duration: 10, fill: "forwards" });
+    setTimeout(() => {
+      say(old.replaceState, young.replaceState, kept.replaceState, css("d", "opacity"), $("d").getAnimations().length, $("a").getAnimations().length);
+      const forever = $("c").animate({ opacity: [0, 1] }, { duration: 100, iterations: Infinity });
+      say(fails(() => forever.finish()), fails(() => { forever.reverse(); }), forever.playbackRate);
+      forever.cancel();
+      say(fails(() => { forever.currentTime = null; }), fails(() => forever.finish()));
+      $("a").getAnimations({ subtree: true }).forEach((one) => one.cancel());
+      say($("a").getAnimations().length, css("a", "opacity"));
+    }, 120);
+  }, 250);
+
+  // As da folha de estilo.
+  const [sheet] = $("folha").getAnimations();
+  say(sheet instanceof CSSAnimation, sheet.animationName, sheet.playState, sheet.effect.getTiming().duration, sheet.effect.getTiming().fill, sheet.effect.target === $("folha"));
+  sheet.pause();
+  sheet.currentTime = 500;
+  say(css("folha", "opacity"), sheet.playState, $("folha").getAnimations()[0] === sheet);
+  sheet.finish();
+  say(css("folha", "opacity"), sheet.playState);
+  sheet.cancel();
+  say(css("folha", "opacity"), $("folha").getAnimations().length);
+  css("passa", "width");
+  $("passa").style.width = "300px";
+  css("passa", "width");
+  const [change] = $("passa").getAnimations();
+  say(change instanceof CSSTransition, change.transitionProperty, change.playState, change.effect.getTiming().duration);
+  change.finish();
+  say(css("passa", "width"), $("passa").getAnimations().length);
+  say(typeof document.timeline.currentTime, document.timeline instanceof DocumentTimeline, Object.prototype.toString.call(run));
+</script>

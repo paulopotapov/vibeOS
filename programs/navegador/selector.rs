@@ -19,10 +19,14 @@ pub const POPPED: &str = " popped";
 pub struct Now<'a> {
     pub focus: Option<usize>,
     pub hover: Option<usize>,
+    pub active: Option<usize>,
     pub values: Option<&'a Values>,
     /// O relógio, em milésimos, para o que se está a mexer.
     pub time: u64,
 }
+
+/// O nó onde está o cursor, o que está debaixo do rato e aquele em que se está a carregar.
+pub type Touch = [Option<usize>; 3];
 
 /// Vários, separados por vírgulas: basta um servir.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +89,8 @@ enum Part {
     Focus,
     FocusWithin,
     Hover,
+    /// Onde se está a carregar com o rato.
+    Active,
     /// Um campo que tem, ou não, o que a página pede.
     Right(bool),
     /// Entre o menor e o maior que se aceita, ou fora disso.
@@ -220,7 +226,7 @@ fn before(document: &Document, node: usize) -> Option<usize> {
 impl Part {
     fn is_fickle(&self) -> bool {
         match self {
-            Part::Hover | Part::Focus | Part::FocusWithin => true,
+            Part::Hover | Part::Active | Part::Focus | Part::FocusWithin => true,
             Part::Is(inside) | Part::Where(inside) | Part::Not(inside) | Part::Has(inside) => inside.0.iter().any(Path::is_fickle),
             _ => false,
         }
@@ -290,6 +296,7 @@ impl Part {
             Part::Link => node.name == "a" && node.attribute("href").is_some(),
             Part::Focus => now.focus == Some(index),
             Part::FocusWithin => now.focus.is_some_and(|focus| document.is_inside(focus, index)),
+            Part::Active => now.active.is_some_and(|active| document.is_inside(active, index)),
             Part::Hover => now.hover.is_some_and(|hover| document.is_inside(hover, index)),
             Part::Right(wanted) => match now.values {
                 Some(values) if page::field(document, index).is_some() => fields::is_right(document, values, index) == *wanted,
@@ -513,6 +520,7 @@ impl Reader<'_> {
             "focus" | "focus-visible" => Part::Focus,
             "defined" => Part::Any,
             "hover" => Part::Hover,
+            "active" => Part::Active,
             "focus-within" => Part::FocusWithin,
             "valid" => Part::Right(true),
             "invalid" => Part::Right(false),
@@ -522,7 +530,7 @@ impl Reader<'_> {
             "indeterminate" => Part::Unsure,
             "modal" => Part::Modal,
             "popover-open" => Part::Popped,
-            "active" | "visited" | "target" | "first-line" | "first-letter" | "autofill" | "fullscreen" | "host" | "user-invalid" | "user-valid" => Part::Never,
+            "visited" | "target" | "first-line" | "first-letter" | "autofill" | "fullscreen" | "host" | "user-invalid" | "user-valid" => Part::Never,
             _ => Part::Empty,
         };
         if !self.eat('(') {

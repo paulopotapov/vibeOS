@@ -20,7 +20,7 @@ use super::html::Document;
 use super::page::colors;
 use super::selector::{Now, Path, Pseudo, Selector, PSEUDOS};
 use look::{Display, Letters, Look, Names};
-use moves::{Ease, Moves, Told, Track};
+use moves::{Ease, Moves, Source, Told, Track};
 use values::{function, length, parts, plain, words, Length, Units};
 
 /// Regras dentro de regras, até aqui.
@@ -648,7 +648,7 @@ pub struct Styles {
     index: Index,
     /// A página traz estilos dela.
     pub is_dressed: bool,
-    moves: Moves,
+    pub moves: Moves,
     /// As letras que a página trouxe.
     pub book: Book,
 }
@@ -992,7 +992,7 @@ impl Styles {
                 continue;
             }
             let root = looks.root;
-            let look = moves.aim((node, 0), &look, &|name, look| self.tracks(name, look, view, root));
+            let look = moves.aim((node, 0), &look, &|source, look| self.tracks(source, look, view, root));
             self.extras(node, extras, &look, looks, moves, view);
             waiting.extend(element.children.iter().rev().map(|child| (*child, look.clone(), sight)));
             looks.own[node] = Some(look);
@@ -1008,7 +1008,7 @@ impl Styles {
             }
             let extra = self.decide(look, &list, &[], "", view, root);
             if extra.content.is_some() && extra.display != Display::None {
-                all.insert(node, moves.aim((node, part), &Rc::new(extra), &|name, look| self.tracks(name, look, view, root)));
+                all.insert(node, moves.aim((node, part), &Rc::new(extra), &|source, look| self.tracks(source, look, view, root)));
             }
         }
         let trims = [Pseudo::Hint, Pseudo::Track, Pseudo::Fill, Pseudo::Thumb, Pseudo::Backdrop].into_iter().zip(trims).filter(|(_, list)| !list.is_empty());
@@ -1021,25 +1021,31 @@ impl Styles {
     }
 
     /// Os passos de uma animação, para uma etiqueta que sem ela tem este aspeto.
-    fn tracks(&self, name: &str, aim: &Look, view: &View, root: f32) -> Vec<Track> {
-        let mut all = self.sheets.iter().rev().flat_map(|sheet| sheet.frames.iter().rev().map(move |frames| (sheet, frames)));
-        let Some((sheet, frames)) = all.find(|(sheet, frames)| frames.name == name && sheet.applies(frames.condition, view)) else { return Vec::new() };
+    fn tracks(&self, source: Source, aim: &Look, view: &View, root: f32) -> Vec<Track> {
+        let nowhere: Rc<str> = "".into();
+        let (steps, base): (Vec<(f32, Option<Ease>, Vec<(&str, &str)>)>, &Rc<str>) = match source {
+            Source::Named(name) => {
+                let mut all = self.sheets.iter().rev().flat_map(|sheet| sheet.frames.iter().rev().map(move |frames| (sheet, frames)));
+                let Some((sheet, frames)) = all.find(|(sheet, frames)| frames.name == name && sheet.applies(frames.condition, view)) else { return Vec::new() };
+                let read = |from: u32, to: u32| sheet.declarations[from as usize..to as usize].iter().filter(|one| !one.is_important).map(|one| (sheet.read(one.name), sheet.read(one.value))).collect();
+                (frames.steps.iter().map(|(place, from, to)| (*place, None, read(*from, *to))).collect(), &sheet.base)
+            }
+            Source::Written(frames) => (frames.0.iter().map(|(place, ease, all)| (*place, Some(ease.clone()), all.iter().map(|(name, value)| (&name[..], &value[..])).collect())).collect(), &nowhere),
+        };
         let names = &aim.letters.names;
         let mut tracks: Vec<Track> = Vec::new();
-        for (place, from, to) in &frames.steps {
+        for (place, mut ease, mut own) in steps {
             let mut look = aim.clone();
             let mut groups: Vec<&'static str> = Vec::new();
-            let mut ease = None;
             // As letras primeiro, que as outras medidas podem depender delas.
-            let mut own: Vec<&Declaration> = sheet.declarations[*from as usize..*to as usize].iter().filter(|one| !one.is_important).collect();
-            own.sort_by_key(|one| !matches!(sheet.read(one.name), "font-size" | "color"));
-            for one in own {
-                let (name, Some(value)) = (sheet.read(one.name), resolved(sheet.read(one.value), names)) else { continue };
+            own.sort_by_key(|(name, _)| !matches!(*name, "font-size" | "color"));
+            for (name, value) in own {
+                let Some(value) = resolved(value, names) else { continue };
                 let units = view.units(look.letters.size, root);
                 match name {
                     "animation-timing-function" | "-webkit-animation-timing-function" => ease = Ease::read(&value),
                     "font-size" => look.letters.size = font_size(&value, &units, view).unwrap_or(look.letters.size),
-                    _ => _ = look.set(name, &value, &units, &sheet.base),
+                    _ => _ = look.set(name, &value, &units, base),
                 }
                 groups.extend(moves::groups(name).iter().filter(|group| !groups.contains(group)).collect::<Vec<_>>());
             }
@@ -1053,7 +1059,7 @@ impl Styles {
                         tracks.last_mut().unwrap()
                     }
                 };
-                track.stops.push((*place, look.clone(), ease));
+                track.stops.push((place, look.clone(), ease.clone()));
             }
         }
         // O que os passos não dizem é o que a etiqueta tem sem a animação.
