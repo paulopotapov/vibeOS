@@ -50,7 +50,14 @@
     await check("sendBeacon", () => typeof navigator.sendBeacon);
     await neutro("share", () => navigator.share);
     await check("Notification", () => typeof Notification);
-    await neutro("serviceWorker.register", () => navigator.serviceWorker && navigator.serviceWorker.register("/nao-existe.js").then(() => {}, () => {}));
+    await check("serviceWorker.register", async () => {
+      try {
+        await navigator.serviceWorker.register("/nao-existe.js");
+        return "registou";
+      } catch (thrown) {
+        return thrown ? "recusou" : "sem motivo";
+      }
+    });
 
     // ---- Medição.
     await check("PerformanceObserver", () => typeof PerformanceObserver);
@@ -117,6 +124,12 @@
       a.postMessage({ oi: "olá" });
     }));
     await check("CompressionStream", () => typeof CompressionStream + " " + typeof DecompressionStream);
+    await check("DecompressionStream.gzip-real", async () => {
+      const bytes = Uint8Array.from(atob("H4sIAAAAAAACA0tMSk4EI4XEUdYgYKVl5iqk5CuUpFaU5OsoJOfnKuQmZhYrFCTmJJYVJRYrFKUWpJZkpiQWK6QqJCan5pWUJh5efnhxvpVCLpihowDh642aNGrSqElEmwQAnu0lIQgFAAA="), (letra) => letra.charCodeAt(0));
+      const sai = new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")));
+      const texto = await sai.text();
+      return `${texto.length} ${texto.slice(0, 12)} ${texto.slice(-22)}`;
+    });
     await check("gzip.ida-e-volta", async () => {
       const comprimido = new Response(new Blob(["abc abc abc abc"]).stream().pipeThrough(new CompressionStream("gzip")));
       const bytes = new Uint8Array(await comprimido.arrayBuffer());

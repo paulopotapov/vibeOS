@@ -29,6 +29,20 @@
     }
   }
 
+  // ---- Trabalhadores de serviço: o vibeOS não os deixa instalar, e diz porquê com educação.
+  const serviceWorker = {
+    register: async () => { throw failure("NotSupportedError", "Service workers are not supported in this browser."); },
+    getRegistration: async () => undefined,
+    getRegistrations: async () => [],
+    startMessages: nothing,
+    ready: new Promise(nothing),
+    controller: null,
+    oncontrollerchange: null,
+    onmessage: null,
+    addEventListener: nothing,
+    removeEventListener: nothing,
+  };
+
   // ---- Notificações: sem permissão, nada se mostra e quem pergunta ouve que não.
   class Notification extends EventTarget {
     constructor(title, options = {}) {

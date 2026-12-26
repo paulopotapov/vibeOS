@@ -177,6 +177,7 @@
     },
     clipboard,
     permissions: { query: async () => ({ state: "denied", addEventListener: nothing }) },
+    serviceWorker,
   };
   const screen = {
     get width() { return d.view()[0]; },

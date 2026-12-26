@@ -11,7 +11,7 @@ connection ok
 sendBeacon function
 share ok
 Notification function
-serviceWorker.register ok
+serviceWorker.register recusou
 PerformanceObserver function
 performance.now number
 performance.mark mark
@@ -27,6 +27,7 @@ ElementInternals function function
 whenDefined function true
 BroadcastChannel recebido olá
 CompressionStream function function
+DecompressionStream.gzip-real 1216 abcabcabc ab entuação: maçã, ação. 
 gzip.ida-e-volta 31 139 abc abc abc abc
 scheduler.postTask feito function
 requestIdleCallback number
