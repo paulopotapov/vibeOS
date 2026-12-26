@@ -1,0 +1,14 @@
+# O Hino da Alegria, de Beethoven, a duas vozes e com bateria.
+
+play("""
+@100bpm
+mi mi fa sol sol fa mi re do do re mi mi:1.5 re:0.5 re:2
+@sine @40 do3+sol3:4 sol2+re3:4 do3+sol3:4 sol2+re3:4
+@60 bum ts tac ts bum ts tac ts bum ts tac ts bum ts tac ts
+""")
+
+while playing() {
+    write(".")
+    sleep(500)
+}
+print(" fim")

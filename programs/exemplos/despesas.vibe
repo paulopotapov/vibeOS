@@ -1,0 +1,52 @@
+# Uma app a sério em poucas linhas: aponta o que gastas e avisa quando é de mais.
+
+let nomes: [text] = []
+let valores: [float] = []
+let nome = ""
+let valor = ""
+let limite = 100
+let escolhida = -1
+
+# O que ficou guardado da última vez.
+if exists("despesas.txt") {
+    for linha in read("despesas.txt").split("\n") {
+        let partes = linha.split(";")
+        if len(partes) == 2 and is_number(partes[1]) {
+            nomes.push(partes[0])
+            valores.push(float(partes[1]))
+        }
+    }
+}
+
+fn guarda() {
+    save("despesas.txt", nomes.map((i, nome) => "{nome};{valores[i]}").join("\n"))
+}
+
+window("Despesas", 420, 480)
+while frame(16) {
+    title("Despesas")
+
+    row(2)
+    nome = field("Em quê?", nome)
+    valor = field("Quanto?", valor)
+    if button("Juntar") and nome != "" and is_number(valor.replace(",", ".")) {
+        nomes.push(nome.replace(";", ","))
+        valores.push(float(valor.replace(",", ".")))
+        nome = ""
+        valor = ""
+        guarda()
+    }
+
+    escolhida = list(nomes.map((i, nome) => "{fixed(valores[i], 2)} €   {nome}"), escolhida, 6)
+    if escolhida >= 0 and escolhida < len(nomes) and button("Apagar {nomes[escolhida]}") {
+        remove(nomes, escolhida)
+        remove(valores, escolhida)
+        escolhida = -1
+        guarda()
+    }
+
+    limite = slider("Limite", limite, 0, 500)
+    let total = sum(valores)
+    say("Gastaste {fixed(total, 2)} €.")
+    if total > limite { say("Já passaste o limite por {fixed(total - limite, 2)} €!") }
+}

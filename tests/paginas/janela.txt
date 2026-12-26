@@ -1,0 +1,36 @@
+sítio ["a","b.html?q=1"] true ?q=1 true /x #z ?a=1
+endereço http://utilizador:chave@site.pt:8080/a/c?d=%C3%A9#f http://site.pt:8080 site.pt:8080 8080 utilizador chave /a/c ?d=%C3%A9 #f
+mudado http://utilizador:chave@site.pt/%C3%A3%20b?d=%C3%A9&e=a+b%26c [["d","é"],["e","a b&c"]]
+juntar ["http://s.pt/a/x","http://s.pt/x","http://o.pt/x","http://s.pt/a/b?x","http://s.pt/a/b?c#x","https://x/","mailto:a@b","http://s.pt/x/y","data:,a"]
+vazio http://s.pt/a# true
+nesta página false true
+nesta página true true
+esquisitos http://a.com/bar%20baz?x=1&y=%272%27 true false true
+erro TypeError
+procura ["1","3 4"] é false a=1&a=3+4&c=%C3%A9&d=%C3%A7%26 ["a","a","c","d"] 4
+guardar 2 1 dois null ["a","b"] true
+esquecer 0 0
+bolachas ["y=2","z=9"]
+bolachas z=9
+texto b2zh olá %C3%A9%20%3F%26 %E9%20%E3 é é€😀 5
+cópia {"b":2} 2
+erro DataCloneError
+janela true true true number true false string true number true
+medidas true false false true true true true
+estilos inline none \31 a\ b
+regras [["CSSLayerBlockRule",0,"base"],["CSSStyleRule",1,"b"]] true
+sortes 4
+cabeçalhos 1, 2 [["accept","b"],["x-a","1, 2"]] false
+monte 5 text/plain 1
+ler olá! 5
+resposta true 200 application/json basic false {"a":[1,2]} true
+erro TypeError
+feita 201 true 1 {"b":1} {"b":1}
+bocados [11]
+do site 200 true false basic sim null {"x":42}
+mandado ["POST","application/x-www-form-urlencoded;charset=UTF-8","a=%C3%A9&b=2"]
+mandado ["PUT","application/json","{\"a\":1}"]
+não há 404 false
+desistiu AbortError true
+à antiga 200 {"x":42} [1,2,3,4] sim OK
+acabou

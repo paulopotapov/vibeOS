@@ -1,0 +1,48 @@
+# Escolher entre muitos casos.
+fn nome(n: int) -> text {
+    match n {
+        0 => return "zero"
+        1, 2 => return "um ou dois"
+        3..=9 => return "poucos"
+        10..20, 30 => {
+            let dobro = n * 2
+            return "alguns {dobro}"
+        }
+        else => return "muitos"
+    }
+}
+for n in [0, 1, 2, 3, 9, 10, 19, 20, 30, -1] { write(nome(n) + "; ") }
+print("fim") #= zero; um ou dois; um ou dois; poucos; poucos; alguns 20; alguns 38; muitos; alguns 60; muitos; fim
+let x = 5
+for tecla in ["left", "right", "a", ""] {
+    match tecla {
+        "left" => x -= 1
+        "right", "d" => x += 10
+        "" => break
+    }
+}
+print(x) #= 14
+# O valor faz-se uma vez só, e os casos podem ser contas e variáveis.
+let vezes = 0
+fn conta() -> int {
+    vezes += 1
+    return 7
+}
+let sete = 7
+match conta() { 1 => print("um"); sete => print("sete"); 3 + 4 => print("outra vez") } #= sete
+print(vezes) #= 1
+match 2.5 {
+    0.0..2.0 => print("baixo")
+    2.0..=3.0 => print("alto") #= alto
+}
+match true { false => print("não"); else => print("sim") } #= sim
+# Um dentro do outro, com setas pelo meio.
+match [1, 2].map(n => n + 1) {
+    [2, 3] => match "abc".len() {
+        3 => print(["a"].map(upper)) #= ["A"]
+        else => print("?")
+    }
+    else => print("?")
+}
+struct Ponto { x: int }
+match (Ponto { x: 1 }) { Ponto { x: 1 } => print("iguais"); else => print("?") } #= iguais

@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>Letras</title><style>@font-face { font-family: Fraunces; src: url(fraunces.woff2); font-weight: 100 900 }</style><canvas id=tela width=640 height=360></canvas><script>
+const tela = document.getElementById("tela"), c = tela.getContext("2d");
+const before = document.fonts.check('900 60px Fraunces');
+const hand = new FontFace("À mão", "url(caveat.woff2)"); document.fonts.add(hand);
+Promise.all([document.fonts.load("900 60px Fraunces"), document.fonts.load("300 60px Fraunces"), hand.load()]).then(() => {
+  if (before || hand.status !== "loaded" || !document.fonts.has(hand) || !document.fonts.check("20px 'À mão'")) console.error("mal");
+  c.font = "900 60px Fraunces"; c.fillStyle = "#123"; c.fillText("AVATA olá", 10, 60);
+  c.font = "300 60px Fraunces"; c.strokeStyle = "#c30"; c.lineWidth = 2; c.strokeText("Risco", 380, 60);
+  c.font = "48px 'À mão'"; c.fillStyle = "#07c"; c.textAlign = "center"; c.fillText("ao meio", 160, 130); c.fillRect(160, 90, 1, 50);
+  c.textAlign = "right"; c.fillText("à direita", 630, 130);
+  c.textAlign = "left"; c.font = "300 40px Fraunces";
+  for (const [at, base] of ["top", "hanging", "middle", "alphabetic", "bottom"].entries()) { c.textBaseline = base; c.fillText("Xg" + at, 10 + at * 120, 200); }
+  c.fillRect(0, 200, 640, 1); c.textBaseline = "alphabetic";
+  c.save(); c.translate(60, 330); c.rotate(-.3); c.scale(1.5, 1); c.fillText("torto", 0, 0); c.restore();
+  c.fillText("apertado para caber", 230, 290, 200);
+  c.letterSpacing = "6px"; c.fillText("fios", 460, 290); c.letterSpacing = "0px";
+  const wide = c.measureText("Quanto mede?"); c.fillText("Quanto mede?", 230, 345); c.fillRect(230, 350, wide.width, 3);
+  c.fillRect(600, 350 - wide.fontBoundingBoxAscent, 8, wide.fontBoundingBoxAscent); c.fillRect(610, 350 - wide.fontBoundingBoxDescent, 8, wide.fontBoundingBoxDescent);
+  tela.title = "pronto";
+});
+</script>

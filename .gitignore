@@ -4,3 +4,11 @@
 *.img
 build/
 .DS_Store
+__pycache__/
+/partilha/
+# As autoridades do https fazem parte do código.
+!/src/tls/roots.bin
+# O dicionário com que se abrem as letras dos sites também.
+!/programs/navegador/faces/brotli.bin
+# E as letras de cada alfabeto, para as expressões regulares.
+!/programs/navegador/js/unicode.bin

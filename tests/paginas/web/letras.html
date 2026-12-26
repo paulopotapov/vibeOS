@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+// O claude.ai limpa os textos com `\p{Cc}`, e os outros sites com quase todas as outras.
+const all = "aAǅʰªβЖ漢あア5٣Ⅷ½ \u00a0\u2028\u2029\t\u0000\u007f\u00ad\u200d\ufeff\ue000\ufffd_-([])«»¡!+$^©\u0301\u0903\u20dd😀👍🏽🇵#*7é\u0378";
+const show = pattern => {
+  let said;
+  try { said = [...all].filter(one => new RegExp(pattern, "u").test(one)).map(one => one.codePointAt(0).toString(16)).join(" "); }
+  catch (error) { said = error.name; }
+  console.log(pattern, said);
+};
+for (const name of ["C", "Cc", "Cf", "Cn", "Co", "Cs", "L", "LC", "Ll", "Lm", "Lo", "Lt", "Lu", "M", "Mc", "Me", "Mn", "N", "Nd", "Nl", "No", "P", "Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Ps", "S", "Sc", "Sk", "Sm", "So", "Z", "Zl", "Zp", "Zs",
+  "Any", "ASCII", "ASCII_Hex_Digit", "Alphabetic", "Uppercase", "Lowercase", "White_Space", "Emoji", "Emoji_Presentation", "Emoji_Modifier", "Emoji_Component", "Extended_Pictographic", "Regional_Indicator", "ID_Start", "IDC", "Default_Ignorable_Code_Point", "Math",
+  "Script=Latin", "sc=Grek", "scx=Hira", "Script_Extensions=Han", "General_Category=Control", "gc=Nd", "Latin", "Nada", "sc=Nada"]) show(`\\p{${name}}`);
+show("\\P{L}");
+show("[\\p{Cc}\\u2028\\u2029\\ufffd]");
+show("[^\\P{L}a]");
+show("[\\P{L}a]");
+console.log("a\u0000b\u2028".replace(/[\p{Cc}\u2028\u2029\ufffd]/gu, "."), /^\p{Lu}+$/iu.test("aé"), /\p{Ll}/iu.test("A"));
+</script>

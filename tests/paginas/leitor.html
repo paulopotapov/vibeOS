@@ -1,0 +1,44 @@
+<!doctype html><p id=p>Carrega</p><audio id=a></audio><audio id=b><source src="data:audio/ogg;base64,AAAA" type="audio/nada"><source id=s src="data:audio/wav;base64,AAAA"></audio><script>
+const say = (...all) => console.log(all.map((one) => (typeof one === "string" ? one : JSON.stringify(one))).join(" "));
+const fails = (work) => { try { work(); return "nada"; } catch (error) { return error.name; } };
+const wait = (time) => new Promise((done) => setTimeout(done, time));
+const heard = (node, name) => new Promise((done) => node.addEventListener(name, done, { once: true }));
+// Um apito de 200 milésimos, feito aqui.
+const beep = (length) => {
+  const file = new DataView(new ArrayBuffer(44 + length * 2));
+  [..."RIFF"].concat([..."WAVEfmt "].map((x) => x)).forEach((letter, at) => file.setUint8(at < 4 ? at : at + 4, letter.charCodeAt(0)));
+  file.setUint32(4, 36 + length * 2, true); file.setUint32(16, 16, true); file.setUint16(20, 1, true); file.setUint16(22, 1, true); file.setUint32(24, 8000, true); file.setUint32(28, 16000, true); file.setUint16(32, 2, true); file.setUint16(34, 16, true);
+  [..."data"].forEach((letter, at) => file.setUint8(36 + at, letter.charCodeAt(0))); file.setUint32(40, length * 2, true);
+  for (let at = 0; at < length; at++) file.setInt16(44 + at * 2, Math.sin(at / 3) * 9000, true);
+  return new Uint8Array(file.buffer);
+};
+const link = "data:audio/wav;base64," + btoa(String.fromCharCode(...beep(1600)));
+const facts = (node) => [node.paused, node.ended, node.seeking, node.readyState, node.networkState, node.duration, node.currentTime, node.error?.code ?? null, node.seekable.length, node.buffered.length];
+say(a instanceof HTMLAudioElement, a instanceof HTMLMediaElement, a.volume, a.muted, a.loop, a.autoplay, a.controls, a.preload, a.playbackRate, a.src === "", a.currentSrc === "", new Audio().preload, new Audio("x.mp3").getAttribute("src"));
+say(facts(a));
+say(["audio/mpeg", "audio/wav", "audio/x-nada", "", "audio/mpeg; codecs=\"mp3\""].map((kind) => a.canPlayType(kind)));
+say(fails(() => { a.volume = 2; }), fails(() => { a.volume = NaN; }), fails(() => { a.currentTime = "x"; }), fails(() => a.seekable.start(0)));
+a.volume = .5; a.loop = true; a.setAttribute("muted", ""); say(a.volume, a.hasAttribute("loop"), a.muted, a.defaultMuted); a.loop = false; a.removeAttribute("muted");
+for (const name of ["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing", "pause", "seeking", "seeked", "ended", "error", "volumechange", "ratechange", "emptied"]) a.addEventListener(name, () => isQuiet || say("  " + name));
+let isQuiet = false;
+(async () => {
+  await wait(0);
+  a.src = link; say(facts(a).slice(0, 5));
+  await heard(a, "canplaythrough"); await wait(10); say(facts(a), a.currentSrc === link, a.seekable.end(0));
+  say(await a.play().then(() => "toca", (error) => error.name), a.paused);
+  a.muted = true; await wait(10); say(await a.play().then(() => "toca", (error) => error.name));
+  // Daqui para a frente já alguém carregou na página.
+  await heard(document, "click");
+  const going = a.play(); say(a.paused, a.ended); await going; say("tocou"); await heard(a, "ended"); say(facts(a)); await wait(10);
+  a.currentTime = .1; say(a.currentTime, a.ended); await heard(a, "seeked"); say(facts(a));
+  a.currentTime = 9; await heard(a, "seeked"); say(a.currentTime, a.ended); await wait(10);
+  a.currentTime = 0; await heard(a, "seeked"); a.playbackRate = 2; await wait(10); a.playbackRate = 1; await wait(10);
+  isQuiet = a.loop = true; const start = performance.now(); await a.play(); await wait(450); say(a.paused, a.currentTime < .2, performance.now() - start > 400); a.pause(); await wait(10);
+  isQuiet = a.loop = false;
+  const cut = a.play(); a.pause(); say(await cut.then(() => "toca", (error) => error.name)); await wait(10);
+  a.src = "data:audio/mpeg;base64,AAAA"; const lost = a.play(); say(await lost.then(() => "toca", (error) => error.name)); await wait(20); say(facts(a), a.error.message.length > 0);
+  say(b.error, b.networkState, b.readyState);
+  a.removeAttribute("src"); a.load(); await wait(10); say(facts(a));
+  say("fim");
+})().catch((error) => say("ERRO", error.name, error.message));
+</script>

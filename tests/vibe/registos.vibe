@@ -1,0 +1,71 @@
+# As variáveis mais usadas ficam em registos do processador. Aqui há de mais para
+# caberem todas, chamadas a meio das contas, e textos e listas que o lixo não pode levar.
+struct Ponto { x: int, y: float, nome: text }
+fn muitas(a: int, b: int) -> int {
+    let c = a + b
+    let d = c * 2
+    let e = d - a
+    let f = e + b * 3
+    let g = f % 7
+    let h = g + c
+    let i = h * h
+    let j = i - d
+    let k = j + e
+    let l = k / 2
+    let m = l + f
+    for n in 0..3 { a += n * m; b -= a; c += b + d + e + f + g + h + i + j + k + l }
+    return a + b * 10 + c * 100
+}
+print(muitas(3, 4), muitas(-3, 11)) #= 63959 98779
+fn conta(n: int, texto: text) -> text {
+    if n == 0 { return texto }
+    let antes = "{n}"
+    let resto = conta(n - 1, texto + ".")
+    return antes + resto + antes
+}
+print(conta(5, "x")) #= 54321x.....12345
+fn soma(n: int, peso: float) -> float {
+    if n == 0 { return 0.0 }
+    let meu = peso * float(n)
+    return meu + soma(n - 1, peso) * 0.5 + meu
+}
+print(soma(4, 1.5)) #= 18.375
+let vezes = 0
+fn seguinte() -> int {
+    vezes += 1
+    return vezes
+}
+let lista = [10, 20, 30]
+for i in 0..3 { lista[i] += seguinte() * seguinte() }
+print(lista, vezes) #= [12, 32, 60] 6
+let p = Ponto { x: 1, y: 0.5, nome: "a" }
+for i in 0..200 {
+    p.x += i
+    p.y *= 1.01
+    p.nome = "{p.x}"
+    let lixo = [p.nome, "{i}"]
+    if len(lixo) != 2 { print("mau") }
+}
+print(p.x, floor(p.y * 1000), p.nome) #= 19901 3658 19901
+let palavras: [text] = []
+let ultima = ""
+for i in 0..20000 {
+    let nova = "palavra {i}"
+    if i % 4000 == 0 { palavras.push(nova) }
+    ultima = nova
+}
+print(palavras, ultima) #= ["palavra 0", "palavra 4000", "palavra 8000", "palavra 12000", "palavra 16000"] palavra 19999
+for n in [-9, -8, -1, 0, 1, 7, 8, 9] { write("{n / 8} {n % 8} {n / 2};") }
+print() #= -1 -1 -4;-1 0 -4;0 -1 0;0 0 0;0 1 0;0 7 3;1 0 4;1 1 4;
+let LADO = 10
+let AREA = LADO * LADO
+fn dentro(LADO: int) -> int { return LADO * 2 + AREA }
+print(dentro(3), AREA / 3, LADO - 1) #= 106 33 9
+let menor = 100
+let maior = -100.0
+for v in [3, -7, 12] {
+    menor = min(menor, v)
+    maior = max(maior, float(abs(v)))
+}
+print(menor, maior, sqrt(maior * 12.0), round(2.5), int(-2.7), floor(-2.7)) #= -7 12.0 12.0 3 -2 -3
+print(rgb(255, 0, 1) == 0xff0001, rgb(999, -5, 16) == 0xff0010) #= true true

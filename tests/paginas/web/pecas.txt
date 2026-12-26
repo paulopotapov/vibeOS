@@ -1,0 +1,61 @@
+clipboard object
+clipboard.writeText function
+clipboard.readText function
+ClipboardItem function
+ClipboardItem.tipos text/plain olá
+userAgentData ok
+permissions.state string
+permissions.query ok
+mediaDevices ok
+connection ok
+sendBeacon function
+share ok
+Notification function
+serviceWorker.register recusou
+PerformanceObserver function
+performance.now number
+performance.mark mark
+performance.getEntriesByName mark
+performance.measure measure
+performance.getEntriesByType 1
+performance.clearMarks 0
+PerformanceObserver.observe observada
+visualViewport number number function
+CSSStyleSheet.new 2
+adoptedStyleSheets 1 rgb(255, 0, 0)
+ElementInternals function function
+whenDefined function true
+BroadcastChannel recebido olá
+CompressionStream function function
+DecompressionStream.gzip-real 1216 abcabcabc ab entuação: maçã, ação. 
+gzip.ida-e-volta 31 139 abc abc abc abc
+scheduler.postTask feito function
+requestIdleCallback number
+queueMicrotask sincrono micro
+reportError erro rebentou
+structuredClone true um true gi 2 RangeError 3
+AbortSignal.timeout true TimeoutError
+AbortSignal.any true parar
+URLPattern 42
+trustedTypes ok
+document.fonts loaded
+visibilityState visible false
+hasFocus boolean
+inert true true
+toggleAttribute true false true
+replaceChildren 2 depois
+moveBefore function cab
+checkVisibility true false
+setHTMLUnsafe undefined <i>oi</i>
+getHTML <i>oi</i>
+DOMMatrix 15 25 10
+DOMPoint 2 4 3 {"x":1,"y":2,"z":0,"w":1}
+Image.decode ok
+matchMedia (prefers-color-scheme: dark) boolean boolean true
+history 1 number
+navigation ok
+beforeunload ok
+pagehide ok
+pointer capture NotFoundError
+releasePointerCapture function function
+fim

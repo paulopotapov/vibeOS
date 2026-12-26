@@ -1,0 +1,14 @@
+# Um servidor de páginas em poucas linhas. Fora do vibeOS, `make desktop` e `make run`
+# põem-no em http://localhost:8000
+
+let visitas = 0
+print("À espera na porta 8000. Ctrl+C para parar.")
+loop {
+    let pedido = request(8000)
+    if pedido == "/" { visitas += 1 }
+    print("pediram {pedido}")
+    reply("""<!doctype html><title>vibeOS</title>
+        <body style='font-family: sans-serif; background: #14161f; color: white; padding: 2em'>
+        <h1>Olá do vibeOS!</h1>
+        <p>És a visita número {visitas}.""")
+}

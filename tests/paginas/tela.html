@@ -1,0 +1,45 @@
+<!doctype html><canvas id=a></canvas><canvas id=b width=20 height="30px"></canvas><canvas id=c width=-5 height=0></canvas><script>
+const say = (...all) => console.log(all.map((one) => (typeof one === "string" ? one : JSON.stringify(one))).join(" "));
+const fails = (work) => { try { work(); return "nada"; } catch (error) { return error.name; } };
+say(a.width, a.height, b.width, b.height, c.width, c.height, a.offsetWidth, a.offsetHeight, b.offsetWidth);
+const p = a.getContext("2d", { willReadFrequently: true });
+say(p === a.getContext("2d"), p.canvas === a, a.getContext("webgl"), Object.prototype.toString.call(p).slice(0, 7), p instanceof CanvasRenderingContext2D);
+// O que se lê do pincel, e o que ele não aceita.
+const list = "fillStyle strokeStyle lineWidth lineCap lineJoin miterLimit lineDashOffset globalAlpha globalCompositeOperation shadowColor shadowBlur shadowOffsetX font textAlign textBaseline imageSmoothingEnabled".split(" ");
+say(list.map((name) => p[name]));
+Object.assign(p, { fillStyle: "RED", strokeStyle: "rgba(1, 2, 3, .5)", lineWidth: 2.5, lineCap: "round", lineJoin: "bevel", miterLimit: 3, lineDashOffset: .5, globalAlpha: .3, globalCompositeOperation: "xor", shadowColor: "#abc8", shadowBlur: 4, shadowOffsetX: -3, font: "bold 20px Arial", textAlign: "center", textBaseline: "top", imageSmoothingEnabled: 0 });
+say(list.map((name) => p[name]));
+Object.assign(p, { fillStyle: "nada", strokeStyle: "rgb(", lineWidth: -1, lineCap: "Round", lineJoin: "x", miterLimit: 0, lineDashOffset: NaN, globalAlpha: 2, globalCompositeOperation: "x", shadowBlur: -1, font: "20 px" });
+say(list.map((name) => p[name]));
+for (const color of ["#fff", "hsl(120 100% 25%)", "transparent", "rgba(10, 20, 30, .2)", "rgb(300 -5 7)", "#12345678", "rgb(0 0 0 / 50%)"]) { p.fillStyle = color; say(color, p.fillStyle); }
+p.setLineDash([1, 2, 3]); say(p.getLineDash()); p.setLineDash([1, -1]); say(p.getLineDash()); p.setLineDash([]); say(p.getLineDash());
+// Guardar e voltar atrás, e as medidas.
+p.reset(); p.save(); p.fillStyle = "blue"; p.translate(10, 20); p.scale(2, 3); let m = p.getTransform();
+say([m.a, m.b, m.c, m.d, m.e, m.f], m.isIdentity); p.restore(); p.restore(); p.restore(); say(p.fillStyle, p.getTransform().isIdentity);
+p.setTransform(new DOMMatrix([1, 0, 0, 1, 5, 6])); p.transform(2, 0, 0, 2, 1, 1); m = p.getTransform(); say(m.a, m.e, m.f, m.transformPoint(new DOMPoint(1, 1)).x); p.resetTransform();
+// Ponto a ponto.
+p.fillStyle = "#102030"; p.fillRect(1, 1, 2, 2);
+const dots = p.getImageData(0, 0, 3, 2);
+say(dots.width, dots.height, [...dots.data], dots.data instanceof Uint8ClampedArray);
+dots.data[0] = 999; dots.data[1] = -4; dots.data[3] = 255; p.putImageData(dots, 5, 5); say([...p.getImageData(5, 5, 1, 1).data], [...p.getImageData(-1, -1, 1, 1).data]);
+say(p.getImageData(6, 6, -2, -2).width, p.createImageData(4, 5).data.length, new ImageData(new Uint8ClampedArray(16), 2).height);
+say(fails(() => p.getImageData(0, 0, 0, 1)), fails(() => new ImageData(new Uint8ClampedArray(15), 2)), fails(() => p.arc(0, 0, -1, 0, 1)), fails(() => p.drawImage({}, 0, 0)), fails(() => new CanvasRenderingContext2D()));
+// Dentro e fora.
+p.beginPath(); p.rect(10, 10, 20, 20); p.rect(15, 15, 5, 5); say(p.isPointInPath(12, 12), p.isPointInPath(17, 17), p.isPointInPath(17, 17, "evenodd"), p.isPointInPath(5, 5), p.isPointInStroke(10, 12), p.isPointInStroke(12, 12));
+const path = new Path2D("M0 0H10V10H0Z"), again = new Path2D(path); path.arc(30, 5, 5, 0, 7); say(p.isPointInPath(path, 30, 5), p.isPointInPath(again, 30, 5), p.isPointInPath(again, 5, 5));
+p.beginPath(); p.moveTo(NaN, 1); p.lineTo(Infinity, 2); p.fillRect(NaN, 0, 5, 5); say(p.isPointInPath(1, 1));
+// Mudar a medida limpa tudo.
+p.lineWidth = 9; a.width = 40; say(a.width, a.height, p.lineWidth, [...p.getImageData(1, 1, 1, 1).data], a.offsetWidth); a.setAttribute("height", "7"); say(a.height, a.outerHTML);
+a.width = "x"; say(a.width, a.toDataURL());
+b.getContext("2d").fillRect(0, 0, 5, 5); say(b.toDataURL().slice(0, 22), c.toDataURL());
+const loose = new OffscreenCanvas(6, 7); say(loose.width, loose.height, fails(() => loose.getContext("2d").fillRect(0, 0, 1, 1)));
+const g = p.createLinearGradient(0, 0, 1, 0); say(g instanceof CanvasGradient, fails(() => g.addColorStop(0, "nada")), fails(() => p.createRadialGradient(0, 0, -1, 0, 0, 1)), p.measureText("").width);
+(async () => {
+  const blob = await new Promise((done) => b.toBlob(done)); say("blob", blob.type, blob.size > 50);
+  for (const bitmap of [await createImageBitmap(b, 2, 2, 4, 5), await createImageBitmap(blob), await createImageBitmap(dots)]) say("mapa", bitmap.width, bitmap.height, fails(() => p.drawImage(bitmap, 0, 0)));
+  const image = new Image();
+  image.src = b.toDataURL();
+  await new Promise((done) => (image.onload = done));
+  a.width = a.height = 30; p.drawImage(image, 1, 1); say("imagem", image.width, [...p.getImageData(1, 1, 1, 1).data], [...p.getImageData(6, 6, 1, 1).data]);
+})();
+</script>

@@ -1,0 +1,137 @@
+# Descobre todas as casas sem pisar uma mina. O número diz quantas há à volta.
+# O botão direito do rato põe e tira uma bandeira.
+
+let LADO = 11
+let CASA = 34
+let TOPO = 50
+let MINAS = 17
+
+let mina: [bool] = []
+let aberta: [bool] = []
+let bandeira: [bool] = []
+let comecou = false     # as minas só se põem depois do primeiro clique
+let perdeu = false
+let ganhou = false
+let inicio = 0
+let tempo = 0
+
+let CORES = [white, rgb(108, 156, 255), rgb(79, 209, 139), rgb(255, 107, 107), rgb(199, 146, 234),
+    rgb(242, 184, 75), rgb(95, 208, 216), white, white]
+
+fn recomeca() {
+    mina = fill(LADO * LADO, false)
+    aberta = fill(LADO * LADO, false)
+    bandeira = fill(LADO * LADO, false)
+    comecou = false
+    perdeu = false
+    ganhou = false
+    tempo = 0
+}
+
+# As casas encostadas a esta, sem sair do tabuleiro.
+fn vizinhas(casa: int) -> [int] {
+    let lista: [int] = []
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let x = casa % LADO + dx
+            let y = casa / LADO + dy
+            if (dx != 0 or dy != 0) and x >= 0 and x < LADO and y >= 0 and y < LADO {
+                lista.push(y * LADO + x)
+            }
+        }
+    }
+    return lista
+}
+
+fn a_volta(casa: int) -> int {
+    let quantas = 0
+    for outra in vizinhas(casa) {
+        if mina[outra] { quantas += 1 }
+    }
+    return quantas
+}
+
+fn poe_minas(longe_de: int) {
+    let postas = 0
+    while postas < MINAS {
+        let casa = random(LADO * LADO)
+        if not mina[casa] and casa != longe_de and not vizinhas(longe_de).contains(casa) {
+            mina[casa] = true
+            postas += 1
+        }
+    }
+}
+
+# Uma casa sem minas à volta abre também as do lado, e essas as delas.
+fn abre(primeira: int) {
+    let espera = [primeira]
+    while len(espera) > 0 {
+        let casa = espera.pop()
+        if aberta[casa] or bandeira[casa] { continue }
+        aberta[casa] = true
+        if mina[casa] {
+            perdeu = true
+        } else if a_volta(casa) == 0 {
+            for outra in vizinhas(casa) { espera.push(outra) }
+        }
+    }
+    let faltam = 0
+    for casa in 0..LADO * LADO {
+        if not aberta[casa] and not mina[casa] { faltam += 1 }
+    }
+    ganhou = faltam == 0 and not perdeu
+}
+
+recomeca()
+window("Minas", LADO * CASA + 20, LADO * CASA + TOPO + 10)
+while frame(16) {
+    let coluna = (mouse_x() - 10) / CASA
+    let linha = (mouse_y() - TOPO) / CASA
+    let dentro = mouse_x() >= 10 and mouse_y() >= TOPO and coluna < LADO and linha < LADO
+    let acabou = perdeu or ganhou
+    if dentro and not acabou {
+        let casa = linha * LADO + coluna
+        if right_clicked() and not aberta[casa] { bandeira[casa] = not bandeira[casa] }
+        if clicked() and not bandeira[casa] {
+            if not comecou {
+                poe_minas(casa)
+                comecou = true
+                inicio = time()
+            }
+            abre(casa)
+        }
+    }
+    if comecou and not acabou { tempo = (time() - inicio) / 1000 }
+
+    clear(rgb(30, 33, 44))
+    let bandeiras = 0
+    for casa in 0..LADO * LADO {
+        let x = 10 + casa % LADO * CASA
+        let y = TOPO + casa / LADO * CASA
+        if bandeira[casa] { bandeiras += 1 }
+        if aberta[casa] or perdeu and mina[casa] {
+            rect(x, y, CASA - 2, CASA - 2, rgb(20, 22, 31))
+            let quantas = a_volta(casa)
+            if mina[casa] {
+                circle(x + 16, y + 16, 8, red)
+            } else if quantas > 0 {
+                label(x + 11, y + 7, text(quantas), 18, CORES[quantas])
+            }
+        } else {
+            rect(x, y, CASA - 2, CASA - 2, rgb(74, 80, 104))
+        }
+        if bandeira[casa] {
+            rect(x + 11, y + 7, 2, 18, white)
+            rect(x + 13, y + 7, 10, 8, rgb(242, 184, 75))
+        }
+    }
+    label(130, 18, "{MINAS - bandeiras} por marcar", 16, white)
+    if perdeu {
+        label(290, 18, "Bum!", 16, red)
+    } else if ganhou {
+        label(290, 18, "Boa! {tempo} s", 16, green)
+    } else {
+        label(290, 18, "{tempo} s", 16, white)
+    }
+    if button(10, 8, 104, 32, "Recomeçar") { recomeca() }
+}

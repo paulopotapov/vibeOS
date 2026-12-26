@@ -1,13 +1,88 @@
 #![no_std]
 
+extern crate alloc;
+
+mod abi;
+mod apps;
+mod arch;
+mod archives;
+mod bitmap;
+mod built_in;
+mod calc;
+mod calendar;
+mod canvas;
+mod clipboard;
 mod clock;
+mod assembly;
+mod completion;
+mod cpus;
+mod crc;
+mod crypto;
 #[cfg(crash_test)]
 mod crash_test;
+mod debug;
+mod desktop;
+mod disk;
+mod dtb;
+mod edit;
+mod editor;
+mod elf;
+mod files;
+mod film;
+mod font;
+mod fs;
+mod gpu;
+mod heap;
+mod http;
+mod input;
 mod interrupts;
+mod keyboard;
+mod keys;
+mod line;
+mod literal;
 mod log;
+mod machine;
+mod maths;
 mod memory;
+mod menu;
+mod net;
+mod network;
+mod nic;
+mod notes;
+mod orders;
+mod paging;
+mod permissions;
+mod pipes;
+mod profile;
+mod program;
+mod random;
+mod registers;
+mod rights;
 mod scheduler;
+mod screen;
+mod search;
+mod settings;
+mod share;
+mod sheet;
+mod shell;
+mod sound;
+mod step;
+mod picture;
+mod pins;
+#[path = "picture/write.rs"]
+mod picture_writer;
+#[path = "picture/movie.rs"]
+mod movie;
+mod sync;
+mod syscalls;
 mod terminal;
+mod text;
+mod tidy;
+mod tls;
+mod uart;
+mod virtio;
+mod wallpaper;
+mod zip;
 
 use core::arch::asm;
 use core::fmt;
@@ -21,15 +96,9 @@ const CRASH_LINES: usize = 10;
 
 static CRASHING: AtomicBool = AtomicBool::new(false);
 
-/// Porque falhou um comando. A razão fica vazia quando o nome já diz tudo.
-struct Failure {
-    error: Error,
-    reason: &'static str,
-}
-
 #[no_mangle]
-pub extern "C" fn kernel_main(_dtb: usize) -> ! {
-    terminal::init();
+pub extern "C" fn kernel_main(dtb: usize) -> ! {
+    uart::init();
     terminal::write_str("vibeOS Rust\n");
 
     let result: usize;
@@ -39,13 +108,11 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     }
     terminal::write_str("SVC OK\n");
 
-    let word = memory::allocate(6, 8).unwrap_or_else(|| boot_failed("memoria"));
-    word.copy_from_slice(b"vibeOS");
-    let line = memory::allocate(128, 16).unwrap_or_else(|| boot_failed("memoria"));
-    if word != b"vibeOS" || memory::allocate(memory::CAPACITY, 1).is_some() {
+    if start_memory(dtb).is_none() {
         boot_failed("memoria");
     }
     terminal::write_str("MEMORIA OK\n");
+    arch::start_sharing();
     if !clock::start() {
         boot_failed("relogio");
     }
@@ -56,80 +123,40 @@ pub extern "C" fn kernel_main(_dtb: usize) -> ! {
     if !scheduler::init() {
         boot_failed("escalonador");
     }
+    uart::listen();
     scheduler::yield_now();
     terminal::write_str("SCHED OK\n");
+    cpus::start();
+    terminal::write_fmt(format_args!("{} CPUS OK\n", cpus::count()));
+    files::init();
+    clock::remember_zone();
+    random::init();
+    if network::init() {
+        terminal::write_str("REDE OK\n");
+    }
+    if share::init() {
+        terminal::write_str("PARTILHA OK\n");
+    }
+    if sound::init() {
+        terminal::write_str("SOM OK\n");
+    }
+    if desktop::init() {
+        terminal::write_str("ECRA OK\n");
+    }
     terminal::write_str("Escreve help para ver os comandos.\n");
 
-    loop {
-        terminal::write_str("vibeOS> ");
-        let len = terminal::read_line(line);
-        match core::str::from_utf8(&line[..len]) {
-            Ok(text) => match text.trim() {
-                "" => {}
-                // Ver o registo não conta como acontecimento: assim, consultá-lo
-                // muitas vezes não apaga o que interessa.
-                "log" => log::show(log::CAPACITY),
-                command => run(command, || execute(command)),
-            },
-            Err(_) => run("(linha ilegivel)", || {
-                Err(Failure { error: Error::InvalidText, reason: "a linha nao e UTF-8" })
-            }),
-        }
-    }
+    shell::run(None)
 }
 
-/// Corre um comando e regista-o: primeiro que começou, depois como acabou.
-fn run(what: &str, action: impl FnOnce() -> Result<(), Failure>) {
-    let event = log::begin(format_args!("{what}"));
-    match action() {
-        Ok(()) => log::finish(event, Ok(())),
-        Err(Failure { error, reason }) => {
-            log::finish(event, Err((error, format_args!("{reason}"))));
-            if reason.is_empty() {
-                terminal::write_fmt(format_args!("ERRO {}: \"{what}\"\n", error.name()));
-            } else {
-                terminal::write_fmt(format_args!("ERRO {}: {reason}\n", error.name()));
-            }
-        }
-    }
-}
-
-fn execute(command: &str) -> Result<(), Failure> {
-    match command {
-        "help" => terminal::write_str("Comandos: help, log, mem, uptime, ticks, tasks, sleep <ms>, echo <texto>\n"),
-        "mem" => terminal::write_fmt(format_args!(
-            "memoria: {}/{} bytes usados\n",
-            memory::used(),
-            memory::CAPACITY,
-        )),
-        "uptime" => {
-            let elapsed = clock::milliseconds();
-            terminal::write_fmt(format_args!("uptime: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000));
-        }
-        "ticks" => terminal::write_fmt(format_args!(
-            "ticks: {}; outras IRQ: {}\n",
-            interrupts::ticks(),
-            interrupts::unexpected(),
-        )),
-        "tasks" => {
-            let (a, b, switches) = scheduler::stats();
-            terminal::write_fmt(format_args!("tasks: A={a} B={b} switches={switches}\n"));
-        }
-        #[cfg(crash_test)]
-        other if other.starts_with("crash ") => crash_test::provoke(&other[6..]),
-        other => match other.split_once(' ').unwrap_or((other, "")) {
-            ("sleep", value) => match value.parse::<u64>() {
-                Ok(milliseconds) if milliseconds <= 10_000 => {
-                    interrupts::sleep_ms(milliseconds);
-                    terminal::write_str("Acordei\n");
-                }
-                _ => return Err(Failure { error: Error::InvalidValue, reason: "usa sleep <ms> com 0 a 10000" }),
-            },
-            ("echo", text) => terminal::write_fmt(format_args!("{text}\n")),
-            _ => return Err(Failure { error: Error::UnknownCommand, reason: "" }),
-        },
-    }
-    Ok(())
+/// Pergunta à máquina quanta RAM tem, liga a memória virtual e entrega ao kernel
+/// tudo o que ele próprio não ocupa.
+fn start_memory(dtb: usize) -> Option<()> {
+    machine::init(dtb);
+    let (start, size) = machine::tree()?.memory()?;
+    let end = start + size.min(paging::MAX_MEMORY);
+    paging::init(start, end)?;
+    unsafe { memory::init(paging::image_end(), end) };
+    Some(())
 }
 
 #[no_mangle]
@@ -150,7 +177,17 @@ pub extern "C" fn crash_dispatch(vector: usize, esr: u64, elr: u64, far: u64) ->
     // Numa IRQ ou FIQ, ESR e FAR ainda têm os valores de uma exceção anterior.
     // FAR só diz algo quando falhou um acesso à memória ou o alinhamento do PC.
     let class = esr >> 26 & 0x3f;
+    let state: u64;
+    unsafe { asm!("mrs {state}, spsr_el1", state = out(reg) state, options(nomem, nostack, preserves_flags)) };
+    if vector == 4 && is_calm(state) {
+        let stack = if paging::is_stack_guard(far as usize) { "a pilha encheu, " } else { "" };
+        lose_task(Error::CpuException, format_args!("{stack}ESR={esr:#x} ELR={elr:#x} FAR={far:#x}"));
+    }
     match (vector % 4, class) {
+        (0, 0x24 | 0x25) if paging::is_stack_guard(far as usize) => crash(
+            Error::StackOverflow,
+            format_args!("ELR={elr:#018x} FAR={far:#018x}"),
+        ),
         (0, 0x20..=0x22 | 0x24 | 0x25) => crash(
             Error::CpuException,
             format_args!("{kind} em {origin} ESR={esr:#018x} ELR={elr:#018x} FAR={far:#018x}"),
@@ -167,19 +204,41 @@ fn boot_failed(part: &str) -> ! {
     crash(Error::BootFailed, format_args!("{part}"))
 }
 
+/// Foi uma app que rebentou, com as interrupções abertas e sem nada em mãos? Então
+/// não deixou nada do kernel a meio. `state` é o estado do processador na altura.
+fn is_calm(state: u64) -> bool {
+    const IRQ_MASKED: u64 = 1 << 7;
+    state & IRQ_MASKED == 0 && !terminal::has_crashed() && scheduler::can_lose_current()
+}
+
+/// Acaba só com a tarefa atual e diz porquê. O resto continua.
+fn lose_task(error: Error, reason: fmt::Arguments<'_>) -> ! {
+    let name = scheduler::current_name();
+    let event = log::begin(format_args!("{}", name.as_str()));
+    log::finish(event, Err((error, reason)));
+    desktop::notify(format_args!("A app {} rebentou. O resto continua.", name.as_str()));
+    scheduler::task_exit()
+}
+
 /// Regista o erro, mostra os últimos acontecimentos e para o kernel. Depois
 /// disto já não há terminal onde escrever `log`.
 fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
     unsafe { asm!("msr daifset, #0xf", options(nomem, nostack, preserves_flags)) };
     // Um segundo erro enquanto se mostra o primeiro não pode recomeçar tudo.
     if !CRASHING.swap(true, Ordering::Relaxed) {
-        terminal::init(); // O crash pode ter vindo antes de o terminal existir.
+        interrupts::stop_others();
+        arch::seize();
+        terminal::crash_mode();
+        uart::init(); // O crash pode ter vindo antes de o terminal existir.
         terminal::write_fmt(format_args!("\nO KERNEL PAROU: {}: {reason}\n", error.name()));
-        let event = log::begin(format_args!("{}", scheduler::current_name()));
+        let event = log::begin(format_args!("{}", scheduler::current_name().as_str()));
         log::finish(event, Err((error, reason)));
         terminal::write_str("Ultimos acontecimentos:\n");
         log::show(CRASH_LINES);
         terminal::write_str("Fim do log.\n");
+        // Por último, porque isto já depende de mais peças: se uma delas for a que
+        // avariou, o que importa já saiu pela porta série.
+        desktop::show_crash(terminal::last_words());
     }
     loop {
         unsafe { asm!("wfe", options(nomem, nostack, preserves_flags)) };
@@ -188,6 +247,14 @@ fn crash(error: Error, reason: fmt::Arguments<'_>) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
+    let state: u64;
+    unsafe { asm!("mrs {state}, daif", state = out(reg) state, options(nomem, nostack, preserves_flags)) };
+    if is_calm(state) {
+        match info.location() {
+            Some(place) => lose_task(Error::KernelPanic, format_args!("{}:{}: {}", place.file(), place.line(), info.message())),
+            None => lose_task(Error::KernelPanic, format_args!("{}", info.message())),
+        }
+    }
     match info.location() {
         Some(place) => crash(
             Error::KernelPanic,

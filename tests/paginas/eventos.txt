@@ -1,0 +1,69 @@
+estado loading
+desce janela 1
+desce documento 1
+desce fora 1
+desce dentro 1
+desce botão 2
+no atributo click b true
+sobe botão 2 b true
+sobe dentro 3 b true
+sobe fora 3 b true
+sobe documento 3 b true
+sobe janela 3 b true
+desce janela 1
+desce documento 1
+desce fora 1
+desce dentro 1
+desce botão 2
+no atributo click b true
+sobe botão 2 b true
+sobe dentro 3 b true
+para aqui
+mas este ainda corre
+desce janela 1
+desce documento 1
+desce fora 1
+desce dentro 1
+uma vez 1
+meu {"n":1} true false 7
+meu 2 false false 7
+deixa false true true
+meu null false false 7
+objeto false meu
+sem atributo null true
+rato 5 true 1 true click [object MouseEvent]
+tecla a KeyA true true false
+desce janela 1
+desce documento 1
+ligação true
+sobe documento 3 a true
+sobe janela 3 a true
+ficou 
+estado interactive
+DOMContentLoaded true true
+estado complete
+load true true
+onload
+desce janela 1
+desce documento 1
+sobe documento 3 s true
+sobe janela 3 s true
+aberto true
+logo a seguir
+promessa
+abriu true
+tempo 0
+tempo dentro da promessa
+tempo cinco
+mensagem {"a":[1]}
+de cada vez 2
+de cada vez 3
+de cada vez 4
+desenho number true
+rebenta
+erro Uncaught ReferenceError: nada is not defined ReferenceError
+recusa não quero
+mudou o sítio fim #fim
+história /mais?x=1 {"n":2}
+voltou {"n":1} /outra
+fim /outra?y trocado

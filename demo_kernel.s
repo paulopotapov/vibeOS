@@ -113,6 +113,8 @@ exception_dispatch:
 
 .global crash_dispatch
 .type crash_dispatch, %function
+.global program_exception
+program_exception:                 // Aqui não há programas.
 crash_dispatch:
     adr x2, .Lcrash
     bl .Lprint_string
@@ -137,6 +139,14 @@ crash_dispatch:
 .global irq_dispatch
 irq_dispatch:
     ret
+
+// As tarefas da demonstração nunca acabam, mas a troca precisa deste símbolo.
+.global task_begin
+task_begin:
+    ret
+.global task_exit
+task_exit:
+    b .Ltask_failed
 
 .section .rodata, "a"
 .Lmessage:

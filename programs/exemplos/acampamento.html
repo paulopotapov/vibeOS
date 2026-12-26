@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt">
+<meta charset="utf-8">
+<title>Acampamento</title>
+<!-- A serra é uma fotografia WebP e a fogueira um GIF que se mexe. Troca-as pelas tuas:
+     basta mudar o nome dos ficheiros aqui em baixo. -->
+<style>
+  * { margin: 0; box-sizing: border-box }
+  body { min-height: 560px; background: #0a0c1a url(serra.webp) center top / cover no-repeat; color: #f3ecff; font: 16px/1.5 sans-serif }
+  header { padding: 40px 48px; max-width: 520px }
+  h1 { font-size: 40px; line-height: 1.1; margin-bottom: 12px }
+  p { color: #cfc6ea }
+  .fogo { position: absolute; left: 50%; top: 368px; width: 144px; margin-left: -72px }
+  .luz { position: absolute; left: 50%; top: 330px; width: 460px; height: 250px; margin-left: -230px; animation: tremer .9s ease-in-out infinite alternate }
+  @keyframes tremer { from { opacity: .7 } to { opacity: 1 } }
+</style>
+<header>
+  <h1>Noite na serra</h1>
+  <p>A paisagem é uma fotografia WebP, o formato que quase todos os sites usam. A luz do fogo é outra, meio transparente. A fogueira é um GIF com 26 imagens, e só anda enquanto se vê.</p>
+</header>
+<img class="luz" src="luz.webp" alt="">
+<img class="fogo" src="fogueira.gif" alt="Uma fogueira acesa">
+</html>

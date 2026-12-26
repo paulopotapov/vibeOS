@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt">
+<meta charset="utf-8">
+<title>Cores</title>
+<!-- Tudo nesta página é feito com cores que se tornam noutras: não há uma única imagem.
+     Muda uma cor ou um número, guarda, e carrega no R do navegador. -->
+<style>
+  * { margin: 0; box-sizing: border-box }
+  body { min-height: 100vh; padding: 36px 44px; color: #eef; font: 15px/1.6 sans-serif;
+         background: radial-gradient(circle at 85% 10%, #ff5fa255, transparent 45%), radial-gradient(circle at 10% 90%, #21d4fd44, transparent 50%), linear-gradient(160deg, #1b1035, #0c1226) }
+  h1 { font-size: 54px; line-height: 1.2; background: linear-gradient(90deg, #ff5fa2, #ffc857 45%, #21d4fd); background-clip: text; color: transparent }
+  header p { color: #b9bce0; margin: 4px 0 26px }
+  main { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px }
+  .carta { height: 170px; border-radius: 16px; padding: 14px 16px; display: flex; align-items: flex-end; font-weight: bold }
+  .sol { color: #3a1040; background: radial-gradient(circle at 50% 78%, #fff7c2 0 24px, #ffd76a 26px, #ff8a5c 80px, #b3487d 140px, #3d2a63) }
+  .mar { color: #042b3a; background: repeating-radial-gradient(circle at 50% 130%, #7fe7ff 0 10px, #46c6ee 10px 20px) }
+  .xadrez { background: linear-gradient(#0009, #0009), repeating-conic-gradient(#8f7bff 0 25%, #40318f 0 50%) 0 0 / 34px 34px }
+  .borda { border: 3px solid transparent; background: linear-gradient(#171331, #171331) padding-box, conic-gradient(#ff5fa2, #ffc857, #21d4fd, #ff5fa2) border-box }
+  .riscas { color: #3a1c00; background: repeating-linear-gradient(-45deg, #ffc857 0 14px, #ffb02e 14px 28px) }
+  .grelha { background: linear-gradient(#21d4fd44 1px, transparent 1px) 0 0 / 100% 17px, linear-gradient(90deg, #21d4fd44 1px, transparent 1px) 0 0 / 17px 100%, #101a35 }
+  .roda { background: radial-gradient(circle at center, #171331 0 34px, transparent 35px), conic-gradient(from 20deg in hsl longer hue, #ff5050, #ff5050) }
+  .botao { cursor: pointer; background: linear-gradient(100deg, #7a5cff, #ff5fa2, #ffc857, #7a5cff) 0 0 / 300% 100%; animation: passa 6s linear infinite }
+  @keyframes passa { to { background-position: 100% 0 } }
+</style>
+<header>
+  <h1>Só com cores</h1>
+  <p>Nesta página não há imagens. O título, as cartas e o fundo são cores que se vão tornando noutras.</p>
+</header>
+<main>
+  <div class="carta sol">Pôr do sol</div>
+  <div class="carta mar">Mar</div>
+  <div class="carta xadrez">Xadrez</div>
+  <div class="carta borda">Borda às cores</div>
+  <div class="carta riscas">Riscas</div>
+  <div class="carta grelha">Papel quadriculado</div>
+  <div class="carta roda"></div>
+  <div class="carta botao">Sempre a mudar</div>
+</main>
+</html>

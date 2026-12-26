@@ -2,7 +2,7 @@
 .balign 0x800
 
 // VBAR_EL1 tem 16 entradas de 128 bytes: quatro origens, cada uma com exceção
-// síncrona, IRQ, FIQ e SError. Só duas são esperadas hoje; as outras passam o
+// síncrona, IRQ, FIQ e SError. Quatro são esperadas; as outras passam o
 // seu número a crash_entry, que mostra o que aconteceu antes de parar.
 .macro vector target
     b \target
@@ -25,8 +25,8 @@ exception_vectors:
     vector irq_current_spx          // +0x280: EL1, SPx, IRQ
     vector_crash 6                  // +0x300: EL1, SPx, FIQ
     vector_crash 7                  // +0x380: EL1, SPx, SError
-    vector_crash 8                  // +0x400: EL0 AArch64, síncrona
-    vector_crash 9                  // +0x480: EL0 AArch64, IRQ
+    vector sync_from_program        // +0x400: EL0 AArch64, síncrona
+    vector irq_current_spx          // +0x480: EL0 AArch64, IRQ
     vector_crash 10                 // +0x500: EL0 AArch64, FIQ
     vector_crash 11                 // +0x580: EL0 AArch64, SError
     vector_crash 12                 // +0x600: EL0 AArch32, síncrona
@@ -99,6 +99,9 @@ crash_entry:
     msr daifset, #0xf
     adrp x1, __crash_stack_top
     add x1, x1, :lo12:__crash_stack_top
+    mrs x2, mpidr_el1
+    and x2, x2, #7                 // Cada CPU tem a sua: 16 KiB, para baixo.
+    sub x1, x1, x2, lsl #14
     mov sp, x1
     mrs x1, esr_el1                // Motivo da exceção.
     mrs x2, elr_el1                // Onde aconteceu.

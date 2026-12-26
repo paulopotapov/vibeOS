@@ -1,0 +1,26 @@
+# Muito mais memória do que há, mas quase toda deitada fora logo a seguir.
+struct No { texto: text, resto: [No] }
+fn arvore(fundo: int) -> No {
+    if fundo == 0 { return No { texto: "folha {random(10) * 0}", resto: [] } }
+    return No { texto: "ramo {fundo}", resto: [arvore(fundo - 1), arvore(fundo - 1)] }
+}
+fn conta(no: No) -> int {
+    let soma = 1
+    for filho in no.resto { soma += conta(filho) }
+    return soma
+}
+let guardada = arvore(8)
+let antes = text(guardada)
+let soma = 0
+for volta in 0..60 { soma += conta(arvore(9)) }
+print(soma) #= 61380
+let texto = ""
+for i in 0..3000 { texto += "linha {i} " }
+print(len(texto)) #= 31890
+let grande: [text] = []
+for i in 0..20000 { grande.push("n{i}") }
+let certos = 0
+for i in 0..20000 { if grande[i] == "n{i}" { certos += 1 } }
+print(certos) #= 20000
+for i in 0..200 { let deitada = fill(100000, i) }
+print(text(guardada) == antes, conta(guardada)) #= true 511

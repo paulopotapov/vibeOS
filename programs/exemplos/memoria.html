@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<title>Jogo da memória</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px 28px; background: #17324d; color: #f6efe0; font: 16px/1.4 sans-serif; overflow: hidden; }
+  main { width: 700px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  h1 { flex: 1; margin: 0; font-size: 28px; line-height: 1.1; }
+  h1 small { display: block; margin-top: 4px; font-size: 14px; font-weight: normal; color: #a9c0d3; }
+  button { padding: 10px 16px 12px; border: 0; border-radius: 10px; background: #f2b134; color: #17324d; font: bold 15px sans-serif; box-shadow: 0 5px 0 #b57d12; cursor: pointer; }
+  /* Enquanto se carrega, o botão vai mesmo para baixo. */
+  button:active { transform: translateY(4px); box-shadow: 0 1px 0 #b57d12; }
+  button.calmo { background: #2d5474; color: #f6efe0; box-shadow: 0 5px 0 #0f2438; }
+  button.calmo:active { box-shadow: 0 1px 0 #0f2438; }
+  #mesa { position: relative; height: 452px; }
+  .carta { position: absolute; width: 104px; height: 140px; border-radius: 12px; background: #e2583e; border: 6px solid #f6efe0; box-shadow: 0 4px 10px #0005; cursor: pointer; }
+  .carta svg { display: none; width: 100%; height: 100%; padding: 14px 8px; }
+  .carta i { position: absolute; left: 12px; top: 12px; right: 12px; bottom: 12px; border: 2px solid #f6efe066; border-radius: 6px; }
+  .carta.virada { background: #fffaf0; cursor: default; }
+  .carta.virada svg { display: block; }
+  .carta.virada i { display: none; }
+  .carta:active { filter: brightness(0.85); }
+  .papel { position: absolute; width: 10px; height: 14px; }
+  #fim { position: absolute; left: 190px; top: 180px; width: 320px; padding: 12px 0; border-radius: 40px; background: #17324d; box-shadow: 0 8px 24px #0008; text-align: center; font-size: 42px; font-weight: bold; visibility: hidden; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Jogo da memória<small id="conta">Encontra os pares</small></h1>
+    <button id="lenta" class="calmo">Câmara lenta</button>
+    <button id="nova">Baralhar</button>
+  </header>
+  <div id="mesa"><div id="fim">Está feito!</div></div>
+</main>
+<script>
+  const mesa = document.getElementById("mesa"), conta = document.getElementById("conta"), fim = document.getElementById("fim");
+  const desenhos = [
+    ["sol", '<circle cx="50" cy="50" r="26" fill="#f2b134"/><path d="M50 6v12M50 82v12M6 50h12M82 50h12M19 19l8 8M73 73l8 8M81 19l-8 8M27 73l-8 8" stroke="#f2b134" stroke-width="8" stroke-linecap="round"/>'],
+    ["lua", '<path d="M66 12A40 40 0 1 0 88 66 34 34 0 0 1 66 12z" fill="#4f6db8"/>'],
+    ["coração", '<path d="M50 88C10 58 8 38 14 26 22 12 42 12 50 30 58 12 78 12 86 26 92 38 90 58 50 88z" fill="#e2583e"/>'],
+    ["estrela", '<path d="M50 6l13 30 32 3-24 22 7 32-28-17-28 17 7-32L5 39l32-3z" fill="#e39a1b"/>'],
+    ["gota", '<path d="M50 6C70 36 82 50 82 64a32 32 0 0 1-64 0C18 50 30 36 50 6z" fill="#2f97b7"/>'],
+    ["folha", '<path d="M88 12C40 12 12 36 16 82 60 88 88 60 88 12z" fill="#4b9b5a"/><path d="M12 90L66 36" stroke="#2f6a3b" stroke-width="6" stroke-linecap="round"/>'],
+    ["raio", '<path d="M58 4L18 56h26l-8 40 44-56H52z" fill="#8457b8"/>'],
+    ["peixe", '<path d="M4 50C22 20 56 20 74 46L94 26v48L74 54C56 80 22 80 4 50z" fill="#d9608f"/><circle cx="26" cy="46" r="5" fill="#fff"/>'],
+    ["casa", '<path d="M14 88V44L50 12l36 32v44z" fill="#b5713a"/><path d="M40 88V60h20v28z" fill="#fffaf0"/>'],
+  ];
+  const passo = 118, suave = "cubic-bezier(0.2, 0.8, 0.3, 1.1)";
+  let ritmo = 1, abertas = [], jogadas = 0, pares = 0, jogo = 0;
+
+  // Tudo o que se mexe aqui passa por esta função, para a câmara lenta apanhar tudo.
+  const mexe = (quem, passos, tempo) => {
+    const andar = quem.animate(passos, tempo);
+    andar.playbackRate = ritmo;
+    return andar.finished;
+  };
+  const vira = async (carta, aberta) => {
+    await mexe(carta, { transform: ["scaleX(1)", "scaleX(0)"] }, { duration: 130, easing: "ease-in" });
+    carta.classList.toggle("virada", aberta);
+    // Para quem lê a página em vez de a ver, e para uma IA.
+    carta.setAttribute("aria-label", aberta ? carta.dataset.nome : `carta ${carta.dataset.lugar}`);
+    await mexe(carta, { transform: ["scaleX(0)", "scaleX(1)"] }, { duration: 130, easing: "ease-out" });
+  };
+  const festa = () => {
+    fim.style.visibility = "visible";
+    mexe(fim, [{ transform: "scale(0)" }, { transform: "scale(1.2)", offset: 0.7 }, { transform: "scale(1)" }], 700);
+    for (let n = 0; n < 40; n++) {
+      const papel = document.createElement("div");
+      papel.className = "papel";
+      papel.style.cssText = `left: ${350 + Math.random() * 40 - 20}px; top: 190px; background: hsl(${n * 47}, 80%, 60%)`;
+      mesa.append(papel);
+      const x = Math.random() * 640 - 320, y = -120 - Math.random() * 130;
+      mexe(papel, [
+        { transform: "translate(0px, 0px) rotate(0deg)", easing: "ease-out" },
+        { transform: `translate(${x * 0.7}px, ${y}px) rotate(${x}deg)`, offset: 0.4, easing: "ease-in" },
+        { transform: `translate(${x}px, 330px) rotate(${x * 4}deg)` },
+      ], { duration: 1500 + Math.random() * 900 }).then(() => papel.remove());
+    }
+  };
+  const escolhe = async (carta) => {
+    if (abertas.length === 2 || carta.classList.contains("virada") || abertas.includes(carta)) return;
+    const este = jogo;
+    abertas.push(carta);
+    await vira(carta, true);
+    if (abertas.length < 2 || carta !== abertas[1] || este !== jogo) return;
+    const duas = abertas;
+    jogadas++;
+    if (duas[0].dataset.nome === duas[1].dataset.nome) {
+      pares++;
+      abertas = [];
+      for (const uma of duas) mexe(uma, { transform: ["scale(1)", "scale(1.18)", "scale(1)"] }, { duration: 380, easing: "ease-in-out" });
+      if (pares === desenhos.length) festa();
+    } else {
+      await Promise.all(duas.map((uma) => mexe(uma, { transform: ["none", "translateX(-7px)", "translateX(7px)", "translateX(-5px)", "none"] }, { duration: 320, delay: 350 })));
+      if (este !== jogo) return;
+      await Promise.all(duas.map((uma) => vira(uma, false)));
+      if (este === jogo) abertas = [];
+    }
+    conta.textContent = `${pares} de ${desenhos.length} pares, em ${jogadas} ${jogadas === 1 ? "jogada" : "jogadas"}`;
+  };
+  const baralha = () => {
+    jogo++;
+    mesa.querySelectorAll(".carta, .papel").forEach((velha) => velha.remove());
+    fim.style.visibility = "hidden";
+    [abertas, jogadas, pares] = [[], 0, 0];
+    conta.textContent = "Encontra os pares";
+    const monte = desenhos.flatMap((desenho) => [desenho, desenho]);
+    for (let n = monte.length - 1; n > 0; n--) {
+      const outro = Math.floor(Math.random() * (n + 1));
+      [monte[n], monte[outro]] = [monte[outro], monte[n]];
+    }
+    monte.forEach(([nome, desenho], n) => {
+      const carta = document.createElement("div");
+      const x = (n % 6) * passo, y = Math.floor(n / 6) * (passo + 38);
+      carta.className = "carta";
+      [carta.dataset.nome, carta.dataset.lugar] = [nome, n + 1];
+      carta.setAttribute("role", "button");
+      carta.setAttribute("aria-label", `carta ${n + 1}`);
+      carta.style.cssText = `left: ${x}px; top: ${y}px`;
+      carta.innerHTML = `<i></i><svg viewBox="0 0 100 100">${desenho}</svg>`;
+      carta.onclick = () => escolhe(carta);
+      mesa.insertBefore(carta, fim);
+      // Vêm todas do mesmo monte, umas atrás das outras.
+      mexe(carta, [{ transform: `translate(${295 - x}px, ${300 - y}px) rotate(${n * 23 - 200}deg)` }, { transform: "none" }], { duration: 520, delay: n * 45, easing: suave, fill: "backwards" });
+    });
+  };
+  document.getElementById("nova").onclick = baralha;
+  document.getElementById("lenta").onclick = (event) => {
+    ritmo = ritmo === 1 ? 0.2 : 1;
+    event.target.textContent = ritmo === 1 ? "Câmara lenta" : "Depressa";
+    document.getAnimations().forEach((andar) => andar.updatePlaybackRate(ritmo));
+  };
+  baralha();
+</script>
+</body>
+</html>

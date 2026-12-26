@@ -1,0 +1,85 @@
+[1,2,3,4,5] [5,4,3,2,1] [1,10,9] ["a","b",null] 2 -1 true
+[1,4] [2,3] [5,1,4,2,3,6,7,[8]] 5-1-4-2-3 [3,2,4,1,5] 5 4 2 5 -1
+[2,3] [1] [] [1] [5] [1] ["a","b",4] [1]
+[1,2,[3,[4]]] [1,2,3,4] [1,2,2,4] [0,0,0] [0,1,4] [7,8]
+6 3-2-1 [1,2,3] TypeError: Reduce of empty array with no initial value
+true false {"value":[0,3],"done":false} [0,1] [[0,"a"],[1,"b"]] [2,3,3]
+[2,null,6] 3 ["0","2"]
+2
+[1]
+[1,null,null,1] 4
+4 3 2 true 1 true false [1,9,3] [1,3] [1,3]
+["aa","bb","cc"] ["a","ñ","😀"] [1,2] true -1 1,2,3,, RangeError: Invalid array length
+zcbd {"1":[{"n":"z","a":1},{"n":"c","a":1}],"2":[{"n":"b","a":2},{"n":"d","a":2}]}
+true [0,1,2,3,4]
+b 98 128512 2 3 c OLÁ MUNDO áé SS
+["a","b","c"] ["a","b","c"] ["a","b","c"] ["a","1","b","2",""] ["abc"] ["a","b"] [""] [] ["a","b"]
+x| x |   x| 005 5ab ababab RangeError: Invalid count value: -1
+2 4 5 true true true de bcd de
+a-bX aXXbXX smith, john aBc $ 012 a[b]c abc
+["test1","1"] ["test1","test2"] null ["a10","b22"] 2 -1
+-1 1 0 ["a","e","E","é","z"] 6 Acao
+Hi 😀 true a1nullundefinedtrue b true true a%20b%26%C3%A7%2F%F0%9F%98%80 a ç http://x.y/a%20b?c=%C3%A7#d URIError: URI malformed
+0.30000000000000004 1e+21 1e-7 123456789012345680000 1.5e+300 5e-324 0 0.000001 0.3333333333333333 100 1e+100 11001 ff 0.1 -73 3.11037476006703156
+1.00 1.4 1 3 1234.57 -2 1e+21 0.00 0.00000123 123.5 0.00001 1.2e+6 1.23e+4 0e+0 1.5e-4
+42 31 35 NaN -12 3.14 -50 NaN 12 NaN 0 5 5 0 1 5 NaN 1000 Infinity
+true false false 9007199254740991 true true false true true
+3 -2 0 -2 2 -1 -1 null 0 NaN 5 3 1.4142135623730951 3 3 1.4142135623730951 5 31 -5 5.5 0.7853981633974483 3.141592653589793
+0.841470984808 0.540302305868 1.557407724655 2.718281828459 2.302585092994 0.523598775598 1.047197551197 1.107148717794 1.175201193644 0.462117157260 1.414213562373 0.001 2.5937424601000023
+["1","2","b","a"] ["y","x",1,2] [["1","y"],["2","x"],["b",1],["a",2]] {"1":"y","2":"x","b":1,"a":2,"c":3} {"x":1,"y":2} true
+{"x":1,"in":{"y":2}} true TypeError: Cannot assign to read only property 'x' of object '#<Object>' TypeError: Cannot add property novo, object is not extensible TypeError: Cannot delete property 'x' of #<Object> TypeError
+{"g":5} 1 ["g"] {"value":1,"writable":false,"enumerable":false,"configurable":false} ["h","g"] TypeError: Cannot redefine property: h TypeError: Cannot set property g of #<Object> which has only a getter
+{"own":2} 1 true false
+["own","inherited"] true
+[object Array] [object Null] [object Object] [object Object] () => 1 function f(a, b) { return a; } false [["0","a"],["1","b"]] true
+{"a":[1,2,{"b":null}],"c":"é\n","d":-150,"e":true} {"n":null,"d":"1970-01-01T00:00:00.000Z","nan":null,"nested":{"a":[]}} [null,null,null] "a\"b\\\n\u0001" true
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ],
+  "c": {},
+  "d": []
+}
+[
+--1,
+--{
+----"a": 2
+--}
+]
+{"a":1,"c":{"a":3}} {"a":2,"b":"x"} {"a":2,"b":{"c":3}}
+SyntaxError SyntaxError SyntaxError SyntaxError TypeError "tj"
+[["b",2],["c",3],[null,4],[0,5]] 4 4 5 false ["b","c",null,0] [2,3,4,5]
+b 2
+c 3
+NaN 4
+0 5
+k b
+k NaN
+k 0
+["h","e","l","o"] 4 true true false 6 [2]
+[1,2,3,4,5]
+1 false
+499500 500
+10 k990,k991,k992,k993,k994,k995,k996,k997,k998,k999
+0
+true true ["12",null] 2026 true false true true true ["b",null,"b"]
+ a <a> <a><b> true false 5 false ll xyz a-b@c.d true true false ção
+["1@2","2@5","3@8"] 0 /a\/b/gi a(\d) g true /a|b/g SyntaxError abcd ["zaacbbbcac","z","ac","a",null,"c"]
+25/12/2026 camel case string ["a","b","c"] true 12 y -d true ["ab",null] \/ axc
+2026-12-25T10:30:15.123Z 1798194615123 2026-12-25T10:30:15.123Z 5 true 2026-01-31T00:00:00.000Z 29 2 RangeError: Invalid time value Invalid Date 1970 2026-12-25T10:00:00.000Z 2026-12-25T09:00:00.000Z
+2026-03-03T00:00:00.000Z
+2026-02-28T00:00:00.000Z Sat, 28 Feb 2026 00:00:00 GMT 1969-12-31T23:59:59.999Z -31536000000 null 1000 true string 2026-12-25T08:00:00.000Z
+1,2,3 1,4,5 9,8,7 bound bf 1 5 2 bf
+["b"] ["get a","set b","has a","del a","keys"]
+8 3
+3 true 2 0
+3 [2,4,6] true [1,2,3] [1,2,3]
+4
+[1,2,44] 3 true 2 [1.5,2.5] 255 [2,44] [2,4,88] true [object Uint8Array] 1-2-44 [1,2,3] 2
+255 -2 -257 1.5
+[2,4,6] [1] 5 1
+$1,234.50 1,234,567.891 26% December 25, 2026 25/12/2026 sexta-feira, 25 de dezembro de 2026 one 3:05:00 PM
+%E9%20%E3+/%u20AC é€%zz% true
+true 120 0

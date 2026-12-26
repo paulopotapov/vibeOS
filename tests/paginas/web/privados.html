@@ -1,0 +1,34 @@
+<!doctype html>
+<script>
+// Como os programas a sério escondem as coisas: métodos, leitores e fechos privados.
+const say = (name, work) => { let out; try { out = work(); } catch (error) { out = `${error.name}`; } console.log(name, out); };
+say("método", () => { class A { #e() { return 1; } go() { return this.#e(); } } return new A().go(); });
+say("campo com seta", () => { class A { #e = () => this.x; x = 2; go() { return this.#e(); } } return new A().go(); });
+say("em filho", () => { class A { #e() { return 3; } go() { return this.#e(); } } class B extends A { #e() { return 4; } to() { return this.#e() + this.go(); } } return new B().to(); });
+say("parado", () => { class A { static #e() { return 5; } static go() { return A.#e(); } } return A.go(); });
+say("na construção", () => { class A { constructor() { this.v = this.#e(); } #e() { return 6; } } return new A().v; });
+say("leitor", () => { class A { get #e() { return () => 8; } go() { return this.#e(); } } return new A().go(); });
+say("escritor", () => { class A { #v = 0; set #e(v) { this.#v = v; } go() { this.#e = 9; return this.#v; } } return new A().go(); });
+say("opcional", () => { class A { #e; go() { return this.#e?.() ?? "nada"; } } return new A().go(); });
+say("em seta dentro de função", () => { class A { #e(x) { return x * 2; } go() { return [1, 2].map((x) => this.#e(x)).join(); } } return new A().go(); });
+say("eval de classe", () => { const A = eval("(class { #e() { return 10; } go() { return this.#e(); } })"); return new A().go(); });
+say("em HTMLElement", () => { class E extends HTMLElement { #e() { return 11; } constructor() { super(); this.v = this.#e(); } } customElements.define("x-e", E); return new E().v; });
+say("assíncrono", () => { class A { async #e() { return 13; } go() { return this.#e() instanceof Promise; } } return new A().go(); });
+say("gerador", () => { class A { *#e() { yield 14; } go() { return [...this.#e()].join(); } } return new A().go(); });
+say("tag", () => { class A { #e(s) { return s[0]; } go() { return this.#e`quinze`; } } return new A().go(); });
+say("in", () => { class A { #e() {} static has(o) { return #e in o; } } return [A.has(new A()), A.has({})].join(); });
+say("super", () => { class A { e() { return 16; } } class B extends A { #e() { return super.e(); } go() { return this.#e(); } } return new B().go(); });
+say("nome igual fora", () => { class A { #e() { return 17; } in() { const self = this; return new (class { #f = 1; go() { return self.#e() + this.#f; } })().go(); } } return new A().in(); });
+say("troca", () => { class A { #e = 1; go() { [this.#e] = [18]; this.#e += 1; this.#e ??= 5; return this.#e++ + this.#e; } } return new A().go(); });
+say("atrasado", () => { class A { #e = null; set(f) { this.#e = f; } go() { return this.#e(19); } } const a = new A(); a.set((x) => x); return a.go(); });
+say("campo com mesmo nome", () => { class A { #e() { return 20; } e = this.#e; go() { return this.e === this.#e && this.e(); } } return new A().go(); });
+say("campo antes do método", () => { class A { v = this.#e(); #e() { return 21; } } return new A().v; });
+say("bloco parado", () => { let read; class A { #e = 22; static { read = (a) => a.#e; } } return read(new A()); });
+say("ligada", () => { class A { #e() { return this.n; } n = 23; constructor() { this.#f = this.#e.bind(this); } #f; go() { const f = this.#f; return f(); } } return new A().go(); });
+document.body ?? document.documentElement.append(document.createElement("body"));
+for (const target of [document, document.createDocumentFragment(), document.createTextNode("a"), window]) console.log(typeof target.hasAttribute, typeof target.getAttribute, typeof target.matches, typeof target.contains);
+const seen = [];
+new MutationObserver((all, self) => { self.disconnect(); for (const one of all) seen.push(one.type, one.target.nodeName, typeof one.target.hasAttribute, one.addedNodes.length); console.log(seen.join()); }).observe(document, { childList: true, subtree: true, attributes: true });
+document.head.append(document.createElement("meta")); document.documentElement.setAttribute("a", "b");
+console.log([...document.querySelectorAll("*")].every((one) => typeof one.hasAttribute === "function"), typeof document.activeElement?.hasAttribute, typeof document.elementFromPoint(1, 1)?.hasAttribute, typeof document.currentScript.hasAttribute, typeof document.scrollingElement.hasAttribute);
+</script>

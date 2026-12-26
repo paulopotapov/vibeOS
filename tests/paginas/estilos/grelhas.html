@@ -1,0 +1,18 @@
+<!doctype html><html><head><style>
+* { box-sizing: border-box } body { margin: 10px; line-height: 20px }
+.g { display: grid; gap: 10px; margin-bottom: 15px; background: #efe } .g > * { background: #cec; padding: 5px }
+</style></head><body>
+<div class="g" style="grid-template-columns:1fr 1fr 1fr"><div>1</div><div>2</div><div>3</div><div>4<br>4</div><div>5</div></div>
+<div class="g" style="grid-template-columns:200px 1fr 2fr"><div>1</div><div>2</div><div>3</div></div>
+<div class="g" style="grid-template-columns:repeat(4,minmax(0,1fr))"><div style="grid-column:span 2">1</div><div>2</div><div>3</div><div style="grid-column:1/-1">4</div><div style="grid-column:2/4;grid-row:4">5</div><div>6</div></div>
+<div class="g" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div></div>
+<div class="g" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))"><div>1</div><div>2</div></div>
+<div class="g" style="grid-template:'topo topo' 40px 'lado corpo' auto 'fim fim' / 150px 1fr"><div style="grid-area:corpo">corpo<br>do<br>meio</div><div style="grid-area:topo">topo</div><div style="grid-area:lado">lado</div><div style="grid-area:fim">fim</div></div>
+<div class="g" style="grid-template-columns:auto 1fr auto"><div>curto</div><div>meio</div><div>um pouco mais</div></div>
+<div class="g" style="grid-template-columns:1fr 1fr;align-items:center;justify-items:center"><div>a</div><div>b<br>b</div></div>
+<div class="g" style="grid-template-rows:50px 1fr;height:200px"><div>a</div><div>b</div></div>
+<div class="g" style="place-items:center;height:100px"><div>ao centro</div></div>
+<div class="g" style="grid-auto-flow:column;justify-content:start"><div>a</div><div>bb</div><div>ccc</div></div>
+<div class="g" style="grid-template-columns:100px 100px;justify-content:space-between"><div style="grid-row:span 2">alta</div><div>b</div><div>c</div></div>
+<div class="g"><div>só</div><div>uma coluna</div></div>
+</body></html>

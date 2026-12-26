@@ -1,0 +1,24 @@
+<!doctype html><html><head><style>
+:root { --cor: #08c; --meio: calc(var(--n) * 8px); --n: 2; --mal: var(--nada); --a: var(--b); --b: var(--a) }
+@layer base, extra; @layer extra { .camada { color: red } } @layer base { .camada { color: blue; background: yellow } #x.camada { color: lime } }
+@media (min-width: 600px) and (max-width: 900px) { .media { color: rgb(1 2 3) } } @media print { .media { color: red } }
+@media (width >= 2000px), (hover: none) { .media { color: red } } @media not all and (min-width: 100px) { .media { color: red } }
+@supports (display: grid) and (not (display: inline-magia)) { .apoio { color: hsl(120, 100%, 25%) } } @supports (cor: x) { .apoio { color: red } }
+p { color: green } .p { color: teal } p.p { color: navy } #p { color: #abc } p { color: red !important } .imp { color: purple !important }
+.var { color: var(--cor); padding: var(--meio) } .falta { color: var(--nada, orange) } .mal { color: var(--mal); background: var(--a, pink) }
+.fora { color: rebeccapurple; & .dentro { color: tomato } .outra & { color: red } &.mais { background: #0f08 } @media (min-width: 1px) { padding: 3px } > b { color: gold } }
+a:not(.x):first-child { color: crimson } li:nth-child(2n+1) { background: rgba(0, 0, 0, .5) } li:is(.k, #z) { color: indigo } :where(#w) { color: red } i { color: black }
+.herda { color: maroon; border: 2px solid } .herda * { color: inherit } .volta { color: initial } [data-x="1" i] { color: olive } [lang|=pt] { background: cyan }
+.antes::before { content: "abc" } .antes::after { content: "\201C" } .bloco::before { content: ''; display: block; height: 7px }
+.mist { color: color-mix(in srgb, red 25%, blue); background: oklch(70% 0.1 200) } .cap { text-transform: uppercase } .min { width: min(50%, 200px); height: clamp(10px, 5vw, 30px) }
+/* comentário } { */ .fim { color: #123456 } .partida { color } .depois { color: #654321 }
+</style><style media="print">.fim { color: red }</style></head><body>
+<div class="camada">camada</div><div class="camada" id="x">camada x</div><div class="media">media</div><div class="apoio">apoio</div>
+<p class="p" id="p">p</p><p class="imp">imp</p><div class="var">var</div><div class="falta">falta</div><div class="mal">mal</div>
+<div class="fora mais">fora <u class="dentro">dentro</u><b>b</b></div><div class="outra"><div class="fora">f</div></div>
+<div><a href="#">primeira</a> <a href="#">segunda</a></div><ul><li>1<li class="k">2<li id="z">3</ul><i id="w">w</i>
+<div class="herda">h <em>em</em> <span class="volta">v</span></div><div data-x="1" lang="pt-PT">x</div>
+<div><span class="antes">meio</span></div><div class="bloco">b</div><div class="mist">mistura</div><div class="cap">maiúsculas</div><div class="min">m</div>
+<div class="fim">fim</div><div class="depois" style="padding: 1px; color: #111 !important">depois</div><div style="color:RED;Background-Color:#FFF">maiúsculas</div>
+<font color="#00ff00" size="5">velha</font>
+</body></html>

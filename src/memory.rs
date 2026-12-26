@@ -1,47 +1,94 @@
-//! Primeira reserva de memória do kernel: arena fixa, sem libertação.
-//! Só o CPU 0 executa Rust nesta fase. O cursor atómico evita sobreposição
-//! se o escalonador cooperativo começar a fazer reservas mais tarde.
+//! A memória do kernel: toda a RAM que sobra depois dele, para pedir e devolver.
+//! É daqui que vêm `Box`, `Vec` e `String`.
 
-use core::ptr;
-use core::slice;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::alloc::{GlobalAlloc, Layout};
+use core::ptr::{self, NonNull};
 
-pub const CAPACITY: usize = 64 * 1024;
-const MAX_ALIGNMENT: usize = 4096;
+use crate::arch::IrqGuard;
+use crate::heap::Heap;
+use crate::paging::PAGE;
 
-#[repr(align(4096))]
-struct AlignedHeap {
-    bytes: [u8; CAPACITY],
+static mut HEAP: Heap = Heap::new();
+
+fn with<T>(action: impl FnOnce(&mut Heap) -> T) -> T {
+    let _guard = IrqGuard::new();
+    action(unsafe { &mut *(&raw mut HEAP) })
 }
 
-static mut HEAP: AlignedHeap = AlignedHeap { bytes: [0; CAPACITY] };
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-pub fn used() -> usize {
-    NEXT.load(Ordering::Acquire)
+/// Entrega ao kernel a RAM de `start` a `end`.
+///
+/// # Safety
+/// Tem de estar mapeada e ninguém mais a pode usar.
+pub unsafe fn init(start: usize, end: usize) {
+    with(|heap| unsafe { heap.add(start, end) });
 }
 
-pub fn allocate(size: usize, align: usize) -> Option<&'static mut [u8]> {
-    if size == 0 || !align.is_power_of_two() || align > MAX_ALIGNMENT {
-        return None;
+#[derive(Clone, Copy, PartialEq)]
+pub struct Usage {
+    pub used: usize,
+    pub peak: usize,
+    pub capacity: usize,
+    pub blocks: usize,
+}
+
+pub fn usage() -> Usage {
+    with(|heap| Usage { used: heap.used(), peak: heap.peak(), capacity: heap.capacity(), blocks: heap.blocks() })
+}
+
+/// O que nunca se dá aos programas nem às janelas deles: o kernel precisa sempre de algum para
+/// continuar a responder, nem que seja para dizer que já não há.
+const RESERVE: usize = 8 << 20;
+
+/// Ainda há estes bytes para dar a um programa?
+pub fn has_room(bytes: usize) -> bool {
+    let usage = usage();
+    (usage.capacity - usage.used).checked_sub(RESERVE).is_some_and(|spare| bytes <= spare)
+}
+
+/// Páginas inteiras, seguidas e a zeros. Libertam-se como qualquer memória.
+pub fn zeroed_pages(count: usize) -> Option<NonNull<u8>> {
+    let size = count.checked_mul(PAGE)?;
+    let pointer = with(|heap| heap.allocate(size, PAGE))?;
+    unsafe { ptr::write_bytes(pointer.as_ptr(), 0, size) };
+    Some(pointer)
+}
+
+/// # Safety
+/// `pages` tem de vir de `zeroed_pages` e já ninguém o pode usar.
+pub unsafe fn free_pages(pages: NonNull<u8>) {
+    with(|heap| unsafe { heap.free(pages) });
+}
+
+struct Allocator;
+
+#[global_allocator]
+static ALLOCATOR: Allocator = Allocator;
+
+unsafe impl GlobalAlloc for Allocator {
+    #[inline(never)]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        crate::heap::unknown(with(|heap| heap.allocate(layout.size(), layout.align())).map_or(ptr::null_mut(), NonNull::as_ptr))
     }
 
-    let mut current = NEXT.load(Ordering::Relaxed);
-    loop {
-        let aligned = current.checked_add(align - 1)? & !(align - 1);
-        let end = aligned.checked_add(size)?;
-        if end > CAPACITY {
-            return None;
-        }
+    #[inline(never)]
+    unsafe fn dealloc(&self, pointer: *mut u8, _: Layout) {
+        let pointer = crate::heap::unknown(pointer);
+        with(|heap| unsafe { heap.free(NonNull::new_unchecked(pointer)) });
+    }
 
-        match NEXT.compare_exchange_weak(current, end, Ordering::AcqRel, Ordering::Relaxed) {
-            Ok(_) => {
-                // Cada reserva ganha uma região exclusiva e não sobreposta da arena.
-                let base = unsafe { ptr::addr_of_mut!(HEAP.bytes).cast::<u8>() };
-                let start = unsafe { base.add(aligned) };
-                return Some(unsafe { slice::from_raw_parts_mut(start, size) });
+    #[inline(never)]
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let pointer = crate::heap::unknown(pointer);
+        unsafe {
+            if with(|heap| heap.resize_in_place(NonNull::new_unchecked(pointer), size)) {
+                return pointer;
             }
-            Err(next) => current = next,
+            let new = self.alloc(Layout::from_size_align_unchecked(size, layout.align()));
+            if !new.is_null() {
+                ptr::copy_nonoverlapping(pointer, new, layout.size().min(size));
+                self.dealloc(pointer, layout);
+            }
+            new
         }
     }
 }

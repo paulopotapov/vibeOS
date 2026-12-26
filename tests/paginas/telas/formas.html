@@ -1,0 +1,40 @@
+<!doctype html><title>Formas</title><canvas id=tela width=420 height=320></canvas><script>
+const c = document.getElementById("tela").getContext("2d");
+// Retângulos: lisos, meio transparentes, no meio de dois pontos, ao contrário e só o contorno.
+c.fillStyle = "#26547c"; c.fillRect(10, 10, 50, 40);
+c.fillStyle = "rgba(239, 71, 111, .6)"; c.fillRect(40, 30, 50, 40);
+c.fillStyle = "gold"; c.fillRect(99.5, 10.25, 30.5, 20.5);
+c.fillRect(130, 70, -30, -25);
+c.strokeStyle = "seagreen"; c.lineWidth = 3; c.strokeRect(70, 10, 20, 15);
+c.lineJoin = "round"; c.lineWidth = 8; c.strokeRect(20, 65, 40, 20); c.lineJoin = "miter";
+c.clearRect(20, 20, 15, 12.5);
+// Círculos e bocados deles, para os dois lados.
+c.beginPath(); c.arc(170, 40, 28, 0, Math.PI * 2); c.fillStyle = "tomato"; c.fill();
+c.beginPath(); c.arc(170, 40, 18, -1, 2); c.lineWidth = 5; c.strokeStyle = "#fff"; c.stroke();
+c.beginPath(); c.moveTo(230, 40); c.arc(230, 40, 28, .4, 5.8); c.closePath(); c.fillStyle = "#ffd166"; c.fill(); c.lineWidth = 2; c.strokeStyle = "#333"; c.stroke();
+c.beginPath(); c.arc(290, 40, 25, 0, 2, true); c.lineCap = "round"; c.lineWidth = 6; c.stroke(); c.lineCap = "butt";
+c.beginPath(); c.ellipse(350, 40, 30, 14, .5, 0, 7); c.fillStyle = "purple"; c.fill();
+c.beginPath(); c.ellipse(390, 45, 10, 25, -.3, 1, 4, true); c.lineWidth = 3; c.stroke();
+// Curvas, cantos redondos e bicos.
+c.beginPath(); c.moveTo(10, 140); c.quadraticCurveTo(40, 80, 70, 140); c.bezierCurveTo(80, 170, 110, 100, 130, 150); c.lineWidth = 4; c.strokeStyle = "navy"; c.stroke();
+c.beginPath(); c.moveTo(150, 90); c.arcTo(220, 90, 220, 160, 30); c.lineTo(220, 160); c.lineWidth = 6; c.stroke();
+c.beginPath(); c.moveTo(240, 100); c.arcTo(300, 100, 260, 150, 12); c.arcTo(250, 160, 240, 100, 5); c.closePath(); c.fillStyle = "teal"; c.fill();
+c.beginPath(); c.roundRect(320, 90, 80, 50, [20, 5, 30]); c.roundRect(330, 100, 40, 25, 8); c.fillStyle = "slateblue"; c.fill("evenodd");
+c.beginPath(); c.roundRect(400, 200, -60, -40, [2, 10, 20, 4]); c.lineWidth = 2; c.stroke();
+for (const [at, join] of ["miter", "round", "bevel"].entries()) {
+  c.lineJoin = join; c.lineWidth = 12; c.beginPath(); c.moveTo(20 + at * 60, 220); c.lineTo(40 + at * 60, 180); c.lineTo(60 + at * 60, 220); c.stroke();
+}
+c.lineJoin = "miter"; c.miterLimit = 2; c.beginPath(); c.moveTo(200, 220); c.lineTo(220, 180); c.lineTo(240, 220); c.stroke(); c.miterLimit = 10;
+// Tracejados.
+c.lineWidth = 4; c.setLineDash([12, 6]); c.beginPath(); c.moveTo(10, 240); c.lineTo(200, 240); c.stroke();
+c.lineDashOffset = 5; c.setLineDash([10, 4, 2]); c.strokeRect(220, 235, 60, 30); c.setLineDash([]); c.lineDashOffset = 0;
+// Medidas que mudam: rodar, aumentar só para um lado, e o traço a ir atrás.
+c.save(); c.translate(340, 240); c.rotate(.6); c.fillStyle = "crimson"; c.fillRect(-20, -12, 40, 24); c.scale(3, 1); c.lineWidth = 2; c.strokeStyle = "black"; c.strokeRect(-6, -10, 12, 20); c.restore();
+c.save(); c.beginPath(); c.moveTo(20, 270); c.translate(60, 0); c.lineTo(20, 270); c.scale(.5, 2); c.lineTo(60, 150); c.restore(); c.stroke();
+const star = new Path2D("M0-20 5-6 20-6 8 3 12 18 0 9-12 18-8 3-20-6-5-6Z"), two = new Path2D();
+two.addPath(star, new DOMMatrix([.5, 0, 0, .5, 30, 0])); two.addPath(star); two.rect(-22, -22, 5, 5);
+c.save(); c.translate(180, 285); c.fillStyle = "orange"; c.fill(two); c.lineWidth = 1; c.stroke(two); c.restore();
+// Só dentro de um círculo.
+c.save(); c.beginPath(); c.arc(290, 295, 20, 0, 7); c.clip(); c.fillStyle = "limegreen"; c.fillRect(260, 280, 60, 60); c.beginPath(); c.rect(280, 260, 15, 60); c.clip(); c.fillStyle = "black"; c.fillRect(0, 0, 400, 400); c.restore();
+c.transform(1, .2, -.4, 1, 420, 200); c.fillStyle = "rgb(0 100 200 / 50%)"; c.fillRect(20, 40, 30, 30);
+</script>

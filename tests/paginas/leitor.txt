@@ -1,0 +1,57 @@
+true true 1 false false false false metadata 1 true true auto x.mp3
+[true,false,false,0,0,null,0,null,0,0]
+["probably","maybe","","","probably"]
+IndexSizeError TypeError TypeError IndexSizeError
+0.5 true false true
+  volumechange
+[true,false,false,0,3]
+  loadstart
+  durationchange
+  loadedmetadata
+  loadeddata
+  canplay
+  canplaythrough
+[true,false,false,4,1,0.2,0,null,1,1] true 0.2
+NotAllowedError true
+  volumechange
+NotAllowedError
+false false
+  play
+  playing
+tocou
+  pause
+  ended
+[true,true,false,4,1,0.2,0.2,null,1,1]
+0.1 false
+  seeking
+  seeked
+[true,false,false,4,1,0.2,0.1,null,1,1]
+  canplay
+  canplaythrough
+  seeking
+  seeked
+0.2 true
+  canplay
+  canplaythrough
+  seeking
+  seeked
+  canplay
+  canplaythrough
+  ratechange
+  ratechange
+false true true
+  play
+  playing
+toca
+  pause
+  emptied
+  play
+  loadstart
+  error
+NotSupportedError
+  pause
+[true,false,false,0,3,null,0,4,0,0] true
+null 3 0
+  emptied
+[true,false,false,0,0,null,0,null,0,0]
+fim

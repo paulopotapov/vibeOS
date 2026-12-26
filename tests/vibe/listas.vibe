@@ -1,0 +1,76 @@
+# Listas, textos e estruturas.
+let a = [3, 1, 2]
+push(a, 9)
+a.push(5)
+print(a, len(a), a[0], a[len(a) - 1]) #= [3, 1, 2, 9, 5] 5 3 5
+sort(a)
+a[0] = 100
+a[1] += 5
+print(a) #= [100, 7, 3, 5, 9]
+print(pop(a), a.remove(0), a) #= 9 100 [7, 3, 5]
+a.insert(1, 42)
+reverse(a)
+print(a, a.contains(42), a.find(42), a.find(1)) #= [5, 3, 42, 7] true 2 -1
+print(slice(a, 1, 3), slice(a, -5, 100), slice(a, 3, 1)) #= [3, 42] [5, 3, 42, 7] []
+let b = a
+b.push(1)
+let c = copy(a)
+c.push(2)
+print(len(a), len(b), len(c)) #= 5 5 6
+print(a == b, a == c, a != c, [1, 2] == [1, 2], ["x"] == ["x"]) #= true false true true true
+let vazia: [text] = []
+print(vazia, len(vazia), vazia == []) #= [] 0 true
+print([1, 2.5], [[1], [2, 3]], [true]) #= [1.0, 2.5] [[1], [2, 3]] [true]
+let grelha = fill(3, fill(4, 0))
+grelha[1][2] = 7
+grelha[1][2] += 1
+print(grelha) #= [[0, 0, 0, 0], [0, 0, 8, 0], [0, 0, 0, 0]]
+let numeros: [float] = [1, 2]
+numeros.push(3)
+print(numeros) #= [1.0, 2.0, 3.0]
+for nome in ["ana", "rui"] { write(upper(nome), "") }
+print() #= ANA RUI 
+for letra in "olá" { write("{letra}.") }
+print() #= o.l.á.
+let palavras = split("um dois três", " ")
+print(palavras, join(palavras, "-"), palavras[2][2]) #= ["um", "dois", "três"] um-dois-três ê
+sort(palavras)
+print(palavras) #= ["dois", "três", "um"]
+print(len("três"), slice("três", 1, 3), find("três", "ê"), "coração"[4]) #= 4 rê 2 ç
+print(replace("aXbX", "X", "--"), trim("  a "), repeat("ab", 3), contains("abc", "bc")) #= a--b-- a ababab true
+print(starts_with("abc", "ab"), ends_with("abc", "ab"), lower("ÁB")) #= true false áb
+struct Ponto { x: int, y: int }
+struct Bola {
+    nome: text
+    sitio: Ponto
+    rasto: [Ponto]
+    peso: float
+}
+fn move(bola: Bola, dx: int) {
+    bola.sitio.x += dx
+    bola.rasto.push(Ponto { x: bola.sitio.x, y: bola.sitio.y })
+}
+let bola = Bola { peso: 2, nome: "azul", rasto: [], sitio: Ponto { y: 2, x: 1 } }
+move(bola, 10)
+bola.move(5)
+print(bola) #= Bola { nome: "azul", sitio: Ponto { x: 16, y: 2 }, rasto: [Ponto { x: 11, y: 2 }, Ponto { x: 16, y: 2 }], peso: 2.0 }
+print(bola.rasto[0].x + bola.rasto[1].x, bola.sitio == Ponto { x: 16, y: 2 }) #= 27 true
+struct No { valor: int, filhos: [No] }
+let raiz = No { valor: 1, filhos: [No { valor: 2, filhos: [] }, No { valor: 3, filhos: [] }] }
+fn total(no: No) -> int {
+    let soma = no.valor
+    for filho in no.filhos { soma += total(filho) }
+    return soma
+}
+print(total(raiz)) #= 6
+raiz.filhos.push(raiz)
+print(len(text(raiz)) > 10) #= true
+let copias = fill(2, Ponto { x: 0, y: 0 })
+copias[0].x = 5
+print(copias) #= [Ponto { x: 5, y: 0 }, Ponto { x: 0, y: 0 }]
+clear(a)
+print(a, b) #= [] []
+# Um ciclo que muda a lista por que passa.
+let fila = [1]
+for item in fila { if item < 5 { fila.push(item + 1) } }
+print(fila) #= [1, 2, 3, 4, 5]

@@ -1,0 +1,27 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Ícones</title><style>
+body { font-size: 16px; line-height: 20px; margin: 10px; color: #223 }
+.fila { display: flex; gap: 12px; align-items: center; margin-bottom: 10px }
+.i { width: 24px; height: 24px; fill: none; stroke: currentColor }
+button { font-size: 16px; line-height: 20px; padding: 6px 10px; border: 1px solid #88a; background: #eef; color: #223 }
+.junto { display: inline-flex; align-items: center; gap: 8px }
+.alto { height: 60px }
+.largo { display: block; width: 200px; text-align: left }
+.bloco { display: block }
+</style></head><body>
+<div class="fila">
+<svg class="i" viewBox="0 0 24 24"><path d="M0 0h24"/></svg>
+<svg width="40" height="30"><rect width="40" height="30"/></svg>
+<svg width="50" viewBox="0 0 100 40"><rect width="40" height="30"/></svg>
+<svg height="20" viewBox="0 0 100 40"><rect width="40" height="30"/></svg>
+</div>
+<div class="fila">
+<button class="junto"><svg class="i" viewBox="0 0 24 24"><path d="M0 0h24"/></svg><span>Guardar</span></button>
+<button><svg class="i" viewBox="0 0 24 24" style="display: block"><path d="M0 0h24"/></svg></button>
+<button class="alto"><b>Um</b> <span>dois</span></button>
+<button class="junto alto"><span>A</span><span>B</span></button>
+</div>
+<button class="largo"><b>Largo</b></button>
+<button class="bloco"><b>Bloco</b></button>
+<div style="width: 120px"><svg viewBox="0 0 20 10"><rect width="20" height="10"/></svg></div>
+<p>Antes <svg class="i" viewBox="0 0 24 24" style="vertical-align: middle"><path d="M0 0h24"/></svg> depois</p>
+</body></html>

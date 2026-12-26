@@ -1,0 +1,32 @@
+<!doctype html><html><head><style>
+*, ::before, ::after { box-sizing: border-box } body { margin: 0; line-height: 24px }
+.f { display: flex; margin-bottom: 10px; background: #eef } .f > * { background: #cce; padding: 4px }
+.gap { gap: 12px } .wrap { flex-wrap: wrap } .one > * { flex: 1 } .col { flex-direction: column }
+nav { display: flex; justify-content: space-between; align-items: center; padding: 0 20px; height: 60px; background: #222; color: white }
+nav ul { display: flex; gap: 16px; list-style: none; margin: 0; padding: 0 }
+.push { margin-left: auto } .w100 { width: 100px } .shrink { width: 600px }
+</style></head><body>
+<nav><strong>Marca</strong><ul><li><a href="#">Início</a><li><a href="#">Loja</a><li><a href="#">Contacto</a></ul></nav>
+<div class="f"><div>a</div><div>bb</div><div>ccc</div></div>
+<div class="f gap one"><div>a</div><div>bb bb</div><div>ccc</div></div>
+<div class="f gap" style="justify-content:center"><div>a</div><div>bb</div></div>
+<div class="f" style="justify-content:flex-end"><div>a</div><div>bb</div></div>
+<div class="f" style="justify-content:space-around"><div>a</div><div>bb</div><div>c</div></div>
+<div class="f" style="justify-content:space-evenly"><div>a</div><div>bb</div><div>c</div></div>
+<div class="f wrap gap"><div class="w100" style="width:300px">um</div><div style="width:300px">dois</div><div style="width:300px">três</div><div style="flex:1 1 200px">quatro</div></div>
+<div class="f"><div class="shrink">um</div><div class="shrink">dois</div></div>
+<div class="f"><div class="shrink" style="flex-shrink:0">um</div><div class="shrink">dois</div></div>
+<div class="f"><div>a</div><div class="push">fim</div></div>
+<div class="f" style="height:100px;align-items:center"><div>a</div><div style="align-self:flex-end">b</div><div style="align-self:stretch">c</div><div style="align-self:flex-start">d</div></div>
+<div class="f"><div>baixa</div><div>alta<br>com<br>linhas</div></div>
+<div class="f" style="align-items:baseline"><div style="font-size:32px;line-height:40px">A</div><div>b</div></div>
+<div class="f col gap" style="height:200px"><div>topo</div><div style="flex:1">meio</div><div>fundo</div></div>
+<div class="f col" style="align-items:center"><div>curto</div><div>bastante mais comprido</div></div>
+<div class="f col" style="min-height:150px;justify-content:center"><div>ao meio</div></div>
+<div class="f" style="flex-direction:row-reverse"><div>a</div><div>bb</div><div>ccc</div></div>
+<div class="f"><div style="order:2">a</div><div>bb</div><div style="order:1">ccc</div></div>
+<div class="f"><div style="flex:2">a</div><div style="flex:1">bb</div><div style="flex:0 0 25%">ccc</div></div>
+<div class="f gap"><div style="width:200px;flex-shrink:0">lado</div><div style="flex:1;min-width:0"><p>Um texto muito comprido que ocupa várias linhas porque a coluna é mais estreita do que ele e por isso tem de dar a volta mais do que uma vez até ao fim.</p></div></div>
+<div class="f"><div class="f"><div>x</div><div>y</div></div><div style="flex:1"><div class="f" style="justify-content:space-between"><div>1</div><div>2</div></div></div></div>
+<div style="display:inline-flex;gap:8px;background:#fcc"><span>um</span><span>dois</span></div>
+</body></html>

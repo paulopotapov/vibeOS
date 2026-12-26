@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; }
+  #lado { width: 200px; overflow-y: auto; }
+  #lado div { height: 40px; }
+  #meio { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #conversa { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+  .msg { height: 50px; margin-bottom: 10px; }
+  #dia { position: sticky; top: 0; height: 20px; }
+  #largo { overflow-x: auto; width: 300px; }
+  #largo div { width: 900px; height: 30px; }
+  #baixo { height: 80px; }
+  #fim { height: 1px; }
+</style>
+<nav id="lado"></nav>
+<main id="meio">
+  <div id="conversa"><div id="topo"></div><div id="dia">hoje</div><div id="lista"></div><div id="largo"><div></div></div><div id="fim"></div></div>
+  <div id="baixo">caixa</div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const say = (...all) => console.log(all.join(" "));
+  const box = (id) => { const r = $(id).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(","); };
+  for (let at = 0; at < 30; at++) $("lado").append(document.createElement("div"));
+  for (let at = 0; at < 100; at++) { const m = document.createElement("div"); m.className = "msg"; m.id = "m" + at; m.textContent = "mensagem " + at; $("lista").append(m); }
+  const chat = $("conversa");
+  const metrics = (e) => [e.scrollTop, e.scrollLeft, e.scrollWidth, e.scrollHeight, e.clientWidth, e.clientHeight].join(" ");
+  say("conversa", box("conversa"), metrics(chat));
+  say("lado", box("lado"), metrics($("lado")));
+  say("m0", box("m0"), "baixo", box("baixo"));
+  let scrolls = 0, bubbled = 0;
+  chat.addEventListener("scroll", () => scrolls++);
+  document.addEventListener("scroll", () => bubbled++);
+  new IntersectionObserver((all) => all.forEach((e) => say("visto", e.target.id, e.isIntersecting)), { root: chat }).observe($("fim"));
+  new ResizeObserver((all) => all.forEach((e) => say("tamanho", e.target.id, Math.round(e.contentRect.width), Math.round(e.contentRect.height)))).observe($("lista"));
+  setTimeout(() => {
+    chat.scrollTop = chat.scrollHeight;
+    say("no fim", metrics(chat), box("m99"), box("m0"), box("dia"), box("baixo"));
+    say("lá está", document.elementFromPoint(400, box("m99").split(",")[1] * 1 + 5).id);
+  }, 100);
+  setTimeout(() => {
+    say("avisos", scrolls, bubbled, document.scrollingElement.scrollTop);
+    chat.scrollTo({ top: 100 });
+    say("a 100", chat.scrollTop, box("m3"), $("m3").offsetTop);
+    chat.scrollBy({ top: 50 });
+    say("mais 50", chat.scrollTop);
+    $("m50").scrollIntoView({ block: "center" });
+    say("a meio", chat.scrollTop, box("m50"));
+    $("m20").scrollIntoView();
+    say("em cima", chat.scrollTop, box("m20"));
+    $("m70").scrollIntoView({ block: "nearest" });
+    say("perto", chat.scrollTop, box("m70"));
+    $("largo").scrollLeft = 5000;
+    say("largo", metrics($("largo")));
+    const extra = document.createElement("div");
+    extra.className = "msg";
+    $("lista").append(extra);
+    say("cresceu", chat.scrollTop, chat.scrollHeight);
+  }, 200);
+  setTimeout(() => say("avisos", scrolls > 1, bubbled), 300);
+</script>

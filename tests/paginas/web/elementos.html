@@ -1,0 +1,23 @@
+<!doctype html><html><head><title>t</title></head><body><!--c--><div id="d">x</div><svg id="s" viewBox="0 0 1 1"><g><text>a</text><image/><foreignObject><p>f</p></foreignObject><filter><feBlend/></filter><pattern/><a href="#">l</a><title>t</title></g></svg><math><mi>x</mi></math><template><b>b</b></template>
+<script>
+const METHODS = "hasAttribute hasAttributeNS hasAttributes getAttribute getAttributeNS getAttributeNames getAttributeNode setAttribute setAttributeNS removeAttribute removeAttributeNS toggleAttribute matches closest querySelector querySelectorAll getElementsByTagName getElementsByClassName getBoundingClientRect getClientRects append prepend before after replaceWith remove replaceChildren insertAdjacentElement insertAdjacentText insertAdjacentHTML attachShadow scrollIntoView animate".split(" ");
+const lacks = (n) => METHODS.filter((m) => typeof n[m] !== "function").join(",") || "-";
+const SVG = "http://www.w3.org/2000/svg";
+const all = [...document.querySelectorAll("*")];
+for (const e of document.querySelector("template").content.querySelectorAll("*")) all.push(e);
+all.push(document.createElement("x-y"), document.createElement("zzz"), document.createElementNS(SVG, "rect"), document.createElementNS(SVG, "text"), document.createElementNS("urn:x", "q"), document.createElementNS("http://www.w3.org/1998/Math/MathML", "mi"));
+all.push(document.getElementById("s").cloneNode(true), new DOMParser().parseFromString("<p>p</p>", "text/html").querySelector("p"), document.implementation.createHTMLDocument("h").body);
+console.log("lack", all.map((e) => [e.localName, lacks(e)]).filter((x) => x[1] !== "-").map((x) => x.join(":")).join(" ") || "none");
+console.log("svg", [...document.querySelectorAll("svg, svg *")].filter((e) => !(e instanceof SVGElement) && e.parentNode.localName !== "foreignobject" && !["a", "title"].includes(e.localName)).map((e) => e.localName).join(" ") || "all");
+const t = document.createTextNode("t"), c = document.createComment("c"), f = document.createDocumentFragment();
+const host = document.createElement("div"), shadow = host.attachShadow({ mode: "open" });
+for (const [name, n] of [["text", t], ["comment", c], ["fragment", f], ["shadow", shadow], ["document", document], ["window", window]])
+  console.log(name, ["hasAttribute", "getAttribute", "matches", "closest", "querySelector", "append", "before", "remove", "addEventListener", "contains", "getRootNode"].filter((m) => typeof n[m] === "function").join(" "));
+document.addEventListener("focusin", (e) => console.log("focusin", e.target.localName, typeof e.target.hasAttribute));
+document.getElementById("d").tabIndex = 0;
+document.getElementById("d").focus();
+console.log("active", typeof document.activeElement.hasAttribute, document.elementFromPoint(1, 1) && typeof document.elementFromPoint(1, 1).hasAttribute);
+for (const type of ["click", "keydown", "scroll", "resize", "load"]) window.addEventListener(type, (e) => console.log(type, "target", e.target.nodeName ?? e.target.constructor.name), { once: true, capture: true });
+document.getElementById("d").click();
+document.getElementById("s").firstElementChild.dispatchEvent(new Event("keydown", { bubbles: true }));
+</script></body></html>

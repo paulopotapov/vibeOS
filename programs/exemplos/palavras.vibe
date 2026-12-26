@@ -1,0 +1,36 @@
+# Conta as palavras de um ficheiro e mostra as mais usadas.
+# Experimenta: palavras.vibe linguagem.md
+
+let nome = "/exemplos/linguagem.md"
+if len(args()) > 0 { nome = args()[0] }
+
+let vezes: [text: int] = [:]
+for linha in read(nome).split("\n") {
+    for bocado in linha.split(" ") {
+        let palavra = lower(limpa(bocado))
+        if len(palavra) > 3 { vezes[palavra] = vezes.get(palavra, 0) + 1 }
+    }
+}
+
+# Tira a pontuação das pontas.
+fn limpa(palavra: text) -> text {
+    let fora = ".,;:()[]\{\}\"'#`!?"
+    let de = 0
+    let ate = len(palavra)
+    while de < ate and fora.contains(palavra[de]) { de += 1 }
+    while ate > de and fora.contains(palavra[ate - 1]) { ate -= 1 }
+    return palavra.slice(de, ate)
+}
+
+print("{nome}: {len(vezes)} palavras diferentes")
+let mostradas = 0
+while mostradas < 10 and len(vezes) > 0 {
+    let mais = max(vezes.values())
+    for palavra, conta in vezes {
+        if conta == mais and mostradas < 10 {
+            print("{repeat("=", conta)} {palavra} ({conta})")
+            remove(vezes, palavra)
+            mostradas += 1
+        }
+    }
+}

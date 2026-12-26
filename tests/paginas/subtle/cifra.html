@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<script>
+// Só `console.log` do que é determinístico: o Chromium e o Navegador têm de dizer o mesmo.
+const hex = (buffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const unhex = (text) => Uint8Array.from(text.match(/../g), (pair) => parseInt(pair, 16));
+const ascii = (text) => Uint8Array.from(text, (char) => char.charCodeAt(0));
+const fail = (label) => (error) => console.log(label, "erro", error.name);
+const b64 = (text) => btoa(String.fromCharCode(...unhex(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+(async () => {
+  const s = crypto.subtle;
+  console.log("subtle", typeof s, typeof CryptoKey, typeof crypto.randomUUID);
+  console.log("sha1", hex(await s.digest("SHA-1", ascii("abc"))));
+  console.log("sha256", hex(await s.digest({ name: "sha-256" }, ascii("abc"))));
+  console.log("sha384 bytes", (await s.digest("SHA-384", ascii("abc"))).byteLength);
+  console.log("sha512 bytes", (await s.digest("SHA-512", ascii("abc"))).byteLength);
+
+  const hmac = await s.importKey("raw", ascii("Jefe"), { name: "HMAC", hash: "SHA-256" }, true, ["sign", "verify"]);
+  const tag = await s.sign("HMAC", hmac, ascii("what do ya want for nothing?"));
+  console.log("hmac", hex(tag), await s.verify("HMAC", hmac, tag, ascii("what do ya want for nothing?")), await s.verify("HMAC", hmac, tag, ascii("x")));
+  console.log("hmac jwk", JSON.stringify(await s.exportKey("jwk", hmac)).length > 0, hmac.algorithm.hash.name, hmac.algorithm.length, hmac.type);
+
+  const cbc = await s.importKey("raw", unhex("2b7e151628aed2a6abf7158809cf4f3c"), "AES-CBC", true, ["encrypt", "decrypt"]);
+  const sealed = await s.encrypt({ name: "AES-CBC", iv: unhex("000102030405060708090a0b0c0d0e0f") }, cbc, unhex("6bc1bee22e409f96e93d7e117393172a"));
+  console.log("cbc", hex(sealed), sealed.byteLength);
+  console.log("cbc back", hex(await s.decrypt({ name: "AES-CBC", iv: unhex("000102030405060708090a0b0c0d0e0f") }, cbc, sealed)));
+
+  const gcm = await s.importKey("raw", new Uint8Array(16), "AES-GCM", true, ["encrypt", "decrypt"]);
+  console.log("gcm", hex(await s.encrypt({ name: "AES-GCM", iv: new Uint8Array(12) }, gcm, new Uint8Array(16))));
+  const ok = await s.encrypt({ name: "AES-GCM", iv: new Uint8Array(12), additionalData: ascii("dados") }, gcm, ascii("olá"));
+  console.log("gcm aad", hex(ok), hex(await s.decrypt({ name: "AES-GCM", iv: new Uint8Array(12), additionalData: ascii("dados") }, gcm, ok)));
+  await s.decrypt({ name: "AES-GCM", iv: new Uint8Array(12), additionalData: ascii("outros") }, gcm, ok).then(
+    (value) => console.log("gcm forjado", hex(value)),
+    fail("gcm forjado"),
+  );
+  const aes = await s.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  console.log("aes gerada", aes.algorithm.name, aes.algorithm.length, aes.usages.join(","), aes.extractable, (await s.exportKey("raw", aes)).byteLength);
+
+  const pbkdf = await s.importKey("raw", ascii("password"), "PBKDF2", false, ["deriveBits", "deriveKey"]);
+  console.log("pbkdf2 sha1", hex(await s.deriveBits({ name: "PBKDF2", salt: ascii("salt"), iterations: 4096, hash: "SHA-1" }, pbkdf, 160)));
+  console.log("pbkdf2 sha256", hex(await s.deriveBits({ name: "PBKDF2", salt: ascii("salt"), iterations: 1000, hash: "SHA-256" }, pbkdf, 256)));
+  const derived = await s.deriveKey({ name: "PBKDF2", salt: ascii("salt"), iterations: 10, hash: "SHA-256" }, pbkdf, { name: "AES-CBC", length: 128 }, true, ["encrypt"]);
+  console.log("derivada", derived.type, derived.algorithm.name, derived.algorithm.length, derived.usages.join(","));
+
+  const hkdf = await s.importKey("raw", new Uint8Array(22).fill(11), "HKDF", false, ["deriveBits"]);
+  console.log("hkdf", hex(await s.deriveBits({ name: "HKDF", hash: "SHA-256", salt: unhex("000102030405060708090a0b0c"), info: unhex("f0f1f2f3f4f5f6f7f8f9") }, hkdf, 336)));
+
+  const pair = await s.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  console.log("ecdsa par", pair.publicKey.type, pair.privateKey.type, pair.privateKey.usages.join(","), pair.publicKey.usages.join(","));
+  const signature = await s.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, ascii("msg"));
+  console.log("ecdsa assinatura", signature.byteLength, await s.verify({ name: "ECDSA", hash: "SHA-256" }, pair.publicKey, signature, ascii("msg")), await s.verify({ name: "ECDSA", hash: "SHA-256" }, pair.publicKey, signature, ascii("outra")));
+  const spki = await s.exportKey("spki", pair.publicKey);
+  const again = await s.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+  console.log("spki", spki.byteLength, await s.verify({ name: "ECDSA", hash: "SHA-256" }, again, signature, ascii("msg")));
+
+  // A chave de testes da RFC 6979 em PKCS#8, sem a parte pública.
+  const pkcs8 = unhex("3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420" + "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
+  const rfc = await s.importKey("pkcs8", pkcs8, { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+  console.log("pkcs8", (await s.exportKey("pkcs8", rfc)).byteLength, hex(await s.exportKey("pkcs8", rfc)) === hex(pkcs8));
+  const rfcPublic = await s.importKey("spki", unhex("3059301306072a8648ce3d020106082a8648ce3d030107034200" + "04" + "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6" + "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"), { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+  console.log("rfc verifica", await s.verify({ name: "ECDSA", hash: "SHA-256" }, rfcPublic, unhex("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"), ascii("sample")));
+
+  const alice = await s.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const bob = await s.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const one = await s.deriveBits({ name: "ECDH", public: bob.publicKey }, alice.privateKey, 256);
+  const two = await s.deriveBits({ name: "ECDH", public: alice.publicKey }, bob.privateKey, 256);
+  console.log("ecdh", one.byteLength, hex(one) === hex(two));
+
+  const xa = await s.importKey("jwk", { kty: "OKP", crv: "X25519", d: b64("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"), x: b64("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a") }, "X25519", true, ["deriveBits"]);
+  const xb = await s.importKey("raw", unhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"), "X25519", true, []);
+  console.log("x25519", hex(await s.deriveBits({ name: "X25519", public: xb }, xa, 256)));
+
+  await s.importKey("raw", ascii("abc"), "AES-GCM", true, ["encrypt"]).then(() => console.log("aes curta feita"), fail("aes curta"));
+  const fixed = await s.importKey("raw", new Uint8Array(16), "AES-GCM", false, ["encrypt"]);
+  await s.exportKey("raw", fixed).then(() => console.log("exporta"), fail("exporta"));
+  await s.sign("HMAC", hmac, ascii("x")).then(() => console.log("usa"), fail("usa"));
+  await s.decrypt({ name: "AES-CBC", iv: new Uint8Array(3) }, cbc, sealed).then(() => console.log("iv"), fail("iv"));
+  console.log("uuid", crypto.randomUUID().length);
+})();
+</script>

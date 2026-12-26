@@ -1,0 +1,28 @@
+<!doctype html><meta charset=utf-8><title>moderno</title><script>
+const L=(n,f)=>{try{let v=f();console.log(n+": "+String(v))}catch(e){console.log(n+": ! "+e.constructor.name)}};
+const E=(n,src)=>L(n,()=>new Function(src)());
+E("bigint","return [2n**100n, 5n&&7n, typeof Object(1n), new Map([[2n**70n,3]]).get(2n**70n), 2n**64n==2**64, 10n<10.5, '12'==12n, (1n<<64n)-1n, -7n/2n, -7n%2n, 123456789012345678901234567890n*98765432109876543210n, typeof 1n, 1n==1, 1n===1, 2n>1.5, (255n).toString(16), BigInt('0x10')+1n, BigInt.asIntN(8,255n), BigInt.asUintN(64,-1n), -(5n), ~5n, 6n&-3n, 10n|5n, -9n>>1n, !0n, `${10n**20n}`].join()");
+E("bigint erros","let r=[];for(const f of [()=>1n+1,()=>+1n,()=>1n/0n,()=>JSON.stringify(1n),()=>BigInt(1.5)]){try{f();r.push('ok')}catch(e){r.push(e.constructor.name)}}return r.join()");
+E("bigint vista","const d=new DataView(new ArrayBuffer(8));d.setBigInt64(0,-2n);return [d.getBigUint64(0),d.getBigInt64(0),(12345678901234567890n).toLocaleString('en-US')].join()");
+E("regex v","return [/[\\p{L}--[a-z]]/v.test('a'),/[\\p{L}--[a-z]]/v.test('é'),/[[a-z]&&[aeiou]]/v.exec('xyze')[0],/\\p{RGI_Emoji}/v.test('👨‍👩‍👧')].join()");
+E("regex d","const m=/a(?<x>b+)/d.exec('zabbb');return JSON.stringify([m.indices,m.indices.groups])");
+E("grupos","return ['2026-12-26'.replace(/(?<y>\\d+)-(?<m>\\d+)-(?<d>\\d+)/,'$<d>/$<m>/$<y>'),'price $45'.match(/(?<=\\$)\\d+/)[0],'ab1'.match(/(?<!\\d)[a-z]/g),/(?<q>['\"])x\\k<q>/.test(\"'x'\"),/(?i:a)b/.test('Ab'),/(?m:^b)/.test('a\\nb'),/[^[a-z]--[aeiou]]/v.exec('aeib')[0]].join()");
+E("regex set","return [/\\p{Cc}/u.test('\\n'),/\\p{Extended_Pictographic}/u.test('😀'),/\\p{Script=Greek}/u.test('α'),'aXa'.replaceAll(/x/gi,'-'),[...'a1a2'.matchAll(/a(\\d)/g)].map(m=>m[1]),RegExp.escape?'escape':'sem'].join()");
+E("iterator","const g=()=>[1,2,3,4,5].values();return [g().map(x=>x*2).filter(x=>x>2).take(3).drop(1).toArray(),g().reduce((a,b)=>a+b),g().some(x=>x==3),g().every(x=>x>0),g().find(x=>x>1),g().flatMap(x=>[x,x]).take(4).toArray(),Iterator.from({next(){return{done:true}}}).toArray().length,new Map([[1,2]]).keys().map(k=>k+1).toArray()].join('|')");
+E("set methods","const a=new Set([1,2,3]),b=new Set([3,4]);return [[...a.union(b)],[...a.intersection(b)],[...a.difference(b)],[...a.symmetricDifference(b)],a.isSubsetOf(b),a.isSupersetOf([1]&&new Set([1])),a.isDisjointFrom(b)].join('|')");
+E("promise","return [typeof Promise.withResolvers().resolve,typeof Promise.try(()=>1).then,typeof Array.fromAsync,typeof Promise.any,typeof Promise.allSettled].join()");
+E("grupo","return JSON.stringify([Object.groupBy([1,2,3],x=>x%2?'o':'e'),[...Map.groupBy([1,2,3],x=>x>1)]])");
+E("clone","const o={d:new Date(0),m:new Map([[1,{a:[1n]}]]),s:new Set([1]),r:/a/g,u:new Uint8Array([1,2]),e:new RangeError('x',{cause:1})};o.self=o;const c=structuredClone(o);let f;try{structuredClone(()=>1)}catch(e){f=e.name}return [c!==o,c.self===c,c.d.getTime(),c.m.get(1).a[0],c.s.has(1),c.r.flags,c.u[1],c.e.name,c.e.message,c.e.cause,f].join()");
+E("fracos","return [typeof new WeakRef({}).deref(),typeof new FinalizationRegistry(()=>{}).register, Atomics.add(new Int32Array(new ArrayBuffer(8)),0,2), Atomics.load(new Int32Array(1),0)].join()");
+E("classes","class A{static x;static{this.x=4}#y=1;static has(o){return #y in o}#m(){return 2}get m(){return this.#m()}static #z=3;static get z(){return A.#z}accessor=1}return [A.x,A.has(new A),A.has({}),new A().m,A.z].join()");
+E("sintaxe","let a=null;a??=1;let b=0;b||=2;let c=1;c&&=3;const o={x:{}};return [a,b,c,o?.y?.z,o.w?.(),1_000_000,[1,2,3].at(-1),'ab'.at(-1),Object.hasOwn(o,'x'),[3,1,2].toSorted(),[1,2].toReversed(),[1,2,3].toSpliced(1,1),[1,2].with(0,9),[1,2,3].findLast(x=>x<3),[[1,[2,[3]]]].flat(Infinity),Object.fromEntries([['a',1]]).a].join()");
+E("textos","return ['a\\uD800'.isWellFormed(),'a\\uD800'.toWellFormed().charCodeAt(1),new Error('a',{cause:'b'}).cause,'  x '.trimStart()+'|','5'.padStart(3,'0'),'é'.normalize('NFD').length,encodeURIComponent('é '),btoa('ab')].join()");
+E("intl","const d=new Date(Date.UTC(2026,11,26,15,4));return [new Intl.NumberFormat('en-US').format(1234567.891),new Intl.NumberFormat('pt-PT',{style:'currency',currency:'EUR'}).format(3.5),new Intl.DateTimeFormat('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'}).format(d),new Intl.RelativeTimeFormat('en',{numeric:'auto'}).format(-1,'day'),new Intl.PluralRules('en').select(1),new Intl.ListFormat('en').format(['a','b','c']),typeof Intl.Segmenter&&[...new Intl.Segmenter().segment('a👨‍👩‍👧b')].length,new Intl.Collator().compare('a','b'),Intl.DateTimeFormat().resolvedOptions().timeZone?'tz':'',(1234.5).toLocaleString('en-US')].join('|')");
+E("outros","return [typeof queueMicrotask,typeof AbortSignal.timeout,typeof AbortSignal.any,typeof Symbol.asyncIterator,typeof Symbol.dispose,typeof Array.prototype.group,typeof Error.isError,typeof String.dedent,typeof Map.prototype.getOrInsert].join()");
+(async()=>{
+const v=await new Promise(r=>setTimeout(()=>r("depois"),5));console.log("tla: "+v);
+console.log("fromAsync: "+await Array.fromAsync([Promise.resolve(1),2],x=>x*3));
+const w=Promise.withResolvers();w.resolve(7);console.log("resolvers: "+await w.promise+" "+await Promise.try((a)=>a,8));
+let n=0;async function*g(){yield 1;yield 2}for await(const x of g())n+=x;console.log("for await: "+n);
+})();
+</script>

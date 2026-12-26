@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<title>Apanha as estrelas</title>
+<style>
+body { margin: 0; padding: 20px; text-align: center; color: #e9ecf5; background: #141828; }
+h1 { margin: 0 0 4px; font-size: 28px; }
+p { margin: 0 0 14px; color: #9aa3c0; }
+canvas { max-width: 100%; border: 2px solid #38405f; border-radius: 14px; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Apanha as estrelas</h1>
+<p>Move a nave com o rato ou com as setas. Foge das pedras.</p>
+<canvas id="jogo" width="720" height="400"></canvas>
+<script>
+// Muda estes números no Editor e carrega em R no navegador.
+const VELOCIDADE = 170;    // quanto andam as coisas por segundo, no princípio
+const VIDAS = 3;
+
+const folha = document.getElementById("jogo");
+const pincel = folha.getContext("2d");
+const [LARGURA, ALTURA] = [folha.width, folha.height];
+
+let nave, coisas, faiscas, pontos, vidas, tempo, proxima, estado = "espera";
+let recorde = Number(localStorage.getItem("recorde")) || 0;
+const teclas = new Set();
+const fundo = Array.from({ length: 60 }, () => ({ x: Math.random() * LARGURA, y: Math.random() * ALTURA, longe: 1 + Math.random() * 3 }));
+
+// O céu não muda de cor: pinta-se uma vez, numa folha à parte.
+const ceu = document.createElement("canvas");
+[ceu.width, ceu.height] = [LARGURA, ALTURA];
+{
+  const tinta = ceu.getContext("2d");
+  const cores = tinta.createLinearGradient(0, 0, 0, ALTURA);
+  cores.addColorStop(0, "#0b1026");
+  cores.addColorStop(1, "#3a2459");
+  tinta.fillStyle = cores;
+  tinta.fillRect(0, 0, LARGURA, ALTURA);
+}
+const estrela = new Path2D("M0-14 4-4 14-4 6 3 9 13 0 7-9 13-6 3-14-4-4-4Z");
+
+// Os sons fazem-se aqui, nota a nota. Cada uma entra de repente e vai-se embora.
+const mesa = new AudioContext();
+function tocar(onda, ...notas) {
+  notas.forEach((nota, i) => {
+    const quando = mesa.currentTime + i * 0.08;
+    const [som, volume] = [mesa.createOscillator(), mesa.createGain()];
+    som.type = onda;
+    som.frequency.value = nota;
+    volume.gain.setValueAtTime(0.12, quando);
+    volume.gain.exponentialRampToValueAtTime(0.001, quando + 0.25);
+    som.connect(volume).connect(mesa.destination);
+    som.start(quando);
+    som.stop(quando + 0.25);
+  });
+}
+
+function comecar() {
+  tocar("triangle", 440, 660, 880);
+  nave = { x: 90, y: ALTURA / 2, alvo: null, raio: 14 };
+  [coisas, faiscas, pontos, vidas, tempo, proxima, estado] = [[], [], 0, VIDAS, 0, 0, "jogo"];
+}
+
+function andar(passo) {
+  tempo += passo;
+  const depressa = VELOCIDADE + tempo * 4;
+  for (const ponto of fundo) {
+    ponto.x -= depressa / 4 / ponto.longe * passo;
+    if (ponto.x < 0) [ponto.x, ponto.y] = [LARGURA, Math.random() * ALTURA];
+  }
+  faiscas = faiscas.filter((faisca) => (faisca.vida -= passo * 2) > 0);
+  for (const faisca of faiscas) [faisca.x, faisca.y] = [faisca.x + faisca.vx * passo, faisca.y + faisca.vy * passo];
+  if (estado !== "jogo") return;
+
+  const sentido = teclas.has("ArrowDown") - teclas.has("ArrowUp");
+  if (sentido) [nave.y, nave.alvo] = [nave.y + sentido * 320 * passo, null];
+  else if (nave.alvo !== null) nave.y += (nave.alvo - nave.y) * Math.min(1, passo * 12);
+  nave.y = Math.max(20, Math.min(ALTURA - 20, nave.y));
+
+  if ((proxima -= passo) < 0) {
+    proxima = Math.max(0.25, 0.7 - tempo / 120);
+    const boa = Math.random() < 0.55;
+    coisas.push({ boa, x: LARGURA + 30, y: 30 + Math.random() * (ALTURA - 60), raio: boa ? 14 : 12 + Math.random() * 16, volta: Math.random() * 6 });
+  }
+  coisas = coisas.filter((coisa) => {
+    coisa.x -= depressa * passo;
+    coisa.volta += passo * (coisa.boa ? 2 : 1);
+    if (Math.hypot(coisa.x - nave.x, coisa.y - nave.y) > coisa.raio + nave.raio) return coisa.x > -40;
+    for (let i = 0; i < 12; i++) faiscas.push({ x: coisa.x, y: coisa.y, vx: Math.cos(i) * 130, vy: Math.sin(i) * 130, vida: 1, cor: coisa.boa ? "#ffd43b" : "#ff6b6b" });
+    if (coisa.boa) tocar("square", 988, 1319);
+    else tocar("sawtooth", 165, 110);
+    if (coisa.boa) pontos += 10;
+    else if (--vidas === 0) {
+      estado = "fim";
+      tocar("triangle", 392, 330, 262, 196);
+      recorde = Math.max(recorde, pontos);
+      localStorage.setItem("recorde", recorde);
+    }
+    return false;
+  });
+}
+
+function pintar() {
+  pincel.drawImage(ceu, 0, 0);
+  pincel.fillStyle = "white";
+  for (const ponto of fundo) {
+    pincel.globalAlpha = 1 / ponto.longe;
+    pincel.fillRect(Math.round(ponto.x), Math.round(ponto.y), 2, 2);
+  }
+  pincel.globalAlpha = 1;
+
+  for (const coisa of coisas ?? []) {
+    pincel.save();
+    pincel.translate(coisa.x, coisa.y);
+    pincel.rotate(coisa.volta);
+    pincel.fillStyle = coisa.boa ? "#ffd43b" : "#868e96";
+    if (coisa.boa) pincel.fill(estrela);
+    else {
+      pincel.beginPath();
+      for (let canto = 0; canto < 7; canto++) {
+        const longe = coisa.raio * (canto % 2 ? 1 : 0.8);
+        pincel.lineTo(Math.cos(canto * 0.9) * longe, Math.sin(canto * 0.9) * longe);
+      }
+      pincel.fill();
+    }
+    pincel.restore();
+  }
+
+  if (nave) {
+    pincel.fillStyle = "#ff922b";
+    pincel.beginPath();
+    pincel.moveTo(nave.x - 14, nave.y - 5);
+    pincel.lineTo(nave.x - 26 - Math.random() * 10, nave.y);
+    pincel.lineTo(nave.x - 14, nave.y + 5);
+    pincel.fill();
+    pincel.fillStyle = "#4dabf7";
+    pincel.beginPath();
+    pincel.moveTo(nave.x + 20, nave.y);
+    pincel.quadraticCurveTo(nave.x, nave.y - 14, nave.x - 16, nave.y - 12);
+    pincel.lineTo(nave.x - 10, nave.y);
+    pincel.lineTo(nave.x - 16, nave.y + 12);
+    pincel.quadraticCurveTo(nave.x, nave.y + 14, nave.x + 20, nave.y);
+    pincel.fill();
+  }
+
+  for (const faisca of faiscas ?? []) {
+    pincel.globalAlpha = faisca.vida;
+    pincel.fillStyle = faisca.cor;
+    pincel.beginPath();
+    pincel.arc(faisca.x, faisca.y, 3, 0, Math.PI * 2);
+    pincel.fill();
+  }
+  pincel.globalAlpha = 1;
+
+  pincel.fillStyle = "white";
+  pincel.font = "bold 20px sans-serif";
+  pincel.textAlign = "left";
+  pincel.fillText(`Pontos ${pontos ?? 0}`, 16, 28);
+  pincel.textAlign = "right";
+  pincel.fillText(estado === "jogo" ? `Vidas ${vidas}` : `Recorde ${recorde}`, LARGURA - 16, 28);
+  if (estado !== "jogo") {
+    pincel.fillStyle = "rgba(0, 0, 0, .5)";
+    pincel.fillRect(0, ALTURA / 2 - 50, LARGURA, 90);
+    pincel.fillStyle = "white";
+    pincel.textAlign = "center";
+    pincel.font = "bold 32px sans-serif";
+    pincel.fillText(estado === "fim" ? `Fizeste ${pontos} pontos` : "Carrega para jogar", LARGURA / 2, ALTURA / 2);
+    pincel.font = "16px sans-serif";
+    pincel.fillText("com o rato ou com o espaço", LARGURA / 2, ALTURA / 2 + 26);
+  }
+}
+
+folha.addEventListener("mousemove", (evento) => {
+  if (nave) nave.alvo = evento.offsetY * ALTURA / folha.clientHeight;
+});
+folha.addEventListener("mousedown", () => estado !== "jogo" && comecar());
+addEventListener("keydown", (evento) => {
+  if (evento.key === " " && estado !== "jogo") comecar();
+  if (!["ArrowUp", "ArrowDown", " "].includes(evento.key)) return;
+  teclas.add(evento.key);
+  // Senão, a página andava para cima e para baixo.
+  evento.preventDefault();
+});
+addEventListener("keyup", (evento) => teclas.delete(evento.key));
+
+let antes = performance.now();
+faiscas = [];
+tempo = 0;
+requestAnimationFrame(function volta(agora) {
+  // Se a janela esteve parada, não se salta tudo de uma vez.
+  andar(Math.min(0.05, (agora - antes) / 1000));
+  antes = agora;
+  pintar();
+  requestAnimationFrame(volta);
+});
+</script>
+</body>
+</html>

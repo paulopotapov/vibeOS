@@ -2,8 +2,10 @@
 //! Guarda os últimos 64 acontecimentos em memória fixa; o mais antigo sai
 //! quando entra um novo. Só o kernel escreve aqui.
 
-use core::fmt::{self, Write};
+use core::fmt;
 
+use crate::arch::IrqGuard;
+use crate::text::Text;
 use crate::{clock, terminal};
 
 pub const CAPACITY: usize = 64;
@@ -15,8 +17,15 @@ pub enum Error {
     UnknownCommand,
     InvalidValue,
     InvalidText,
+    NoRoom,
+    Interrupted,
+    Files,
+    Network,
+    Refused,
     BootFailed,
     CpuException,
+    ProgramFailed,
+    StackOverflow,
     KernelPanic,
 }
 
@@ -26,8 +35,15 @@ impl Error {
             Error::UnknownCommand => "comando_desconhecido",
             Error::InvalidValue => "valor_invalido",
             Error::InvalidText => "texto_invalido",
+            Error::NoRoom => "sem_espaco",
+            Error::Interrupted => "interrompido",
+            Error::Files => "ficheiros",
+            Error::Network => "rede",
+            Error::Refused => "falhou",
             Error::BootFailed => "arranque_falhou",
             Error::CpuException => "excecao_cpu",
+            Error::ProgramFailed => "programa_falhou",
+            Error::StackOverflow => "pilha_cheia",
             Error::KernelPanic => "kernel_panic",
         }
     }
@@ -39,43 +55,6 @@ enum Outcome {
     Running,
     Ok,
     Failed(Error),
-}
-
-/// Texto de tamanho fixo. O que não cabe é cortado e assinalado com "...".
-#[derive(Clone, Copy)]
-struct Text<const N: usize> {
-    bytes: [u8; N],
-    len: usize,
-    cut: bool,
-}
-
-impl<const N: usize> Text<N> {
-    const EMPTY: Self = Self { bytes: [0; N], len: 0, cut: false };
-
-    fn new(content: fmt::Arguments<'_>) -> Self {
-        let mut text = Self::EMPTY;
-        let _ = text.write_fmt(content);
-        text
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("?")
-    }
-}
-
-impl<const N: usize> Write for Text<N> {
-    fn write_str(&mut self, content: &str) -> fmt::Result {
-        for character in content.chars() {
-            let size = character.len_utf8();
-            if self.cut || self.len + size > N {
-                self.cut = true;
-                break;
-            }
-            character.encode_utf8(&mut self.bytes[self.len..self.len + size]);
-            self.len += size;
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -104,14 +83,14 @@ static mut LOG: Log = Log { entries: [EMPTY; CAPACITY], total: 0 };
 pub struct Event(usize);
 
 fn log() -> *mut Log {
-    // Só o CPU 0 executa Rust, a IRQ não escreve no registo e nenhuma função
-    // deste módulo cede a vez a outra tarefa. Um crash pode interromper uma
-    // escrita, mas daí o kernel já não volta à tarefa interrompida.
+    // Quem mexe no registo tem um `IrqGuard`, por isso nenhuma outra tarefa entra a meio. Um crash pode interromper uma escrita,
+    // mas daí o kernel já não volta à tarefa interrompida.
     &raw mut LOG
 }
 
 pub fn begin(what: fmt::Arguments<'_>) -> Event {
     let entry = Entry { milliseconds: clock::milliseconds(), what: Text::new(what), ..EMPTY };
+    let _guard = IrqGuard::new();
     unsafe {
         let id = (*log()).total;
         (*log()).entries[id % CAPACITY] = entry;
@@ -125,6 +104,7 @@ pub fn finish(event: Event, result: Result<(), (Error, fmt::Arguments<'_>)>) {
         Ok(()) => (Outcome::Ok, Text::EMPTY),
         Err((error, reason)) => (Outcome::Failed(error), Text::new(reason)),
     };
+    let _guard = IrqGuard::new();
     unsafe {
         // Se entretanto o registo deu a volta, este lugar já é de outro.
         if (*log()).total - event.0 <= CAPACITY {
@@ -142,27 +122,29 @@ pub fn show(count: usize) {
         terminal::write_str("log vazio\n");
     }
     for id in total - total.min(count).min(CAPACITY)..total {
-        let entry = unsafe { &(*log()).entries[id % CAPACITY] };
-        show_entry(entry);
+        let entry = {
+            let _guard = IrqGuard::new();
+            unsafe { (*log()).entries[id % CAPACITY] }
+        };
+        show_entry(&entry);
     }
 }
 
 fn show_entry(entry: &Entry) {
-    let cut = |cut: bool| if cut { "..." } else { "" };
     terminal::write_fmt(format_args!(
         "{:>5}.{:03}  {:<20}{}  ",
         entry.milliseconds / 1_000,
         entry.milliseconds % 1_000,
         entry.what.as_str(),
-        cut(entry.what.cut),
+        entry.what.ellipsis(),
     ));
     match entry.outcome {
         Outcome::Running => terminal::write_str("NAO ACABOU"),
         Outcome::Ok => terminal::write_str("OK"),
         Outcome::Failed(error) => {
             terminal::write_fmt(format_args!("ERRO {}", error.name()));
-            if entry.reason.len > 0 {
-                terminal::write_fmt(format_args!(": {}{}", entry.reason.as_str(), cut(entry.reason.cut)));
+            if !entry.reason.is_empty() {
+                terminal::write_fmt(format_args!(": {}{}", entry.reason.as_str(), entry.reason.ellipsis()));
             }
         }
     }
