@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 
 use super::super::faces::{Hand, Set};
 use super::super::page;
+pub use super::super::shapes::{Cap, Join};
+use super::super::shapes::Nib;
 use super::gradient::Gradient;
 use super::moves::Motion;
 use super::turn::{self, Matrix, Step};
@@ -601,20 +603,6 @@ pub enum Ink {
     Link(Rc<str>, Option<Color>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cap {
-    Flat,
-    Round,
-    Square,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Join {
-    Miter,
-    Round,
-    Bevel,
-}
-
 /// Como se pintam as formas de um desenho. O que ninguém disse fica por dizer, porque uma forma
 /// pode ser usada noutro sítio, e aí segue o que lá está.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -636,6 +624,12 @@ pub struct Pen {
 }
 
 impl Pen {
+    /// A ponta com que se faz o contorno.
+    pub fn nib(&self) -> Nib {
+        let usual = Nib::default();
+        Nib { cap: self.cap.unwrap_or(usual.cap), join: self.join.unwrap_or(usual.join), miter: self.miter.unwrap_or(usual.miter) }
+    }
+
     /// O que esta diz, e o resto como na de fora.
     pub fn over(&self, outer: &Pen) -> Pen {
         Pen {

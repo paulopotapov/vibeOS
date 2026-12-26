@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 pub mod bits;
 mod gif;
 pub mod inflate;
-mod jpeg;
+#[allow(dead_code)] // Só os PDF abrem as fotografias mais pequenas.
+pub mod jpeg;
 mod png;
 pub mod reel;
 mod webp;

@@ -20,7 +20,7 @@ use crate::profile::Watch;
 use crate::program::{self, Frame, Program, Refusal};
 use crate::rights::Wish;
 use crate::terminal::{self, Keyboard};
-use crate::{clipboard, clock, files, memory, orders, random, scheduler, sound};
+use crate::{apps, clipboard, clock, files, memory, orders, random, scheduler, sound};
 
 /// O maior texto, nome ou bocado de ficheiro que se aceita de uma vez.
 const MAX_COPY: usize = 1 << 20;
@@ -234,6 +234,18 @@ pub fn answer(frame: &mut Frame) -> i64 {
             })
         }
         COPY => Err(REFUSED),
+        OPEN if !program.rights.opens_apps() => Err(DENIED),
+        OPEN if !core::mem::take(&mut program.can_open) => Err(REFUSED),
+        OPEN => program.text(a, b).and_then(|place| {
+            if place.starts_with("http://") || place.starts_with("https://") {
+                apps::open_address(&place);
+            } else if place.starts_with('/') && place.to_lowercase().ends_with(".pdf") {
+                apps::open_file(&place);
+            } else {
+                return Err(BAD_ARGUMENT);
+            }
+            Ok(0)
+        }),
         ORDER | ANSWER if !program.rights.takes_orders() => Err(DENIED),
         ORDER => program.window().map(|window| window.id()).and_then(|window| {
             let text = orders::take(window).ok_or(NOT_FOUND)?;
@@ -440,6 +452,7 @@ fn window_event(program: &mut Program, timeout: u64) -> Answer {
     program.can_paste |= matches!(happened, Some(Event::Key(Key::Ctrl('v'), _)));
     program.can_copy |= matches!(happened, Some(Event::Key(Key::Ctrl('c' | 'x'), _) | Event::Picked(_)));
     program.can_ask |= matches!(happened, Some(Event::Press(..) | Event::Menu(..)));
+    program.can_open |= matches!(happened, Some(Event::Press(..) | Event::Picked(_) | Event::Key(Key::Enter, _)));
     if let Some(Event::Picked(index)) = happened {
         program.can_paste |= program.menu.get(index).is_some_and(|name| name == PASTE_LABEL);
     }

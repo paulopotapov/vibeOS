@@ -1,0 +1,78 @@
+%PDF-1.3
+%¿÷¢þ
+1 0 obj
+<< /Outlines 3 0 R /Pages 4 0 R /Type /Catalog >>
+endobj
+2 0 obj
+<< /Title (Três páginas) >>
+endobj
+3 0 obj
+<< /Count 3 /First 5 0 R /Last 6 0 R /Type /Outlines >>
+endobj
+4 0 obj
+<< /Count 3 /Kids [ 7 0 R 8 0 R 9 0 R ] /Type /Pages >>
+endobj
+5 0 obj
+<< /Count 0 /Dest [ 7 0 R /XYZ 0 150 0 ] /Next 10 0 R /Parent 3 0 R /Title (Princípio) >>
+endobj
+6 0 obj
+<< /Count 0 /Dest [ 9 0 R /XYZ 0 150 0 ] /Parent 3 0 R /Prev 10 0 R /Title (Fim) >>
+endobj
+7 0 obj
+<< /Annots [ 11 0 R 12 0 R ] /Contents 13 0 R /MediaBox [ 0 0 300 200 ] /Parent 4 0 R /Resources << /Font << /F << /BaseFont /Helvetica /Encoding /WinAnsiEncoding /Subtype /Type1 /Type /Font >> >> >> /Type /Page >>
+endobj
+8 0 obj
+<< /Contents 14 0 R /MediaBox [ 0 0 300 200 ] /Parent 4 0 R /Resources << /Font << /F << /BaseFont /Helvetica /Encoding /WinAnsiEncoding /Subtype /Type1 /Type /Font >> >> >> /Type /Page >>
+endobj
+9 0 obj
+<< /Contents 15 0 R /MediaBox [ 0 0 300 200 ] /Parent 4 0 R /Resources << /Font << /F << /BaseFont /Helvetica /Encoding /WinAnsiEncoding /Subtype /Type1 /Type /Font >> >> >> /Type /Page >>
+endobj
+10 0 obj
+<< /Count 0 /Dest [ 8 0 R /XYZ 0 150 0 ] /Next 6 0 R /Parent 3 0 R /Prev 5 0 R /Title (Meio) >>
+endobj
+11 0 obj
+<< /A << /S /URI /URI (https://example.com/a?b=c) >> /Rect [ 30 145 200 175 ] /Subtype /Link /Type /Annot >>
+endobj
+12 0 obj
+<< /Dest [ 9 0 R /XYZ null 150 null ] /Rect [ 30 95 200 120 ] /Subtype /Link /Type /Annot >>
+endobj
+13 0 obj
+<< /Length 127 >>
+stream
+BT /F 24 Tf 30 150 Td (Primeira página) Tj 0 -40 Td 12 TL /F 12 Tf (com a\347\343o e cora\347\343o) Tj T* (e outra linha) Tj ET
+endstream
+endobj
+14 0 obj
+<< /Length 126 >>
+stream
+BT /F 24 Tf 30 150 Td (Segunda página) Tj 0 -40 Td 12 TL /F 12 Tf (com a\347\343o e cora\347\343o) Tj T* (e outra linha) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Length 127 >>
+stream
+BT /F 24 Tf 30 150 Td (Terceira página) Tj 0 -40 Td 12 TL /F 12 Tf (com a\347\343o e cora\347\343o) Tj T* (e outra linha) Tj ET
+endstream
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000015 00000 n 
+0000000080 00000 n 
+0000000123 00000 n 
+0000000194 00000 n 
+0000000265 00000 n 
+0000000370 00000 n 
+0000000469 00000 n 
+0000000699 00000 n 
+0000000903 00000 n 
+0000001107 00000 n 
+0000001219 00000 n 
+0000001344 00000 n 
+0000001453 00000 n 
+0000001632 00000 n 
+0000001810 00000 n 
+trailer << /Info 2 0 R /Root 1 0 R /Size 16 /ID [<5548bd9e6b9657810eee887b1b8b33df><5548bd9e6b9657810eee887b1b8b33df>] >>
+startxref
+1989
+%%EOF

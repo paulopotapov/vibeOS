@@ -1,9 +1,10 @@
 //! Os programas que vêm com o sistema, feitos a partir de `programs/`.
 
-pub const PROGRAMS: [(&str, &[u8]); 7] = [
+pub const PROGRAMS: [(&str, &[u8]); 8] = [
     ("ola", include_bytes!("../build/programs/ola")),
     ("relogio", include_bytes!("../build/programs/relogio")),
     ("navegador", include_bytes!("../build/programs/navegador")),
+    ("leitor", include_bytes!("../build/programs/leitor")),
     ("play", include_bytes!("../build/programs/play")),
     ("vibe", include_bytes!("../build/programs/vibe")),
     ("asm", include_bytes!("../build/programs/asm")),

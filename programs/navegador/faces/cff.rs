@@ -75,6 +75,75 @@ pub struct Pens {
     pub scale: Option<f32>,
 }
 
+/// Como se chama cada letra. Só os PDF o perguntam.
+#[allow(dead_code)]
+pub struct Titles {
+    /// O nome de cada desenho, em números, ou o lugar dele numa língua com muitas letras.
+    pub numbers: Vec<u16>,
+    pub has_places: bool,
+    /// Os nomes que não são dos do costume, a partir do 391.
+    pub words: Vec<Vec<u8>>,
+    /// Que desenho é o de cada código, se o ficheiro o disser.
+    pub codes: Option<Vec<(u8, u16)>>,
+}
+
+#[allow(dead_code)]
+impl Titles {
+    pub fn read(data: &[u8]) -> Option<Titles> {
+        let names = List::read(data, usize::from(*data.get(2)?))?;
+        let tops = List::read(data, names.end)?;
+        let words = List::read(data, tops.end)?;
+        let top = entries(&data[tops.get(data, 0)?]);
+        let at = |name: u16| first(&top, name).unwrap_or(0);
+        let count = List::read(data, at(17))?.count;
+        let mut numbers = Vec::from([0]);
+        match at(15) {
+            // As três listas que não vêm escritas. A segunda e a terceira quase ninguém usa.
+            0..=2 => numbers.extend(1..=228),
+            list => {
+                let mut reader = Reader::new(data, list);
+                let kind = reader.u8()?;
+                while numbers.len() < count {
+                    let Some(first) = reader.u16() else { break };
+                    let more = match kind {
+                        0 => 0,
+                        1 => u16::from(reader.u8()?),
+                        _ => reader.u16()?,
+                    };
+                    numbers.extend((0..=more).map(|step| first.wrapping_add(step)));
+                }
+            }
+        }
+        numbers.truncate(count);
+        let codes = match at(16) {
+            0 | 1 => None,
+            list => {
+                let mut reader = Reader::new(data, list);
+                let kind = reader.u8()?;
+                let (mut codes, mut glyph) = (Vec::new(), 1);
+                for _ in 0..reader.u8()? {
+                    let first = reader.u8()?;
+                    let more = if kind & 0x7f == 0 { 0 } else { reader.u8()? };
+                    for step in 0..=more {
+                        codes.push((first.wrapping_add(step), glyph));
+                        glyph += 1;
+                    }
+                }
+                // Mais alguns códigos para letras que já têm um.
+                if kind & 0x80 != 0 {
+                    for _ in 0..reader.u8()? {
+                        let (code, name) = (reader.u8()?, reader.u16()?);
+                        codes.extend(numbers.iter().position(|other| *other == name).map(|glyph| (code, glyph as u16)));
+                    }
+                }
+                Some(codes)
+            }
+        };
+        let words = (0..words.count).map(|index| words.get(data, index).map_or(Vec::new(), |range| data[range].to_vec())).collect();
+        Some(Titles { numbers, has_places: top.iter().any(|(name, _)| *name == 0x0c1e), words, codes })
+    }
+}
+
 /// Um dicionário: uma lista de números e, a seguir, o que eles são.
 fn entries(data: &[u8]) -> Vec<(u16, Vec<f32>)> {
     let mut reader = Reader::new(data, 0);

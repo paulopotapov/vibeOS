@@ -49,6 +49,8 @@ mod grounds;
 mod frames;
 #[path = "navegador/rounds.rs"]
 mod rounds;
+#[path = "navegador/typed.rs"]
+mod typed;
 #[path = "navegador/veils.rs"]
 mod veils;
 #[path = "navegador/glass.rs"]
@@ -122,6 +124,7 @@ use reader::Numbers;
 use scripts::{Script, Trip};
 use sheets::{Image, Ready};
 use system::{abi, Connection, Window};
+use typed::{draw_line, key_of};
 
 const TITLE: &str = "Navegador";
 const BAR: i32 = 46;
@@ -578,18 +581,6 @@ fn understand(text: &str) -> Option<Place> {
     url.map(Place::Web)
 }
 
-/// Uma linha de texto que se pode estar a escrever: mostra a parte onde está o cursor,
-/// que se conta a partir do fim.
-fn draw_line(window: &Window, (x, y): (i32, i32), room: usize, size: i32, color: u32, text: &str, after_cursor: Option<usize>) {
-    let count = text.chars().count();
-    let cursor = after_cursor.map(|after| count - after);
-    let skip = cursor.map_or(0, |cursor| cursor.saturating_sub(room.saturating_sub(1)));
-    window.text(x, y, size, color, &text.chars().skip(skip).take(room).collect::<String>());
-    if let Some(cursor) = cursor {
-        window.fill(x + (cursor - skip) as i32 * (size / 2), y, 2, size, ACCENT);
-    }
-}
-
 /// Onde está o puxador da barra de deslizar, se a página não couber toda.
 fn thumb(window: &Window, page: &Page) -> Option<(i32, i32)> {
     let view = window.height - BAR;
@@ -1036,6 +1027,14 @@ impl Browser {
 
     /// Vai buscar e mostra uma página nova, a partir do sítio com este nome.
     fn open(&mut self, place: Place, form: Option<String>, fragment: &str) {
+        if let Place::File(path) = &place {
+            // Os PDFs são com o Leitor.
+            if path.to_lowercase().ends_with(".pdf") && system::open(path).is_ok() {
+                self.status = format!("{path} abriu no Leitor.");
+                self.is_old = true;
+                return;
+            }
+        }
         self.go(Trip { place, form, fragment: fragment.to_string(), is_new: true });
     }
 
@@ -1807,31 +1806,12 @@ fn source_of(path: &str, kind: &str, response: &Response) -> String {
             continue;
         }
         return match system::write_file(&path, &response.body) {
+            Ok(()) if path.to_lowercase().ends_with(".pdf") => format!("<title>{0}</title><br><h2>{0}</h2><p>É um PDF, e ficou guardado no disco em {1}.<p><a href='{1}'>Abrir no Leitor</a>", escape(name), path),
             Ok(()) => message("Guardado", &format!("Isto não é uma página. Ficou no disco em {path}, com {} KiB.", response.body.len().div_ceil(1024))),
             Err(_) => message("Não deu", "O ficheiro não cabe no disco."),
         };
     }
     message("Não deu", "Já há ficheiros a mais com este nome.")
-}
-
-fn key_of(code: u32) -> Option<Key> {
-    Some(match code {
-        abi::KEY_ENTER => Key::Enter,
-        abi::KEY_TAB => Key::Tab,
-        abi::KEY_BACKSPACE => Key::Backspace,
-        abi::KEY_DELETE => Key::Delete,
-        abi::KEY_ESCAPE => Key::Escape,
-        abi::KEY_UP => Key::Up,
-        abi::KEY_DOWN => Key::Down,
-        abi::KEY_LEFT => Key::Left,
-        abi::KEY_RIGHT => Key::Right,
-        abi::KEY_HOME => Key::Home,
-        abi::KEY_END => Key::End,
-        abi::KEY_PAGE_UP => Key::PageUp,
-        abi::KEY_PAGE_DOWN => Key::PageDown,
-        code if code >= abi::KEY_CTRL => Key::Ctrl(char::from_u32(code - abi::KEY_CTRL)?),
-        code => Key::Char(char::from_u32(code)?),
-    })
 }
 
 #[no_mangle]

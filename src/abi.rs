@@ -139,6 +139,10 @@ pub const POINTER_BEAM: u64 = 2;
 /// estiver a seguir a um |. Zero é o fim, e `NOT_FOUND` se não houver comando anterior.
 pub const GIVEN: u64 = 31;
 
+/// open(texto, tamanho): abre um endereço da internet no navegador, ou um PDF no leitor. Só para
+/// os programas do sistema, e uma vez por cada clique, Enter ou escolha num menu.
+pub const OPEN: u64 = 43;
+
 /// Com isto à frente dos argumentos, o `vibe` e o `asm` só conferem o programa que vem a seguir.
 pub const CHECK: &str = "--conferir\n";
 

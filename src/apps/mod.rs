@@ -16,6 +16,7 @@ mod peek;
 pub mod pinned;
 mod preferences;
 pub mod question;
+mod reader;
 mod search;
 mod sheet;
 mod snake;
@@ -66,6 +67,15 @@ pub const APPS: [App; 12] = [
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
     App { name: "Definições", run: preferences::run, colors: (0x9aa3bd, 0x4c546e), symbol: Symbol::Drawing(preferences::draw_icon) },
 ];
+/// Fora da barra, porque sem um ficheiro não serve para nada.
+static READER_APP: App = App { name: "Leitor", run: reader::run, colors: (0xf4f5fa, 0xc9cfe0), symbol: Symbol::Drawing(reader::draw_icon) };
+
+/// As da barra, e a seguir a elas o leitor.
+fn app(index: usize) -> &'static App {
+    static ALL: [App; APPS.len()] = APPS;
+    ALL.get(index).unwrap_or(&READER_APP)
+}
+
 const FILES: usize = 0;
 const INTERNET: usize = 1;
 const EDITOR: usize = 2;
@@ -75,6 +85,7 @@ const SHEET: usize = 5;
 const NOTES: usize = 6;
 const PAINT: usize = 7;
 const MUSIC: usize = 8;
+const READER: usize = APPS.len();
 
 impl App {
     pub fn draw_icon(&self, canvas: &mut Canvas, glyphs: &mut Glyphs, area: Rect) {
@@ -105,7 +116,7 @@ fn small_icon(glyphs: &mut Glyphs, index: usize, size: i32, paper: Color) -> Can
     const FULL: i32 = 48;
     let mut canvas = Canvas::new(FULL, FULL);
     canvas.fill(canvas.bounds(), paper);
-    APPS[index].draw_icon(&mut canvas, glyphs, Rect::new(0, 0, FULL, FULL));
+    app(index).draw_icon(&mut canvas, glyphs, Rect::new(0, 0, FULL, FULL));
     let pixels = canvas.into_pixels().into_iter().map(|dot| dot | 0xff00_0000).collect();
     let picture = Picture { width: FULL as usize, height: FULL as usize, pixels };
     Canvas::from_pixels(size, size, picture.scaled(size as usize, size as usize, paper))
@@ -141,6 +152,7 @@ fn app_for(path: &str) -> usize {
         Some((_, "md")) => NOTES,
         Some((_, "html" | "htm" | "png" | "jpg" | "jpeg" | "gif" | "webp")) => INTERNET,
         Some((_, "musica")) => MUSIC,
+        Some((_, "pdf")) => READER,
         Some((_, "wav")) => TERMINAL,
         _ => EDITOR,
     }
@@ -167,7 +179,7 @@ fn run_program(path: &str) {
 }
 
 fn start(index: usize, path: Option<&str>) {
-    let app = &APPS[index];
+    let app = app(index);
     // A tarefa nova fica com o texto; zero quer dizer que não há nenhum.
     let argument = path.map_or(0, |path| Box::into_raw(Box::new(String::from(path))) as usize);
     // Quem abre a app dá-lhe o número dela e o que há para abrir.
@@ -183,7 +195,7 @@ fn start(index: usize, path: Option<&str>) {
 extern "C" fn run(request: usize) {
     let (index, argument) = *unsafe { Box::from_raw(request as *mut (usize, usize)) };
     scheduler::set_expendable();
-    (APPS[index].run)(argument);
+    (app(index).run)(argument);
 }
 
 /// O que `start` mandou. Só se pode chamar uma vez.

@@ -3,7 +3,6 @@
 
 use alloc::vec::Vec;
 
-use super::css::look::{Cap, Join, Pen};
 use super::maths::{atan2, cos, floor32, sin, sqrt32};
 
 /// Em quantas linhas mais finas se parte cada uma, para as pontas ficarem lisas.
@@ -118,6 +117,34 @@ pub fn around(center: Point, (rx, ry): Point, (sin_t, cos_t): Point, angle: f64)
     (center.0 + cos_t * x - sin_t * y, center.1 + sin_t * x + cos_t * y)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cap {
+    Flat,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Join {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// Como acabam e se juntam os bocados de um traço.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Nib {
+    pub cap: Cap,
+    pub join: Join,
+    pub miter: f32,
+}
+
+impl Default for Nib {
+    fn default() -> Self {
+        Nib { cap: Cap::Flat, join: Join::Miter, miter: 4.0 }
+    }
+}
+
 /// Linhas partidas em bocados direitos. Cada uma diz se volta ao princípio.
 #[derive(Default)]
 pub struct Lines(pub Vec<(Vec<Point>, bool)>);
@@ -166,9 +193,9 @@ impl Tracer {
             sqrt32((p.0 - q.0) * (p.0 - q.0) + (p.1 - q.1) * (p.1 - q.1))
         };
         let long = far(from, a) + far(a, b) + far(b, to);
-        let count = (sqrt32(long) * 2.5) as i32 + 2;
-        for step in 1..=count.min(200) {
-            let t = step as f32 / count.min(200) as f32;
+        let count = ((sqrt32(long) * 2.5) as i32).min(198) + 2;
+        for step in 1..=count {
+            let t = step as f32 / count as f32;
             let s = 1.0 - t;
             let (p, q, r, u) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
             self.line((p * from.0 + q * a.0 + r * b.0 + u * to.0, p * from.1 + q * a.1 + r * b.1 + u * to.1));
@@ -220,7 +247,7 @@ impl Tracer {
     pub fn sweep(&mut self, center: Point, (rx, ry): Point, (sin_t, cos_t): Point, first: f64, sweep: f64) {
         let long = rx.max(ry) * self.matrix.scale() * sweep.abs() as f32;
         // Assim nenhum bocado se afasta da curva mais do que um vigésimo de ponto.
-        let count = ((sqrt32(long * sweep.abs() as f32) * 1.5) as i32 + 4).min(600);
+        let count = ((sqrt32(long * sweep.abs() as f32) * 1.5) as i32).min(596) + 4;
         for step in 1..count {
             self.line(around(center, (rx, ry), (sin_t, cos_t), first + sweep * f64::from(step) / f64::from(count)));
         }
@@ -319,7 +346,7 @@ impl Lines {
     }
 
     /// A parte pintada de um traço: um retângulo por bocado, e o que os liga.
-    pub fn stroked(&self, width: f32, pen: &Pen) -> Lines {
+    pub fn stroked(&self, width: f32, nib: &Nib) -> Lines {
         let half = width / 2.0;
         let mut out = Lines::default();
         // Todas as peças rodam para o mesmo lado, para se juntarem em vez de se anularem.
@@ -342,7 +369,7 @@ impl Lines {
             }
             if points.len() < 2 {
                 // Um ponto só se vê com as pontas redondas ou quadradas.
-                match (points.first(), pen.cap.unwrap_or(Cap::Flat)) {
+                match (points.first(), nib.cap) {
                     (Some(point), Cap::Round) => piece(disc(*point)),
                     (Some((x, y)), Cap::Square) => piece(Vec::from([(x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)])),
                     _ => {}
@@ -362,7 +389,7 @@ impl Lines {
                 .collect();
             for (at, (dx, dy)) in ways.iter().copied().enumerate() {
                 let (mut p, mut q) = (points[at], points[(at + 1) % count]);
-                if pen.cap == Some(Cap::Square) && !is_closed {
+                if nib.cap == Cap::Square && !is_closed {
                     if at == 0 {
                         p = (p.0 - dx, p.1 - dy);
                     }
@@ -375,7 +402,7 @@ impl Lines {
             for at in 0..count {
                 let is_end = !is_closed && (at == 0 || at == count - 1);
                 if is_end {
-                    if pen.cap == Some(Cap::Round) {
+                    if nib.cap == Cap::Round {
                         piece(disc(points[at]));
                     }
                     continue;
@@ -387,7 +414,7 @@ impl Lines {
                 if turn.abs() < 0.02 && along > 0.0 {
                     continue;
                 }
-                if pen.join == Some(Join::Round) {
+                if nib.join == Join::Round {
                     piece(disc((x, y)));
                     continue;
                 }
@@ -397,7 +424,7 @@ impl Lines {
                 let mut corner = Vec::from([(x, y), p]);
                 // Até onde vai o bico, em meios traços: se for longe de mais, corta-se.
                 let reach = sqrt32(2.0 / (1.0 + along).max(1e-4));
-                if pen.join != Some(Join::Bevel) && reach <= pen.miter.unwrap_or(4.0) {
+                if nib.join != Join::Bevel && reach <= nib.miter {
                     let (mx, my) = ((p.0 + q.0) / 2.0 - x, (p.1 + q.1) / 2.0 - y);
                     let grow = reach * reach;
                     corner.push((x + mx * grow, y + my * grow));
@@ -422,7 +449,8 @@ impl Lines {
             let around = if pattern.len() % 2 == 1 { 2 * pattern.len() } else { pattern.len() };
             let mut at = 0;
             let mut left = start - floor32(start / (2.0 * whole)) * 2.0 * whole;
-            while left >= pattern[at % pattern.len()] {
+            // Um traço sem comprimento logo no início também conta: com pontas redondas é um ponto.
+            while left > 0.0 && left >= pattern[at % pattern.len()] {
                 left -= pattern[at % pattern.len()];
                 at = (at + 1) % around;
             }

@@ -10,12 +10,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::css::look::{Cap, Join, Pen};
 use super::css::values;
 use super::faces::{Hand, Set};
 use super::font::{self, Glyph};
 use super::maths::{atan2, cos, floor32, sin, sqrt32};
-use super::shapes::{around, Lines, Matrix, Paint, Point, Sheet, Tile, Tracer, TURN};
+use super::shapes::{around, Cap, Join, Lines, Matrix, Nib, Paint, Point, Sheet, Tile, Tracer, TURN};
 
 /// Quantos pontos pode ter uma destas folhas.
 pub const MAX_DOTS: usize = 4 << 20;
@@ -600,7 +599,7 @@ impl Easel {
         }
         // Só pousar o pincel não deixa marca.
         lines.0.retain(|(points, is_closed)| points.len() > 1 || *is_closed);
-        let pen = Pen { cap: Some(now.cap), join: Some(now.join), miter: Some(now.miter), ..Pen::default() };
+        let pen = Nib { cap: now.cap, join: now.join, miter: now.miter };
         let [a, b, c, d, _, _] = now.matrix.0;
         let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
         // Com medidas diferentes para cada lado, o traço também sai mais grosso num deles.
@@ -838,7 +837,7 @@ impl Easel {
         }
         let [a, b, c, d, e, f] = matrix.0;
         let onto = Matrix([a / scale, b / scale, c / scale, d / scale, e, f]);
-        let round = Pen { cap: Some(Cap::Round), join: Some(Join::Round), ..Pen::default() };
+        let round = Nib { cap: Cap::Round, join: Join::Round, ..Nib::default() };
         let trace = |width: f32| {
             let mut lines = drawn.stroked(width, &round);
             lines.0.iter_mut().flat_map(|(points, _)| points).for_each(|point| *point = onto.at(*point));

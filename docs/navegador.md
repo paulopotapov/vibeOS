@@ -215,7 +215,7 @@ Na página do café, escolhe umas bebidas, fecha o navegador e abre-a outra vez:
 - **Imagens**, ligações, tabelas e formulários.
 - **Procurar na página**: `Ctrl+F`.
 - **Copiar**: escolhe o texto com o rato e `Ctrl+C`.
-- **Ficheiros**: o que não é uma página fica guardado em `/transferencias`.
+- **Ficheiros**: um PDF abre no Leitor, e o que não é uma página fica guardado em `/transferencias`.
 - **Uma página que nunca mais acaba**: `Escape` para-a.
 
 ## O que ainda falta

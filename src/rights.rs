@@ -115,6 +115,12 @@ impl Rights {
         self.kind == Kind::Browser
     }
 
+    /// Só os que vêm com o sistema podem abrir outras apps.
+    #[allow(dead_code)] // Nos testes não há apps.
+    pub fn opens_apps(&self) -> bool {
+        matches!(self.kind, Kind::Browser | Kind::Reader)
+    }
+
     /// O programa vai começar a correr código que não veio com o sistema.
     pub fn stop_compiling(&mut self) {
         self.compiling = false;

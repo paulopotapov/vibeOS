@@ -5,6 +5,7 @@
 
 pub mod brotli;
 mod cff;
+mod maps;
 mod outline;
 mod pairs;
 pub mod woff;
@@ -18,9 +19,9 @@ use core::cell::{Cell, RefCell};
 
 use crate::font;
 use crate::maths::floor32;
-use crate::css::look::{Cap, Join, Pen};
-use crate::shapes::{Lines, Matrix, Point, Sheet, Tracer};
+use crate::shapes::{Cap, Join, Lines, Matrix, Nib, Point, Sheet, Tracer};
 use cff::Pens;
+use maps::{best_map, look_up};
 use pairs::Rule;
 use woff::{Reader, Tables};
 
@@ -145,71 +146,6 @@ impl Face {
     }
 }
 
-/// A melhor das listas de letras que o ficheiro traz.
-fn best_map(data: &[u8]) -> Option<(usize, u16)> {
-    let count = Reader::new(data, 2).u16()?;
-    let mut best: Option<(u32, usize, u16)> = None;
-    for index in 0..usize::from(count) {
-        let mut entry = Reader::new(data, 4 + 8 * index);
-        let (platform, encoding, at) = (entry.u16()?, entry.u16()?, entry.u32()? as usize);
-        let Some(kind) = Reader::new(data, at).u16().filter(|kind| matches!(kind, 0 | 4 | 6 | 12)) else { continue };
-        let is_symbol = (platform, encoding) == (3, 0);
-        let worth = match (platform, encoding) {
-            (3, 10) | (0, 4 | 6) => 5,
-            (3, 1) | (0, 0..=3) => 4,
-            (3, 0) => 3,
-            (1, 0) => 1,
-            _ => continue,
-        };
-        if best.is_none_or(|best| worth > best.0) {
-            best = Some((worth, at, kind | if is_symbol { 0x100 } else { 0 }));
-        }
-    }
-    best.map(|(_, at, kind)| (at, kind))
-}
-
-fn look_up(data: &[u8], at: usize, kind: u16, code: u32) -> Option<u16> {
-    let word = |at: usize| Reader::new(data, at).u16();
-    match kind {
-        0 => data.get(at + 6 + usize::try_from(code).ok().filter(|code| *code < 256)?).map(|glyph| u16::from(*glyph)),
-        6 => {
-            let first = u32::from(word(at + 6)?);
-            let place = code.checked_sub(first).filter(|place| *place < u32::from(word(at + 8).unwrap_or(0)))?;
-            word(at + 10 + 2 * place as usize)
-        }
-        4 => {
-            let code = u16::try_from(code).ok()?;
-            let twice = usize::from(word(at + 6)?);
-            let (mut low, mut high) = (0, twice / 2);
-            while low < high {
-                let middle = (low + high) / 2;
-                if word(at + 14 + 2 * middle)? < code { low = middle + 1 } else { high = middle }
-            }
-            let own = |part: usize| at + 16 + part * twice + 2 * low;
-            let first = word(own(1)).filter(|first| *first <= code && low < twice / 2)?;
-            let (shift, far) = (word(own(2))?, word(own(3))?);
-            if far == 0 {
-                return Some(code.wrapping_add(shift));
-            }
-            word(own(3) + usize::from(far) + 2 * usize::from(code - first)).filter(|glyph| *glyph != 0).map(|glyph| glyph.wrapping_add(shift))
-        }
-        _ => {
-            let long = |at: usize| Reader::new(data, at).u32();
-            let (mut low, mut high) = (0, long(at + 12)? as usize);
-            while low < high {
-                let middle = (low + high) / 2;
-                let own = at + 16 + 12 * middle;
-                match code {
-                    _ if code < long(own)? => high = middle,
-                    _ if code > long(own + 4)? => low = middle + 1,
-                    _ => return u16::try_from(long(own + 8)? + code - long(own)?).ok(),
-                }
-            }
-            None
-        }
-    }
-}
-
 fn axes(tables: &Tables) -> Option<Vec<Axis>> {
     let data = tables.get(b"fvar")?;
     let mut head = Reader::new(data, 4);
@@ -313,7 +249,7 @@ impl Voice {
         let mut lines = tracer.lines;
         if self.is_fat {
             // O contorno também conta: fica mais grossa por igual.
-            let more = lines.stroked(size / 24.0, &Pen::default());
+            let more = lines.stroked(size / 24.0, &Nib::default());
             lines.0.extend(more.0);
         }
         let ((left, top), (right, low)) = lines.bounds()?;
@@ -447,7 +383,7 @@ impl Set {
                     let mut tracer = Tracer::new(Matrix([scale, 0.0, 0.0, scale, 0.0, 0.0]).with(voice.matrix(self.size, spot.x)));
                     voice.trace(spot.glyph, &mut tracer);
                     if voice.is_fat {
-                        let more = tracer.lines.stroked(self.size * scale / 24.0, &Pen::default());
+                        let more = tracer.lines.stroked(self.size * scale / 24.0, &Nib::default());
                         tracer.lines.0.extend(more.0);
                     }
                     tracer.lines
@@ -457,7 +393,7 @@ impl Set {
                     let grid = self.size * scale / 20.0;
                     let dot = |(x, y): Point| (spot.x * scale + x * grid, (y - 15.0) * grid);
                     let drawn = Lines(font::lines(spot.letter).into_iter().map(|(from, to)| (Vec::from([dot(from), dot(to)]), false)).collect());
-                    drawn.stroked(font::pen(self.size * scale, is_bold), &Pen { cap: Some(Cap::Round), join: Some(Join::Round), ..Pen::default() })
+                    drawn.stroked(font::pen(self.size * scale, is_bold), &Nib { cap: Cap::Round, join: Join::Round, ..Nib::default() })
                 }
             };
             place(&mut lines, small);

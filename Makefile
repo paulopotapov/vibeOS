@@ -7,7 +7,7 @@ RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs s
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-orders smoke-programs smoke-vibe smoke-network smoke-sound smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-reader smoke-orders smoke-programs smoke-vibe smoke-network smoke-sound smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -49,7 +49,7 @@ build/context_switch.o: context_switch.s | build
 # Os programas que correm em cima do kernel. Vão dentro da imagem dele.
 PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/system.rs programs/music.rs programs/wav.rs,$(wildcard programs/*.rs)))
 
-build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/asm/*.rs programs/navegador/*.rs programs/navegador/*/*.rs programs/navegador/*.s programs/navegador/faces/brotli.bin programs/navegador/*/*.js programs/navegador/*/*.css programs/navegador/js/library/* src/picture/*.rs src/picture/*/*) src/abi.rs src/crc.rs crc.s src/font.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
+build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/asm/*.rs programs/navegador/*.rs programs/navegador/*/*.rs programs/navegador/*.s programs/navegador/faces/brotli.bin programs/navegador/*/*.js programs/navegador/*/*.css programs/navegador/js/library/* programs/pdf/*.rs programs/pdf/*.s programs/pdf/letras/* src/crypto/hash.rs src/search.rs src/picture/*.rs src/picture/*/*) src/abi.rs src/crc.rs crc.s src/font.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
 	mkdir -p build/programs
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=s -C panic=abort -C relocation-model=static -C force-frame-pointers=yes -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
@@ -115,6 +115,8 @@ test: | build
 	build/host-tests
 	$(RUSTC) --edition=2021 -O -C debug-assertions=on -o build/asm-host tests/asm_host.rs
 	python3 tests/asm_random.py build/asm-host
+	$(RUSTC) --edition=2021 --test -O -C debug-assertions=on -o build/pdf-tests tests/pdf_host.rs
+	build/pdf-tests
 
 # O https, também sem VM, contra servidores a correr aqui.
 test-https: | build
@@ -132,6 +134,10 @@ smoke-desktop: build/vibeos.elf build/vibeos-crash.elf
 
 smoke-browser: build/vibeos.elf
 	python3 tests/smoke_browser.py $(QEMU) $<
+
+smoke-reader: build/vibeos.elf
+	$(RUSTC) --edition=2021 -O -o build/pdf-host tests/pdf_host.rs
+	python3 tests/smoke_reader.py $(QEMU) $< build/pdf-host
 
 smoke-orders: build/vibeos.elf
 	python3 tests/smoke_orders.py $(QEMU) $<

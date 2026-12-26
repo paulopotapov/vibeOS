@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- O original de programs/exemplos/guia.pdf. Para o fazer outra vez: imprimir isto para PDF no Chromium, com fundos e em A4. -->
+<html lang="pt"><meta charset="utf-8"><title>Guia do vibeOS</title>
+<style>
+@page { size: A4; margin: 0 }
+body { margin: 0; font: 15px/1.55 'Liberation Sans', sans-serif; color: #23263a }
+section { box-sizing: border-box; width: 210mm; height: 297mm; padding: 22mm 20mm; break-after: page; position: relative; overflow: hidden }
+section:last-child { break-after: auto }
+.capa { background: linear-gradient(150deg, #7c6cff, #2f8fd0 55%, #14324a); color: white }
+.capa h1 { font-size: 76px; margin: 40mm 0 0; letter-spacing: -2px }
+.capa p { font-size: 21px; max-width: 120mm; opacity: .92 }
+.capa img { width: 170mm; border-radius: 12px; margin-top: 14mm; box-shadow: 0 14px 40px #0008 }
+h2 { font-size: 34px; margin: 0 0 4mm; color: #5a48e0 }
+h3 { margin: 7mm 0 1mm }
+table { border-collapse: collapse; width: 100%; margin-top: 4mm }
+td { border-bottom: 1px solid #dfe1ee; padding: 7px 6px }
+td:first-child { width: 48mm; font: bold 13px 'DejaVu Sans Mono', monospace; color: #5a48e0 }
+.foto { width: 100%; border-radius: 10px; margin: 4mm 0 }
+.nota { background: #f1efff; border-left: 5px solid #7c6cff; border-radius: 4px; padding: 3mm 5mm; margin-top: 7mm }
+.pe { position: absolute; bottom: 12mm; left: 20mm; right: 20mm; color: #8b91a7; font-size: 12px; display: flex; justify-content: space-between }
+ol.indice { font-size: 17px; line-height: 2 } a { color: #2f6fe0 }
+.cores { display: flex; gap: 6mm; margin-top: 6mm } .cores div { flex: 1; height: 26mm; border-radius: 10px; color: white; font-weight: bold; padding: 4mm; box-sizing: border-box }
+</style>
+<section class="capa"><h1>vibeOS</h1><p>Um sistema operativo feito de raiz, em Assembly e Rust, para quem gosta de fazer coisas no computador.</p><img src="navegador.jpg"></section>
+<section><h2 id="comecar">Por onde começar</h2>
+<p>Este guia é um PDF, e quem o está a mostrar é o Leitor do vibeOS. Cada letra, cada cor e cada imagem é pintada por um programa feito aqui.</p>
+<ol class="indice"><li><a href="#comecar">Por onde começar</a><li><a href="#teclas">Teclas que dão jeito</a><li><a href="#jogo">Mudar um jogo enquanto corre</a></ol>
+<h3>As janelas</h3><p>Arrasta-as pelo título, puxa pelo canto para lhes mudar o tamanho, e encosta-as a um lado para ocuparem metade do ecrã. Há três mesas de trabalho: as bolinhas ao meio da barra de cima passam de uma para a outra.</p>
+<h3>Os ficheiros</h3><p>A pasta <b>/exemplos</b> traz jogos, páginas e programas para abrir e mudar. A tecla Espaço espreita um ficheiro sem o abrir, e o botão Versões volta a como estava antes.</p>
+<h3>Procurar</h3><p>Ctrl+Espaço encontra apps, ficheiros e o que têm escrito, e também faz contas.</p>
+<div class="cores"><div style="background:linear-gradient(135deg,#6fb1ff,#2f6fe0)">Ficheiros</div><div style="background:linear-gradient(135deg,#a58bff,#6a4be0)">Editor</div><div style="background:linear-gradient(135deg,#7fd65c,#2c8a3a)">Folha</div><div style="background:linear-gradient(135deg,#ff7eb6,#b8327f)">Música</div></div>
+<p class="nota">O código está todo à vista em <a href="https://github.com/paulopotapov/vibeOS">github.com/paulopotapov/vibeOS</a>.</p>
+<div class="pe"><span>Guia do vibeOS</span><span>2</span></div></section>
+<section><h2 id="teclas">Teclas que dão jeito</h2>
+<h3>Em todo o lado</h3><table><tr><td>Ctrl+Espaço<td>Procurar<tr><td>Alt+Tab<td>Passar para outra janela<tr><td>Alt+F4<td>Fechar a janela<tr><td>Alt e uma seta<td>Encostar a janela a um lado<tr><td>Ctrl+Alt e uma seta<td>Mudar de mesa<tr><td>F12<td>Tirar uma fotografia ao ecrã<tr><td>Shift+F12<td>Gravar o ecrã, e parar</table>
+<h3>No Leitor</h3><table><tr><td>Ctrl+F<td>Procurar no texto; Enter vai para o seguinte<tr><td>Ctrl+G<td>Ir para uma página pelo número<tr><td>+ e -<td>Aumentar e diminuir<tr><td>Ctrl+C<td>Copiar o que se escolheu com o rato<tr><td>Ctrl+R<td>Rodar as páginas<tr><td>Setas e Espaço<td>Andar pela folha</table>
+<h3>No Editor</h3><table><tr><td>Ctrl+R<td>Correr o programa<tr><td>Ctrl+S<td>Guardar, e trocar o que estiver a correr<tr><td>Ctrl+P<td>Andar uma linha de cada vez</table>
+<div class="pe"><span>Guia do vibeOS</span><span>3</span></div></section>
+<section><h2 id="jogo">Mudar um jogo enquanto corre</h2>
+<p>Abre <b>/exemplos/invasores.vibe</b> e carrega em Ctrl+R. O jogo começa ao lado do código.</p>
+<img class="foto" src="jogo.jpg">
+<ol><li>Procura no código um número, como a altura da janela ou a velocidade da nave.<li>Carrega nele com o rato e puxa para o lado: o jogo muda enquanto puxas.<li>Guarda com Ctrl+S. Não recomeça nem se perdem os pontos.</ol>
+<p class="nota">Correu mal? Ctrl+Z desfaz, e o Editor mostra a linha onde está o erro.</p>
+<div class="pe"><span>Guia do vibeOS</span><span>4</span></div></section>
+</html>

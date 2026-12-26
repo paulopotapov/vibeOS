@@ -21,7 +21,10 @@ struct Component {
     /// Quadrados por linha e por coluna, já com os que sobram na margem.
     columns: usize,
     rows: usize,
+    /// As ondas de todos os quadrados, ou só as de um, se cada um vier de uma vez.
     waves: Vec<i16>,
+    /// Os pontos.
+    plane: Vec<u8>,
     last: i32,
 }
 
@@ -125,9 +128,17 @@ struct Scan {
 }
 
 pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
+    picture(&open(data, limit, None, |_, _| 1)?, limit)
+}
+
+/// Abre uma imagem sem lhe juntar as cores. `shrink` recebe o tamanho dela e diz quantas vezes
+/// mais pequena se quer (1, 2, 4 ou 8), o que poupa tempo e memória. `is_light` diz se as cores
+/// vêm em luz, azul e vermelho, para quando a imagem não o diz.
+pub fn open(data: &[u8], limit: usize, is_light: Option<bool>, shrink: impl Fn(usize, usize) -> usize) -> Option<Raw> {
     let mut tables = Tables::default();
     let mut frame: Option<Frame> = None;
-    let mut plain_colors = false;
+    let mut adobe = None;
+    let (mut side, mut cosines) = (8, cosines(1));
     let mut at = 2;
     while let Some([mark, kind]) = data.get(at..at + 2) {
         if *mark != 0xff || matches!(kind, 0 | 0xff) {
@@ -148,15 +159,20 @@ pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
         match kind {
             0xdb => read_amounts(content, &mut tables)?,
             0xc4 => read_codes(content, &mut tables)?,
-            0xc0..=0xc2 if frame.is_none() => frame = Some(read_frame(content, *kind == 0xc2, limit)?),
+            0xc0..=0xc2 if frame.is_none() => {
+                let word = |at: usize| Some(usize::from(u16::from_be_bytes([*content.get(at)?, *content.get(at + 1)?])));
+                let shrink = shrink(word(3)?, word(1)?).clamp(1, 8);
+                (side, cosines) = (8 / shrink, self::cosines(shrink));
+                frame = Some(read_frame(content, *kind == 0xc2, limit.saturating_mul(shrink * shrink), side)?);
+            }
             // Outras formas de JPEG, que quase ninguém usa.
             0xc0..=0xcf => return None,
             0xdd => tables.restart = u16::from_be_bytes([*content.first()?, *content.get(1)?]).into(),
-            0xee => plain_colors = content.starts_with(b"Adobe") && content.get(11) == Some(&0),
+            0xee if content.starts_with(b"Adobe") => adobe = content.get(11).copied(),
             0xda => {
                 let mut bits = Bits { data, at, bits: 0, count: 0, missing: 0 };
                 // Um varrimento estragado não deita fora os anteriores.
-                if read_scan(content, frame.as_mut()?, &tables, &mut bits).is_none() {
+                if read_scan(content, frame.as_mut()?, &tables, &mut bits, &cosines, side).is_none() {
                     break;
                 }
                 at = bits.at;
@@ -164,7 +180,23 @@ pub fn decode(data: &[u8], limit: usize) -> Option<Picture> {
             _ => {}
         }
     }
-    paint(&frame?, &tables, plain_colors, limit)
+    let mut frame = frame?;
+    if frame.progressive {
+        for component in &mut frame.components {
+            for place in 0..component.columns * component.rows {
+                component.paint(place, &tables, &cosines, side)?;
+            }
+            component.waves = Vec::new();
+        }
+    }
+    let count = frame.components.len();
+    let is_light = match adobe {
+        Some(kind) => kind != 0,
+        None => is_light.unwrap_or(count == 3),
+    };
+    let colors = if is_light && count > 1 { Colors::Light } else { Colors::Plain };
+    let own = |whole: usize| (whole * side).div_ceil(8);
+    Some(Raw { width: own(frame.width), height: own(frame.height), colors, is_adobe: adobe.is_some(), size: side, frame })
 }
 
 fn read_amounts(mut content: &[u8], tables: &mut Tables) -> Option<()> {
@@ -195,8 +227,8 @@ fn read_codes(mut content: &[u8], tables: &mut Tables) -> Option<()> {
     Some(())
 }
 
-fn read_frame(content: &[u8], progressive: bool, limit: usize) -> Option<Frame> {
-    let [8, h1, h0, w1, w0, count @ (1 | 3), rest @ ..] = content else { return None };
+fn read_frame(content: &[u8], progressive: bool, limit: usize, size: usize) -> Option<Frame> {
+    let [8, h1, h0, w1, w0, count @ (1 | 3 | 4), rest @ ..] = content else { return None };
     let (height, width) = (usize::from(*h1) << 8 | usize::from(*h0), usize::from(*w1) << 8 | usize::from(*w0));
     if width == 0 || height == 0 || width * height > limit || rest.len() < 3 * usize::from(*count) {
         return None;
@@ -213,15 +245,19 @@ fn read_frame(content: &[u8], progressive: bool, limit: usize) -> Option<Frame> 
     for part in parts() {
         let (across, down) = shape(part);
         let (columns, rows) = (width.div_ceil(8 * most_across) * across, height.div_ceil(8 * most_down) * down);
-        let mut waves = Vec::new();
-        waves.try_reserve_exact(columns * rows * 64).ok()?;
-        waves.resize(columns * rows * 64, 0);
-        components.push(Component { id: part[0], across, down, table: usize::from(part[2]).min(3), columns, rows, waves, last: 0 });
+        let (mut waves, mut plane) = (Vec::new(), Vec::new());
+        let count = if progressive { columns * rows * 64 } else { 64 };
+        waves.try_reserve_exact(count).ok()?;
+        waves.resize(count, 0);
+        plane.try_reserve_exact(columns * rows * size * size).ok()?;
+        // O que não vier fica cinzento, como se as ondas fossem todas zero.
+        plane.resize(columns * rows * size * size, 128);
+        components.push(Component { id: part[0], across, down, table: usize::from(part[2]).min(3), columns, rows, waves, plane, last: 0 });
     }
     Some(Frame { width, height, progressive, components, most_across, most_down })
 }
 
-fn read_scan(content: &[u8], frame: &mut Frame, tables: &Tables, bits: &mut Bits) -> Option<()> {
+fn read_scan(content: &[u8], frame: &mut Frame, tables: &Tables, bits: &mut Bits, cosines: &[[f32; 8]; 8], size: usize) -> Option<()> {
     let (count, rest) = content.split_first()?;
     let (parts, rest) = rest.split_at_checked(2 * usize::from(*count))?;
     let [from, to, steps, ..] = *rest else { return None };
@@ -267,8 +303,13 @@ fn read_scan(content: &[u8], frame: &mut Frame, tables: &Tables, bits: &mut Bits
             let (across, down) = if chosen.len() == 1 { (1, 1) } else { (component.across, component.down) };
             for block in 0..across * down {
                 let place = (y * down + block / across) * component.columns + x * across + block % across;
-                let waves = component.waves.get_mut(64 * place..64 * place + 64)?;
+                let from = if frame.progressive { 64 * place } else { 0 };
+                let waves = component.waves.get_mut(from..from + 64)?;
                 read_block(bits, waves, &mut component.last, *first, *rest, &scan, frame.progressive, &mut skip)?;
+                if !frame.progressive {
+                    component.paint(place, tables, cosines, size)?;
+                    component.waves.fill(0);
+                }
             }
         }
     }
@@ -378,8 +419,9 @@ fn refine(bits: &mut Bits, waves: &mut [i16], codes: &Codes, scan: &Scan, skip: 
     Some(())
 }
 
-/// Metade do cosseno de k × 22,5°/2, a dividir pela raiz de 2 na primeira.
-fn cosines() -> [[f32; 8]; 8] {
+/// Metade do cosseno de k × 22,5°/2, a dividir pela raiz de 2 na primeira. Para uma imagem
+/// `shrink` vezes mais pequena chegam menos pontos, e só as ondas mais largas.
+fn cosines(shrink: usize) -> [[f32; 8]; 8] {
     // cos(n × 11,25°) para n de 0 a 8.
     const QUARTER: [f32; 9] = [1.0, 0.980_785_25, 0.923_879_5, 0.831_469_6, 0.707_106_77, 0.555_570_24, 0.382_683_43, 0.195_090_32, 0.0];
     let cosine = |step: usize| match step % 32 {
@@ -388,62 +430,109 @@ fn cosines() -> [[f32; 8]; 8] {
         step @ 17..=24 => -QUARTER[step - 16],
         step => QUARTER[32 - step],
     };
-    core::array::from_fn(|x| core::array::from_fn(|wave| if wave == 0 { 0.353_553_4 } else { cosine((2 * x + 1) * wave) / 2.0 }))
+    core::array::from_fn(|x| core::array::from_fn(|wave| if wave == 0 { 0.353_553_4 } else { cosine((2 * x + 1) * wave * shrink) / 2.0 }))
 }
 
-/// Soma as ondas de um quadrado e dá os pontos dele.
-fn add_waves(waves: &[i16], amounts: &[u16; 64], cosines: &[[f32; 8]; 8], out: &mut [u8], line: usize) {
+/// Soma as ondas de um quadrado e dá os pontos dele, `size` por lado.
+fn add_waves(waves: &[i16], amounts: &[u16; 64], cosines: &[[f32; 8]; 8], size: usize, out: &mut [u8], line: usize) {
     let mut half = [[0f32; 8]; 8];
-    for (row, half) in half.iter_mut().enumerate() {
-        let part = &waves[8 * row..8 * row + 8];
+    for (row, half) in half.iter_mut().enumerate().take(size) {
+        let part = &waves[8 * row..8 * row + size];
         if part.iter().all(|wave| *wave == 0) {
             continue;
         }
-        let part: [f32; 8] = core::array::from_fn(|index| f32::from(part[index]) * f32::from(amounts[8 * row + index]));
-        for (x, sum) in half.iter_mut().enumerate() {
+        let part: [f32; 8] = core::array::from_fn(|index| if index < size { f32::from(part[index]) * f32::from(amounts[8 * row + index]) } else { 0.0 });
+        for (x, sum) in half.iter_mut().enumerate().take(size) {
             *sum = part.iter().zip(&cosines[x]).map(|(wave, cosine)| wave * cosine).sum();
         }
     }
-    for y in 0..8 {
-        for x in 0..8 {
-            let sum: f32 = (0..8).map(|row| half[row][x] * cosines[y][row]).sum();
+    for y in 0..size {
+        for x in 0..size {
+            let sum: f32 = (0..size).map(|row| half[row][x] * cosines[y][row]).sum();
             out[y * line + x] = (sum + 128.5) as u8;
         }
     }
 }
 
-fn paint(frame: &Frame, tables: &Tables, plain_colors: bool, limit: usize) -> Option<Picture> {
-    let cosines = cosines();
-    let mut planes = Vec::new();
-    for component in &frame.components {
-        let line = 8 * component.columns;
-        let mut plane = Vec::new();
-        plane.try_reserve_exact(line * 8 * component.rows).ok()?;
-        plane.resize(line * 8 * component.rows, 0);
-        let amounts = tables.amounts[component.table].as_ref()?;
-        for (index, waves) in component.waves.chunks_exact(64).enumerate() {
-            let start = index / component.columns * 8 * line + index % component.columns * 8;
-            add_waves(waves, amounts, &cosines, &mut plane[start..], line);
-        }
-        planes.push((plane, line, component.across, component.down));
+impl Component {
+    /// Passa a pontos o quadrado que está neste lugar.
+    fn paint(&mut self, place: usize, tables: &Tables, cosines: &[[f32; 8]; 8], size: usize) -> Option<()> {
+        let line = size * self.columns;
+        let amounts = tables.amounts[self.table].as_ref()?;
+        let waves = if self.waves.len() == 64 { &self.waves[..] } else { self.waves.get(64 * place..64 * place + 64)? };
+        let start = place / self.columns * size * line + place % self.columns * size;
+        add_waves(waves, amounts, cosines, size, self.plane.get_mut(start..)?, line);
+        Some(())
     }
-    let mut picture = Picture::new(frame.width, frame.height, limit)?;
-    for (y, row) in picture.pixels.chunks_exact_mut(frame.width).enumerate() {
-        for (x, dot) in row.iter_mut().enumerate() {
-            let value = |index: usize| {
-                let (plane, line, across, down) = &planes[index];
-                i32::from(plane[y * down / frame.most_down * line + x * across / frame.most_across])
-            };
-            let [r, g, b] = if planes.len() == 1 {
-                [value(0); 3]
-            } else if plain_colors {
-                [value(0), value(1), value(2)]
+}
+
+/// Que contas faltam para ter vermelho, verde e azul.
+#[derive(Clone, Copy, PartialEq)]
+enum Colors {
+    /// Nenhuma.
+    Plain,
+    /// Vêm em luz, azul e vermelho: a vista repara mais na luz.
+    Light,
+}
+
+/// Uma imagem já aberta, com cada cor à parte.
+pub struct Raw {
+    pub width: usize,
+    pub height: usize,
+    frame: Frame,
+    colors: Colors,
+    /// Foi feita por um programa da Adobe, que guarda as tintas ao contrário.
+    is_adobe: bool,
+    size: usize,
+}
+
+impl Raw {
+    /// Quantas cores tem cada ponto: uma, três ou, com as tintas das gráficas, quatro.
+    pub fn count(&self) -> usize {
+        self.frame.components.len()
+    }
+
+    /// As cores dos pontos de uma linha, todas seguidas.
+    pub fn row(&self, y: usize, out: &mut Vec<u8>) {
+        let count = self.count();
+        out.clear();
+        out.resize(self.width * count, 0);
+        for (index, component) in self.frame.components.iter().enumerate() {
+            let line = self.size * component.columns;
+            let row = &component.plane[y * component.down / self.frame.most_down * line..];
+            let (across, most) = (component.across, self.frame.most_across);
+            if across == most {
+                out[index..].iter_mut().step_by(count).zip(row).for_each(|(out, value)| *out = *value);
             } else {
-                // Luz, azul e vermelho: a vista repara mais na luz.
-                let (light, blue, red) = (value(0) << 16 | 0x8000, value(1) - 128, value(2) - 128);
-                [light + 91_881 * red, light - 22_554 * blue - 46_802 * red, light + 116_130 * blue].map(|value| (value >> 16).clamp(0, 255))
+                out[index..].iter_mut().step_by(count).enumerate().for_each(|(x, out)| *out = row[x * across / most]);
+            }
+        }
+        if self.colors == Colors::Light {
+            for dot in out.chunks_exact_mut(count) {
+                let (light, blue, red) = (i32::from(dot[0]) << 16 | 0x8000, i32::from(dot[1]) - 128, i32::from(dot[2]) - 128);
+                let rgb = [light + 91_881 * red, light - 22_554 * blue - 46_802 * red, light + 116_130 * blue].map(|value| (value >> 16).clamp(0, 255) as u8);
+                // Com quatro, o que daqui sai é o contrário das tintas.
+                dot.iter_mut().zip(rgb).for_each(|(out, value)| *out = if count == 4 { 255 - value } else { value });
+            }
+        }
+    }
+}
+
+fn picture(raw: &Raw, limit: usize) -> Option<Picture> {
+    let mut picture = Picture::new(raw.width, raw.height, limit)?;
+    let mut line = Vec::new();
+    for (y, row) in picture.pixels.chunks_exact_mut(raw.width).enumerate() {
+        raw.row(y, &mut line);
+        for (dot, values) in row.iter_mut().zip(line.chunks_exact(raw.count())) {
+            let [r, g, b] = match *values {
+                [r, g, b] => [r, g, b],
+                [c, m, y, k] => {
+                    let white = |ink: u8| if raw.is_adobe { u32::from(ink) } else { 255 - u32::from(ink) };
+                    [c, m, y].map(|ink| (white(ink) * white(k) / 255) as u8)
+                }
+                _ => [values[0]; 3],
             };
-            *dot = 0xff00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+            *dot = u32::from_be_bytes([0xff, r, g, b]);
         }
     }
     Some(picture)

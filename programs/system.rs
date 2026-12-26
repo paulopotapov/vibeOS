@@ -186,6 +186,12 @@ pub fn copy(text: &str) -> Result<(), i64> {
     check(call(COPY, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).map(drop)
 }
 
+/// Abre um endereço no navegador, ou um PDF no leitor. Só funciona logo a seguir a um clique.
+#[allow(dead_code)]
+pub fn open(place: &str) -> Result<(), i64> {
+    check(call(OPEN, [place.as_ptr() as u64, place.len() as u64, 0, 0, 0, 0])).map(drop)
+}
+
 /// A ordem que escreveram no terminal para esta janela. Só o navegador as recebe.
 #[allow(dead_code)]
 pub fn order() -> Option<String> {

@@ -115,6 +115,8 @@ pub struct Program {
     pub can_copy: bool,
     /// Já pode abrir um menu, porque houve um clique.
     pub can_ask: bool,
+    /// Já pode abrir outra app, porque acabaram de mexer na janela dele.
+    pub can_open: bool,
     /// As folhas à parte onde está a pintar, e onde fica o canto de cada uma.
     pub layers: Vec<(Canvas, (i32, i32))>,
     /// Os nomes do último menu que abriu.
@@ -210,6 +212,7 @@ pub fn start(name: &str, image: &[u8], arguments: &str, directory: &str, rights:
         can_paste: false,
         can_copy: false,
         can_ask: false,
+        can_open: false,
         layers: Vec::new(),
         menu: Vec::new(),
         watch: None,

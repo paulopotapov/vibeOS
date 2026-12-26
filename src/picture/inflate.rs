@@ -13,8 +13,14 @@ pub fn zlib(data: &[u8], limit: usize) -> Option<Vec<u8>> {
 
 /// Se os dados acabarem antes do tempo, devolve o que conseguiu.
 pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let mut reader = Reader::new(data);
     let mut out = Vec::new();
+    inflate_into(data, limit, &mut out)?;
+    Some(out)
+}
+
+/// O mesmo, mas se a meio vier um erro o que já se leu fica em `out`.
+pub fn inflate_into(data: &[u8], limit: usize, out: &mut Vec<u8>) -> Option<()> {
+    let mut reader = Reader::new(data);
     loop {
         let last = reader.take(1) == 1;
         match reader.take(2) {
@@ -27,7 +33,7 @@ pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
                 }
                 for _ in 0..len {
                     if reader.is_past_the_end() || out.len() == limit {
-                        return Some(out);
+                        return Some(());
                     }
                     out.push(reader.take(8) as u8);
                 }
@@ -36,16 +42,16 @@ pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
                 let mut lengths = [8; 288];
                 lengths[144..256].fill(9);
                 lengths[256..280].fill(7);
-                block(&mut reader, &Codes::from_lengths(&lengths)?, &Codes::from_lengths(&[5; 30])?, &mut out, limit)?;
+                block(&mut reader, &Codes::from_lengths(&lengths)?, &Codes::from_lengths(&[5; 30])?, out, limit)?;
             }
             2 => {
                 let (letters, distances) = read_codes(&mut reader)?;
-                block(&mut reader, &letters, &distances, &mut out, limit)?;
+                block(&mut reader, &letters, &distances, out, limit)?;
             }
             _ => return None,
         }
         if last || reader.is_past_the_end() || out.len() >= limit {
-            return Some(out);
+            return Some(());
         }
     }
 }

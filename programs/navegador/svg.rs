@@ -252,7 +252,7 @@ impl Artist<'_> {
         // Um traço muito fino não fica mais fino do que isto: fica mais claro.
         let faint = width.min(0.6) / 0.6;
         let dashes: Vec<f32> = pen.dashes.iter().flat_map(|dashes| dashes.iter()).map(|dash| dash * scale).collect();
-        let stroke = if dashes.is_empty() { lines.stroked(width.max(0.6), pen) } else { lines.dashed(&dashes, pen.dash_start.unwrap_or(0.0) * scale).stroked(width.max(0.6), pen) };
+        let stroke = if dashes.is_empty() { lines.stroked(width.max(0.6), &pen.nib()) } else { lines.dashed(&dashes, pen.dash_start.unwrap_or(0.0) * scale).stroked(width.max(0.6), &pen.nib()) };
         self.sheet.fill(&stroke, false, &paint, state.alpha * faint * pen.stroke_alpha.unwrap_or(1.0), state.clip.as_ref().map(|clip| &clip[..]));
     }
 
