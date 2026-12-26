@@ -131,6 +131,23 @@ class Patient(Site):
         self.wfile.write(body)
 
 
+def starve(qemu: str, image: str) -> None:
+    """Numa máquina pequena abre janelas até não caber mais nenhuma: o sistema tem de continuar."""
+    page = "<body style='margin:0'><p style='margin:0;height:200px;background:url(/exemplos/nave.png) center/90000%,red'></p><p style='margin:0;height:80px;background:#0a0'></p>"
+    with tempfile.TemporaryDirectory() as folder, Desktop(qemu, image, folder, memory="96M") as vm:
+        vm.boot()
+        vm.save("/grande.html", page)
+        vm.run("open /grande.html")
+        eventually("uma imagem de fundo enorme não gasta a memória", lambda: vm.picture().count(0x00AA00, (0, 0, vm.WIDTH, vm.HEIGHT)) > 5_000)
+        for _ in range(16):
+            vm.run("open /exemplos/cores.html")
+            time.sleep(0.4)
+        vm.save("/z.txt", "ainda cá estou")
+        check("sem memória para mais janelas, o sistema continua", "ainda cá estou" in vm.run("cat /z.txt"), vm.run("log"))
+        count = vm.run("tasks").count("navegador")
+        check("e houve janelas que não couberam", 3 < count < 17, str(count))
+
+
 def main(qemu: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as folder:
         run(qemu, image, folder)
@@ -473,3 +490,4 @@ def run(qemu: str, image: str, folder: str) -> None:
 
 if __name__ == "__main__":
     main(sys.argv[1], sys.argv[2])
+    starve(sys.argv[1], sys.argv[2])

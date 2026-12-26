@@ -19,7 +19,7 @@ use crate::profile::Watch;
 use crate::program::{self, Frame, Program, Refusal};
 use crate::rights::Wish;
 use crate::terminal::{self, Keyboard};
-use crate::{clipboard, clock, files, orders, random, scheduler, sound};
+use crate::{clipboard, clock, files, memory, orders, random, scheduler, sound};
 
 /// O maior texto, nome ou bocado de ficheiro que se aceita de uma vez.
 const MAX_COPY: usize = 1 << 20;
@@ -549,6 +549,9 @@ fn open_layer(program: &mut Program, corner: (i32, i32), (w, h): (i32, i32), col
         return Err(BAD_ARGUMENT);
     }
     let count = (w * h) as usize;
+    if !memory::has_room(4 * count) {
+        return Err(NO_ROOM);
+    }
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(count).map_err(|_| NO_ROOM)?;
     pixels.resize(count, color & 0xff_ffff);

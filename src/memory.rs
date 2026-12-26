@@ -35,6 +35,16 @@ pub fn usage() -> Usage {
     with(|heap| Usage { used: heap.used(), peak: heap.peak(), capacity: heap.capacity(), blocks: heap.blocks() })
 }
 
+/// O que nunca se dá aos programas nem às janelas deles: o kernel precisa sempre de algum para
+/// continuar a responder, nem que seja para dizer que já não há.
+const RESERVE: usize = 8 << 20;
+
+/// Ainda há estes bytes para dar a um programa?
+pub fn has_room(bytes: usize) -> bool {
+    let usage = usage();
+    (usage.capacity - usage.used).checked_sub(RESERVE).is_some_and(|spare| bytes <= spare)
+}
+
 /// Páginas inteiras, seguidas e a zeros. Libertam-se como qualquer memória.
 pub fn zeroed_pages(count: usize) -> Option<NonNull<u8>> {
     let size = count.checked_mul(PAGE)?;

@@ -1510,6 +1510,10 @@ impl Window {
     }
 
     fn make(title: &str, width: i32, height: i32, bare: bool) -> Option<Self> {
+        // São duas folhas do tamanho dela: a que a app pinta e a que se vê.
+        if !memory::has_room(2 * 4 * width.max(0) as usize * height.max(0) as usize) {
+            return None;
+        }
         let id = with(|desktop| {
             let id = desktop.next_id;
             desktop.next_id += 1;

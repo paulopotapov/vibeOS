@@ -215,9 +215,7 @@ impl Painter<'_> {
         if let Some(shadow) = &panel.shadow {
             self.shadow(shadow, (x, y), (w, h), corners);
         }
-        if !panel.is_for_letters() {
-            self.ground(panel, Area { x, y, w, h }, corners, clip);
-        }
+        self.ground(panel, Area { x, y, w, h }, corners, clip);
         self.border(panel, (x, y), (w, h), corners, clip);
     }
 

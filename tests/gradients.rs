@@ -2,7 +2,7 @@
 //! com muitos, e como ele a pintou.
 
 use crate::css::gradient::Gradient;
-use crate::css::look::{Art, Edge, Letters, Look};
+use crate::css::look::{Art, Edge, Letters, Look, Repeat};
 use crate::css::{Styles, View};
 use crate::gradient::Brush;
 use crate::html::Document;
@@ -117,16 +117,22 @@ fn backgrounds_have_many_layers() {
     let (one, _) = look(&[("background", "url(a.png) no-repeat 10px 20px/30px, linear-gradient(red, blue) content-box fixed, radial-gradient(red, blue) center / cover padding-box border-box #123456")]);
     let layers = one.layers();
     assert_eq!((layers.len(), one.paper), (3, 0xff12_3456));
-    assert_eq!((layers[0].way.repeats, layers[1].way.is_fixed, layers[1].way.origin, layers[1].way.clip), ([false; 2], true, Edge::Content, Edge::Content));
+    assert_eq!((layers[0].way.repeats, layers[1].way.is_fixed, layers[1].way.origin, layers[1].way.clip), ([Repeat::Once; 2], true, Edge::Content, Edge::Content));
     assert_eq!((layers[2].way.origin, layers[2].way.clip, one.paper_edge()), (Edge::Padding, Edge::Border, Edge::Border));
     // As listas mais curtas começam outra vez, e a ordem por que se escrevem não importa.
     let (two, _) = look(&[("background-repeat", "no-repeat, repeat-x"), ("background-image", "linear-gradient(red, blue), none, linear-gradient(red, blue), url('b, c.png')")]);
-    assert_eq!(two.layers().iter().map(|layer| layer.way.repeats).collect::<Vec<_>>(), [[false; 2], [false; 2], [true, false]]);
+    assert_eq!(two.layers().iter().map(|layer| layer.way.repeats).collect::<Vec<_>>(), [[Repeat::Once; 2], [Repeat::Once; 2], [Repeat::Again, Repeat::Once]]);
     // Uma coisa mal escrita não estraga o que já lá estava.
     let (three, answers) = look(&[("background", "linear-gradient(red, blue)"), ("background", "linear-gradient(red)"), ("background", "red, blue"), ("background", "coisa"), ("background-size", "1px 2px 3px"), ("background-clip", "tudo")]);
     assert_eq!((three.layers().len(), &answers[..]), (1, &[true, false, false, false, false, false][..]));
     let (four, _) = look(&[("background", "linear-gradient(red, blue)"), ("background", "none")]);
     assert_eq!((four.layers().len(), four.backs), (0, None));
+    // `text` também se pode dizer aqui, e é só dessa camada.
+    let (five, answers) = look(&[("background", "linear-gradient(red, blue) text space round, linear-gradient(red, blue)"), ("background-size", "-5px"), ("background", "red, red text")]);
+    assert_eq!((five.is_for_letters(), five.paper_edge(), &answers[..]), (true, Edge::Border, &[true, false, false][..]));
+    assert_eq!((five.layers()[0].way.repeats, five.layers()[1].way.clip), ([Repeat::Space, Repeat::Round], Edge::Border));
+    let (six, _) = look(&[("background", "red text")]);
+    assert_eq!((six.paper, six.paper_edge()), (0xffff_0000, Edge::Text));
 }
 
 #[test]

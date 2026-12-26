@@ -1,9 +1,10 @@
 //! O fundo das caixas: a cor, as imagens e os degradês, uns por cima dos outros, cortados pelos
 //! cantos redondos ou só onde há letras.
 
-use super::css::look::{Art, Edge, Fit, Layer, Spread};
+use super::css::values::Length;
+use super::css::look::{Art, Edge, Fit, Layer, Repeat, Spread};
 use super::gradient::Brush;
-use super::maths::sqrt32;
+use super::maths::{floor32, sqrt32};
 use super::page::Panel;
 use super::painter::Painter;
 use alloc::vec;
@@ -24,8 +25,13 @@ pub struct Kept {
     shown: Rc<Shown>,
 }
 
+/// Uma imagem maior do que isto não se prepara toda: vão-se buscar os pontos que se veem.
+const MAX_SHOWN_DOTS: i32 = 2 << 20;
+
 enum Source {
     Shown(Rc<Shown>),
+    /// Uma imagem muito esticada, e os desenhos já pintados que façam falta.
+    Wide(Rc<Image>, Option<Rc<Shown>>),
     Brush(Brush),
 }
 
@@ -36,7 +42,8 @@ struct Tile {
     alpha: f32,
     /// Onde está o primeiro, na janela, e o tamanho.
     at: Area,
-    repeats: [bool; 2],
+    /// De quanto em quanto se repete, para cada lado.
+    steps: [Option<f32>; 2],
     /// Fora daqui não se pinta, e estes são os cantos.
     clip: Area,
     corners: (i32, u8),
@@ -100,11 +107,15 @@ impl Tile {
         if seen.w <= 0 || seen.h <= 0 || wide <= 0 || tall <= 0 {
             return dots;
         }
+        let is_tight = self.steps.iter().zip([wide, tall]).all(|(step, size)| step.is_none_or(|step| step == size as f32));
+        if !is_tight {
+            self.loose(area, seen, &mut dots);
+        }
         let mut places = Vec::new();
         let mut last = None;
-        for y in seen.y..seen.y + seen.h {
+        for y in seen.y..seen.y + if is_tight { seen.h } else { 0 } {
             let mut row = y - self.at.y;
-            if self.repeats[1] {
+            if self.steps[1].is_some() {
                 row = row.rem_euclid(tall);
             } else if !(0..tall).contains(&row) {
                 continue;
@@ -119,7 +130,7 @@ impl Tile {
             }
             last = Some((start, row));
             let line = &mut dots[start..start + seen.w as usize];
-            if self.repeats[0] {
+            if self.steps[0].is_some() {
                 from = from.rem_euclid(wide);
                 let mut done = 0;
                 while done < line.len() {
@@ -149,11 +160,52 @@ impl Tile {
         dots
     }
 
+    /// O mesmo, quando há espaço entre elas ou não dão certo com os pontos.
+    fn loose(&self, area: Area, seen: Area, dots: &mut [u32]) {
+        // Que linha ou coluna da imagem está aqui, e daí até onde vai essa imagem.
+        let find = |place: i32, axis: usize, size: i32| match self.steps[axis] {
+            None if place < 0 => (None, -place),
+            None if place < size => (Some(place), size - place),
+            None => (None, i32::MAX),
+            Some(step) => {
+                let number = floor32((place as f32 + 0.5) / step);
+                let [start, next] = [number, number + 1.0].map(|number| floor32(number * step + 0.5) as i32);
+                let own = place - start;
+                if own < size { (Some(own.max(0)), (size - own).min(next - place).max(1)) } else { (None, (next - place).max(1)) }
+            }
+        };
+        let mut places = Vec::new();
+        for y in seen.y..seen.y + seen.h {
+            let (Some(row), _) = find(y - self.at.y, 1, self.at.h) else { continue };
+            let line = &mut dots[((y - area.y) * area.w + seen.x - area.x) as usize..][..seen.w as usize];
+            let mut done = 0;
+            while done < line.len() {
+                let (column, count) = find(seen.x + done as i32 - self.at.x, 0, self.at.w);
+                let end = line.len().min(done + count as usize);
+                if let Some(column) = column {
+                    self.line((column, row), &mut line[done..end], &mut places);
+                }
+                done = end;
+            }
+        }
+    }
+
     fn line(&self, (x, y): (i32, i32), dots: &mut [u32], places: &mut Vec<f32>) {
         match &self.source {
             Source::Shown(shown) => {
                 let start = (y * shown.width + x) as usize;
                 dots.copy_from_slice(&shown.pixels[start..start + dots.len()]);
+            }
+            Source::Wide(image, drawn) => {
+                let (width, height, pixels) = match (&**image, drawn) {
+                    (Image::Dots(picture), _) => (picture.width as i64, picture.height as i64, &picture.pixels),
+                    (_, Some(shown)) => (i64::from(shown.width), shown.pixels.len() as i64 / i64::from(shown.width.max(1)), &shown.pixels),
+                    _ => return,
+                };
+                let row = (i64::from(y) * height / i64::from(self.at.h)).clamp(0, height - 1) * width;
+                for (dot, x) in dots.iter_mut().zip(i64::from(x)..) {
+                    *dot = pixels[(row + (x * width / i64::from(self.at.w)).clamp(0, width - 1)) as usize];
+                }
             }
             Source::Brush(brush) => brush.row((x, y), dots, places),
         }
@@ -176,9 +228,11 @@ impl Tile {
     fn is_solid(&self, area: Area) -> bool {
         let is_source = match &self.source {
             Source::Shown(shown) => !shown.is_clear,
+            Source::Wide(..) => false,
             Source::Brush(brush) => brush.is_solid,
         };
-        let reach = |axis: bool| self.repeats[usize::from(axis)] || if axis { self.at.y <= area.y && self.at.y + self.at.h >= area.y + area.h } else { self.at.x <= area.x && self.at.x + self.at.w >= area.x + area.w };
+        let is_tight = |axis: bool| self.steps[usize::from(axis)].is_some_and(|step| step <= if axis { self.at.h } else { self.at.w } as f32);
+        let reach = |axis: bool| is_tight(axis) || self.steps[usize::from(axis)].is_none() && if axis { self.at.y <= area.y && self.at.y + self.at.h >= area.y + area.h } else { self.at.x <= area.x && self.at.x + self.at.w >= area.x + area.w };
         let is_round = self.corners.0 > 0 && (area.y < self.clip.y + self.corners.0 || area.y + area.h > self.clip.y + self.clip.h - self.corners.0);
         is_source && self.alpha >= 1.0 && reach(false) && reach(true) && !is_round && area.meet(self.clip) == area
     }
@@ -198,18 +252,54 @@ impl Painter<'_> {
             Art::Link { from, link } => Some(self.page.backdrops.get(&self.page.backdrop_address(from, link)?)?.as_ref()?),
             Art::Gradient(_) => None,
         };
-        let (wide, tall) = fitted(way, picture.map(|picture| picture.size()), (base.w, base.h));
+        let (mut wide, mut tall) = fitted(way, picture.map(|picture| picture.size()), (base.w, base.h));
         if wide <= 0 || tall <= 0 {
             return None;
         }
-        let at = |axis: usize, room: i32| css::measure(&way.at[axis], Some(room)).unwrap_or(0);
+        let before = (wide, tall);
+        let mut steps = [None; 2];
+        for (axis, size, room) in [(0, &mut wide, base.w), (1, &mut tall, base.h)] {
+            steps[axis] = match way.repeats[axis] {
+                Repeat::Again => Some(*size as f32),
+                Repeat::Round => {
+                    let step = (room as f32 / floor32(room as f32 / *size as f32 + 0.5).max(1.0)).max(1.0);
+                    *size = -(floor32(-step) as i32);
+                    Some(step)
+                }
+                Repeat::Space if room / *size >= 2 => Some(*size as f32 + (room % *size) as f32 / (room / *size - 1) as f32),
+                Repeat::Once | Repeat::Space => None,
+            };
+        }
+        // Uma imagem que mudou só de um lado muda também do outro, se ninguém disse a medida dele.
+        if picture.is_some() && way.fit == Fit::Fill {
+            match (way.repeats, &way.size) {
+                ([Repeat::Round, other], [_, Length::Auto]) if other != Repeat::Round => {
+                    tall = (tall * wide / before.0).max(1);
+                    steps[1] = steps[1].filter(|_| other != Repeat::Again).or((other == Repeat::Again).then_some(tall as f32));
+                }
+                ([other, Repeat::Round], [Length::Auto, _]) if other != Repeat::Round => {
+                    wide = (wide * tall / before.1).max(1);
+                    steps[0] = steps[0].filter(|_| other != Repeat::Again).or((other == Repeat::Again).then_some(wide as f32));
+                }
+                _ => {}
+            }
+        }
+        // Com espaço entre elas, a primeira encosta sempre à ponta.
+        let at = |axis: usize, room: i32| match (way.repeats[axis], steps[axis]) {
+            (Repeat::Space, Some(_)) => 0,
+            _ => css::measure(&way.at[axis], Some(room)).unwrap_or(0),
+        };
         let at = Area { x: base.x + at(0, base.w - wide), y: base.y + at(1, base.h - tall), w: wide, h: tall };
         let (source, alpha) = match (&layer.art, picture) {
             (Art::Gradient(gradient), _) => (self.brush(gradient, (wide, tall), panel.alpha), 1.0),
-            (_, Some(picture)) => (Source::Shown(self.page.shown_backdrop(picture, (wide, tall))), panel.alpha),
+            (_, Some(picture)) if wide.saturating_mul(tall) <= MAX_SHOWN_DOTS => (Source::Shown(self.page.shown_backdrop(picture, (wide, tall))), panel.alpha),
+            (_, Some(picture)) => {
+                let is_drawing = matches!(&**picture, Image::Drawing(_));
+                (Source::Wide(picture.clone(), is_drawing.then(|| self.page.shown_backdrop(picture, (wide.min(1 << 10), tall.min(1 << 10))))), panel.alpha)
+            }
             _ => return None,
         };
-        Some(Tile { source, alpha, at, repeats: way.repeats, clip, corners })
+        Some(Tile { source, alpha, at, steps, clip, corners })
     }
 
     fn brush(&self, gradient: &Rc<css::gradient::Gradient>, (w, h): (i32, i32), alpha: f32) -> Source {
@@ -245,10 +335,10 @@ impl Painter<'_> {
             let Some(tile) = self.tile(panel, layer, own, corners) else { continue };
             let mut seen = tile.clip.meet(clip);
             // Sem se repetir, só é preciso pintar onde ela está.
-            if !tile.repeats[0] {
+            if tile.steps[0].is_none() {
                 seen = seen.meet(Area { x: tile.at.x, w: tile.at.w, ..seen });
             }
-            if !tile.repeats[1] {
+            if tile.steps[1].is_none() {
                 seen = seen.meet(Area { y: tile.at.y, h: tile.at.h, ..seen });
             }
             let mut y = seen.y;
@@ -298,7 +388,12 @@ impl Painter<'_> {
 
 /// O tamanho com que se pinta uma imagem num sítio destes. Um degradê não tem tamanho seu.
 fn fitted(way: &Spread, real: Option<(i32, i32)>, (w, h): (i32, i32)) -> (i32, i32) {
-    let asked = (css::measure(&way.size[0], Some(w)), css::measure(&way.size[1], Some(h)));
+    let asked = |axis: usize, room: i32| {
+        // Menos de um ponto ainda se vê: é um ponto.
+        let is_some = matches!(way.size[axis], Length::Sum(points, part) if points + part * room as f32 > 0.0);
+        css::measure(&way.size[axis], Some(room)).map(|size| if is_some { size.max(1) } else { size })
+    };
+    let asked = (asked(0, w), asked(1, h));
     let Some((real_w, real_h)) = real else {
         return if way.fit == Fit::Fill { (asked.0.unwrap_or(w), asked.1.unwrap_or(h)) } else { (w, h) };
     };
@@ -314,5 +409,5 @@ fn fitted(way: &Spread, real: Option<(i32, i32)>, (w, h): (i32, i32)) -> (i32, i
             (None, None) => (real_w, real_h),
         },
     };
-    (wide.clamp(1, 4000), tall.clamp(1, 4000))
+    (wide.clamp(1, 1 << 20), tall.clamp(1, 1 << 20))
 }

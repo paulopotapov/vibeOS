@@ -224,6 +224,17 @@ impl Edge {
     }
 }
 
+/// O que faz uma imagem de fundo quando não chega para um dos lados.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Repeat {
+    Once,
+    Again,
+    /// Só cabem inteiras, com o que sobra dividido entre elas.
+    Space,
+    /// Muda de tamanho para caberem inteiras.
+    Round,
+}
+
 /// Como uma imagem se espalha pelo fundo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spread {
@@ -232,7 +243,7 @@ pub struct Spread {
     pub size: [Length; 2],
     /// Onde encosta, na largura e na altura.
     pub at: [Length; 2],
-    pub repeats: [bool; 2],
+    pub repeats: [Repeat; 2],
     /// Onde começa, e até onde se vê.
     pub origin: Edge,
     pub clip: Edge,
@@ -254,7 +265,7 @@ pub struct Backs {
     arts: Vec<Option<Art>>,
     at: Vec<[Length; 2]>,
     sizes: Vec<(Fit, [Length; 2])>,
-    repeats: Vec<[bool; 2]>,
+    repeats: Vec<[Repeat; 2]>,
     origins: Vec<Edge>,
     clips: Vec<Edge>,
     fixed: Vec<bool>,
@@ -335,6 +346,8 @@ impl Backs {
                     if picture.replace(one).is_some() {
                         return None;
                     }
+                } else if let Some(edge) = Edge::read(word) {
+                    boxes.push(edge);
                 } else if let Some(dye) = color(word, current) {
                     if number + 1 != count {
                         return None;
@@ -342,8 +355,6 @@ impl Backs {
                     paper = dye;
                 } else if Spread::repeats(word).is_some() {
                     repeats.push(word);
-                } else if let Some(edge) = Edge::read(word) {
-                    boxes.push(edge);
                 } else if matches!(word, "scroll" | "local" | "fixed") {
                     is_fixed = word == "fixed";
                 } else {
@@ -446,7 +457,7 @@ impl Spread {
         fit: Fit::Fill,
         size: [Length::Auto, Length::Auto],
         at: [Length::ZERO, Length::ZERO],
-        repeats: [true; 2],
+        repeats: [Repeat::Again; 2],
         origin: Edge::Padding,
         clip: Edge::Border,
         is_fixed: false,
@@ -488,20 +499,22 @@ impl Spread {
             "contain" => return Some((Fit::Contain, [Length::Auto, Length::Auto])),
             _ => {}
         }
-        let read = |word| length(word, units).filter(|length| matches!(length, Length::Auto | Length::Sum(..) | Length::Pick(..)));
+        let read = |word: &str| length(word, units).filter(|_| !word.starts_with('-')).filter(|length| matches!(length, Length::Auto | Length::Sum(..) | Length::Pick(..)));
         let all = words(value).into_iter().map(read).collect::<Option<Vec<_>>>().filter(|all| all.len() < 3)?;
         Some((Fit::Fill, [all.first()?.clone(), all.get(1).cloned().unwrap_or(Length::Auto)]))
     }
 
-    fn repeats(text: &str) -> Option<[bool; 2]> {
+    fn repeats(text: &str) -> Option<[Repeat; 2]> {
         let one = |word: &str| match word {
-            "repeat" | "round" | "space" => Some(true),
-            "no-repeat" => Some(false),
+            "repeat" => Some(Repeat::Again),
+            "space" => Some(Repeat::Space),
+            "round" => Some(Repeat::Round),
+            "no-repeat" => Some(Repeat::Once),
             _ => None,
         };
         match words(text)[..] {
-            ["repeat-x"] => Some([true, false]),
-            ["repeat-y"] => Some([false, true]),
+            ["repeat-x"] => Some([Repeat::Again, Repeat::Once]),
+            ["repeat-y"] => Some([Repeat::Once, Repeat::Again]),
             [both] => Some([one(both)?; 2]),
             [across, down] => Some([one(across)?, one(down)?]),
             _ => None,
@@ -932,6 +945,11 @@ impl Look {
     /// O que se pinta por cima da cor do fundo. A primeira fica por cima.
     pub fn layers(&self) -> Vec<Layer> {
         self.backs.as_ref().map_or(Vec::new(), |backs| backs.layers())
+    }
+
+    /// As letras é que levam o fundo, ou uma parte dele.
+    pub fn is_for_letters(&self) -> bool {
+        self.backs.is_some() && (self.paper_edge() == Edge::Text || self.layers().iter().any(|layer| layer.way.clip == Edge::Text))
     }
 
     /// Até onde vai a cor do fundo.

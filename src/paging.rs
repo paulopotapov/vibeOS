@@ -229,8 +229,11 @@ pub struct Pages {
 unsafe impl Send for Pages {}
 
 impl Pages {
-    /// Vêm a zeros.
+    /// Vêm a zeros. Nada se isso deixasse o kernel sem memória para ele.
     pub fn new(count: usize) -> Option<Self> {
+        if !memory::has_room(count.checked_mul(PAGE)?) {
+            return None;
+        }
         Some(Self { start: memory::zeroed_pages(count)?, count })
     }
 

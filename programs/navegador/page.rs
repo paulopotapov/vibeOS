@@ -79,9 +79,20 @@ impl Panel {
         Panel { paper, paper_edge: Edge::Border, layers: Vec::new(), alpha: 1.0, tall: None, border: [0; 4], padding: [0; 4], edge: [0; 4], radius: 0, square: 0, shadow: None }
     }
 
-    /// As letras é que levam este fundo.
-    pub fn is_for_letters(&self) -> bool {
-        self.paper_edge == Edge::Text
+    /// Fica só com o que é da caixa, e devolve o que é das letras.
+    pub fn take_letters(&mut self) -> Option<Panel> {
+        let (ours, theirs) = core::mem::take(&mut self.layers).into_iter().partition(|layer| layer.way.clip != Edge::Text);
+        self.layers = ours;
+        let mut letters = Panel { layers: theirs, paper: 0, ..self.clone() };
+        if self.paper_edge == Edge::Text {
+            (letters.paper, self.paper) = (self.paper, 0);
+        }
+        (letters.paper >> 24 != 0 || !letters.layers.is_empty()).then_some(letters)
+    }
+
+    /// Não se vê nada dela.
+    pub fn is_empty(&self) -> bool {
+        self.paper >> 24 == 0 && self.layers.is_empty() && self.shadow.is_none() && (0..4).all(|side| self.border[side] <= 0 || self.edge[side] >> 24 == 0)
     }
 }
 

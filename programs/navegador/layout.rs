@@ -339,8 +339,8 @@ fn page_color(root: &Shape, is_paper: bool) -> u32 {
 fn middle(look: &Look) -> Option<u32> {
     let paper = Some(look.fill()).filter(|paper| paper >> 24 != 0);
     let top = look.layers().into_iter().rev().filter_map(|layer| match layer.art {
-        Art::Gradient(gradient) => Some(gradient.middle()),
-        Art::Link { .. } => None,
+        Art::Gradient(gradient) if layer.way.clip != Edge::Text => Some(gradient.middle()),
+        _ => None,
     });
     if look.paper_edge() == Edge::Text { None } else { paper.into_iter().chain(top).reduce(|under, top| if under >> 24 == 255 { 0xff00_0000 | over(top, under) } else { top }) }
 }
@@ -358,8 +358,8 @@ fn tinge(item: &mut Item, panel: &Rc<Panel>, area: Area) {
 /// Passa o fundo de uma caixa para as letras que estão lá dentro.
 fn dip(own: &mut [Item], inside: &mut [Item], area: Area) {
     let Some(panel) = own.iter_mut().find_map(|item| if let Kind::Panel(panel) = &mut item.kind { Some(panel) } else { None }) else { return };
-    let whole = Rc::new((**panel).clone());
-    (panel.paper, panel.layers) = (0, Vec::new());
+    let Some(letters) = panel.take_letters() else { return };
+    let whole = Rc::new(letters);
     inside.iter_mut().for_each(|item| tinge(item, &whole, area));
 }
 
@@ -369,7 +369,7 @@ fn ground(root: &Shape) -> Option<&Rc<Look>> {
     for _ in 0..3 {
         let look = &at.look;
         if look.fill() >> 24 != 0 || !look.layers().is_empty() {
-            return (!look.layers().is_empty() && look.paper_edge() != Edge::Text).then_some(look);
+            return (!look.layers().is_empty() && !look.is_for_letters()).then_some(look);
         }
         let Content::Blocks(inside) = &at.content else { break };
         at = inside.iter().find(|shape| !shape.is_loose)?;
@@ -491,7 +491,7 @@ impl<'a> Layouter<'a> {
             self.mark(mark, shape, &inside, left, &mut whole);
         }
         self.fade.set(fading);
-        if look.paper_edge() == Edge::Text {
+        if look.is_for_letters() {
             dip(&mut whole.items, &mut inside.items, Area { x: 0, y: 0, w: width, h });
         }
         let is_hidden = look.is_clipped || look.overflow.0 == Overflow::Hidden || look.overflow.1 == Overflow::Hidden;
@@ -2570,7 +2570,12 @@ impl<'s, 'f, 'b> Liner<'s, 'f, 'b> {
             if let Some(panel) = layouter.panel(look, &edges, to - from) {
                 let area = Area { x: from, y: top, w: to - from, h };
                 match panel {
-                    Kind::Panel(panel) if panel.is_for_letters() => dips.push((*panel, area)),
+                    Kind::Panel(mut panel) => {
+                        dips.extend(panel.take_letters().map(|letters| (letters, area)));
+                        if !panel.is_empty() {
+                            self.out.items.push(layouter.item(area, None, node, Kind::Panel(panel)));
+                        }
+                    }
                     panel => self.out.items.push(layouter.item(area, None, node, panel)),
                 }
             }
