@@ -11,6 +11,8 @@ const HEADER: usize = 16;
 const MIN_BLOCK: usize = HEADER + 16;
 const USED: usize = 1;
 const LISTS: usize = 48;
+/// Até este tamanho, o que se devolve fica de lado para o próximo pedido igual.
+pub const SMALL: usize = 512;
 /// Entre quantos blocos livres se escolhe o mais justo.
 const CHOICES: usize = 32;
 
@@ -44,6 +46,80 @@ impl Block {
 
     unsafe fn links(block: *mut Self) -> *mut Links {
         unsafe { block.byte_add(HEADER).cast() }
+    }
+}
+
+/// Os pedaços pequenos devolvidos, numa pilha por tamanho: dar e receber não custa
+/// quase nada, que é o que um motor de JavaScript faz sem parar. Continuam
+/// marcados como ocupados, até `flush`.
+pub struct Cache {
+    bins: [*mut u8; SMALL / HEADER + 1],
+}
+
+impl Cache {
+    pub const fn new() -> Self {
+        Self { bins: [ptr::null_mut(); SMALL / HEADER + 1] }
+    }
+
+    fn fits(size: usize, align: usize) -> bool {
+        size <= SMALL && align <= HEADER
+    }
+
+    /// O que se pede mesmo ao heap: arredondado, para servir a todo o seu tamanho.
+    fn rounded(size: usize) -> usize {
+        size.max(1).next_multiple_of(HEADER)
+    }
+
+    pub fn allocate(&mut self, heap: &mut Heap, size: usize, align: usize) -> Option<NonNull<u8>> {
+        if !Self::fits(size, align) {
+            return heap.allocate(size, align);
+        }
+        let size = Self::rounded(size);
+        let top = self.bins[size / HEADER];
+        match NonNull::new(top) {
+            Some(found) => {
+                // Guardado por `free`: o início do pedaço aponta para o seguinte.
+                self.bins[size / HEADER] = unsafe { top.cast::<*mut u8>().read() };
+                Some(found)
+            }
+            None => heap.allocate(size, align),
+        }
+    }
+
+    /// # Safety
+    /// `pointer` tem de vir de `allocate` com este tamanho e alinhamento, ou de `resize`.
+    pub unsafe fn free(&mut self, heap: &mut Heap, pointer: NonNull<u8>, size: usize, align: usize) {
+        if !Self::fits(size, align) {
+            return unsafe { heap.free(pointer) };
+        }
+        let bin = Self::rounded(size) / HEADER;
+        unsafe { pointer.as_ptr().cast::<*mut u8>().write(self.bins[bin]) };
+        self.bins[bin] = pointer.as_ptr();
+    }
+
+    /// Muda o tamanho sem copiar, se der.
+    ///
+    /// # Safety
+    /// `pointer` tem de vir de `allocate` com `old` bytes.
+    pub unsafe fn resize(&mut self, heap: &mut Heap, pointer: NonNull<u8>, old: usize, new: usize, align: usize) -> bool {
+        match (Self::fits(old, align), Self::fits(new, align)) {
+            (true, true) => Self::rounded(old) == Self::rounded(new),
+            (false, false) => unsafe { heap.resize_in_place(pointer, new) },
+            _ => false,
+        }
+    }
+
+    /// Devolve tudo ao heap, para os vizinhos se juntarem.
+    pub fn flush(&mut self, heap: &mut Heap) {
+        for bin in &mut self.bins {
+            while let Some(found) = NonNull::new(*bin) {
+                // Só lá estão pedaços que `heap` deu e que `free` recebeu.
+                unsafe {
+                    *bin = found.as_ptr().cast::<*mut u8>().read();
+                    heap.free(found);
+                }
+            }
+        }
     }
 }
 

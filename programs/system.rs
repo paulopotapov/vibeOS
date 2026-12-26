@@ -463,6 +463,7 @@ impl Window {
 struct Allocator;
 
 static mut HEAP: heap::Heap = heap::Heap::new();
+static mut CACHE: heap::Cache = heap::Cache::new();
 const CHUNK: usize = 256 << 10;
 
 #[global_allocator]
@@ -470,21 +471,44 @@ static ALLOCATOR: Allocator = Allocator;
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let heap = unsafe { &mut *(&raw mut HEAP) };
-        if let Some(found) = heap.allocate(layout.size(), layout.align()) {
+        let (heap, cache) = unsafe { (&mut *(&raw mut HEAP), &mut *(&raw mut CACHE)) };
+        if let Some(found) = cache.allocate(heap, layout.size(), layout.align()) {
             return found.as_ptr();
+        }
+        // Antes de pedir mais ao kernel, juntar o que está guardado de lado.
+        if layout.size() > heap::SMALL {
+            cache.flush(heap);
+            if let Some(found) = heap.allocate(layout.size(), layout.align()) {
+                return found.as_ptr();
+            }
         }
         let size = (layout.size() + layout.align() + 4096).max(CHUNK).next_multiple_of(4096);
         let start = call(MEMORY, [size as u64, 0, 0, 0, 0, 0]);
         if start < 0 {
-            return null_mut();
+            cache.flush(heap);
+            return cache.allocate(heap, layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr);
         }
         unsafe { heap.add(start as usize, start as usize + size) };
-        heap.allocate(layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr)
+        cache.allocate(heap, layout.size(), layout.align()).map_or(null_mut(), NonNull::as_ptr)
     }
 
-    unsafe fn dealloc(&self, pointer: *mut u8, _: Layout) {
-        unsafe { (*(&raw mut HEAP)).free(NonNull::new_unchecked(pointer)) };
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe { (*(&raw mut CACHE)).free(&mut *(&raw mut HEAP), NonNull::new_unchecked(pointer), layout.size(), layout.align()) };
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new: usize) -> *mut u8 {
+        unsafe {
+            let found = NonNull::new_unchecked(pointer);
+            if (*(&raw mut CACHE)).resize(&mut *(&raw mut HEAP), found, layout.size(), new, layout.align()) {
+                return pointer;
+            }
+            let fresh = self.alloc(Layout::from_size_align_unchecked(new, layout.align()));
+            if !fresh.is_null() {
+                core::ptr::copy_nonoverlapping(pointer, fresh, layout.size().min(new));
+                self.dealloc(pointer, layout);
+            }
+            fresh
+        }
     }
 }
 
