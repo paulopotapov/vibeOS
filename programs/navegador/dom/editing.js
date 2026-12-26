@@ -625,7 +625,7 @@
         insert(parent, node, before);
         offset = 0;
         // O `br` que só guardava a linha deixa de ser preciso.
-        if (line.tail && !line.units.length) remove(line.tail);
+        if (line.tail && (!line.units.length || (line.units.at(-1).letter === "\n" && d.next(node) === line.tail))) remove(line.tail);
       }
       let added = data;
       if (!keepsSpaces(node)) {

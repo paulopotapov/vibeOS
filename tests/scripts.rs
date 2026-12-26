@@ -282,3 +282,52 @@ fn pages_hear_what_the_person_does() {
         assert!(dom::world(&mut page.machine).wishes.is_empty(), "e não se foi a lado nenhum");
     });
 }
+
+/// Escrever num `contenteditable` com o teclado: o que a página ouve e o que fica lá.
+#[test]
+fn pages_can_be_written_in() {
+    let source = r#"<div id=e contenteditable><p><br></p></div>
+        <script>
+        for (const type of ["keydown", "beforeinput", "input"])
+          e.addEventListener(type, event => console.log(type, event.key ?? event.inputType, event.data ?? "", event.getTargetRanges?.().length ?? ""));
+        e.addEventListener("paste", event => console.log("colar", event.clipboardData.getData("text/plain")));
+        </script>"#;
+    with_room(move || {
+        let mut page = Page::open(source, 1000);
+        let run = |page: &mut Page, code: &str| {
+            assert!(page.machine.eval("t", code).is_ok(), "{code}");
+            page.wait(50.0);
+            std::mem::take(&mut page.said).join("\n")
+        };
+        let press = |page: &mut Page, key: &str, is_ctrl: bool, has_shift: bool| {
+            page.ask("key", &[key.into(), is_ctrl.into(), has_shift.into()]);
+            page.ask("lift", &[key.into()]);
+            page.wait(50.0);
+        };
+        run(&mut page, "e.focus()");
+        press(&mut page, "é", false, false);
+        assert_eq!(std::mem::take(&mut page.said).join("\n"), "keydown é  \nbeforeinput insertText é 1\ninput insertText é 0");
+        for key in [" ", "o", "l", "á"] {
+            press(&mut page, key, false, false);
+        }
+        press(&mut page, "Enter", false, false);
+        press(&mut page, "b", false, false);
+        press(&mut page, "Enter", false, true);
+        press(&mut page, "c", false, false);
+        page.said.clear();
+        assert_eq!(run(&mut page, "console.log(e.innerHTML)"), "<p>é olá</p><p>b<br>c</p>");
+        press(&mut page, "Home", false, false);
+        press(&mut page, "Backspace", false, false);
+        press(&mut page, "Backspace", false, false);
+        press(&mut page, "Backspace", false, false);
+        press(&mut page, "ArrowLeft", false, true);
+        press(&mut page, "Backspace", true, false);
+        page.said.clear();
+        assert_eq!(run(&mut page, "console.log(e.textContent, e.children.length)"), "é olc 1");
+        press(&mut page, "a", true, false);
+        page.ask("clip", &["paste".into(), "um\ndois".into()]);
+        page.wait(50.0);
+        assert!(std::mem::take(&mut page.said).join("\n").contains("colar um\ndois"));
+        assert_eq!(run(&mut page, "console.log(e.innerHTML)"), "<p>um</p><p>dois</p>");
+    });
+}
