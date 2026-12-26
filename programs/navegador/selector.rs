@@ -274,13 +274,23 @@ impl Part {
             }
             Part::Nth(step, first, from_end, same_name) => {
                 let same = |other: &usize| !same_name || document.nodes[*other].name == node.name;
+                // Sem passo só conta a vaga pedida, e não os irmãos todos: uma lista grande não fica
+                // a contar-se a si própria em cada filho.
+                if *step == 0 {
+                    if *first < 1 {
+                        return false;
+                    }
+                    let skip = *first as usize - 1;
+                    let at = if *from_end { siblings(document, index).rev().filter(same).nth(skip) } else { siblings(document, index).filter(same).nth(skip) };
+                    return at == Some(index);
+                }
                 let place = if *from_end {
                     siblings(document, index).rev().filter(same).position(|other| other == index)
                 } else {
                     siblings(document, index).filter(same).position(|other| other == index)
                 };
                 let away = place.map_or(0, |place| place as i32) + 1 - first;
-                if *step == 0 { away == 0 } else { away % step == 0 && away / step >= 0 }
+                away % step == 0 && away / step >= 0
             }
             Part::Empty => !node.children.iter().any(|child| is_element(document, *child) || document.nodes[*child].name.is_empty()),
             Part::Root => node.parent == Some(0),
