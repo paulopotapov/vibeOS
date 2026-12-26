@@ -901,10 +901,10 @@
     captureStream() { throw failure("NotSupportedError", "The canvas cannot be captured."); }
   }
   class HTMLIFrameElement extends HTMLElement {
-    get contentWindow() { return null; }
-    get contentDocument() { return null; }
+    get contentWindow() { return frameWindow(this); }
+    get contentDocument() { return frameDocument(this); }
   }
-  reflect(HTMLIFrameElement, { texts: "name width height allow", links: "src" });
+  reflect(HTMLIFrameElement, { texts: "name width height allow srcdoc sandbox", links: "src" });
   class HTMLSlotElement extends HTMLElement {
     assignedNodes() { return d.children(this, false); }
     assignedElements() { return d.children(this, true); }

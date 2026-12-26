@@ -184,7 +184,7 @@ pub fn place_of(address: &str) -> Option<Place> {
 }
 
 /// De quem é o que uma página guarda. As páginas do disco não partilham nada com ninguém.
-fn origin(place: &Place) -> String {
+pub fn origin(place: &Place) -> String {
     match place {
         Place::Web(url) => {
             let whole = url.show();
@@ -215,8 +215,11 @@ impl Browser {
         swap(&mut page.scroll, &mut world.scroll);
         swap(&mut page.easels, &mut world.easels);
         swap(&mut page.lent, &mut world.lent);
-        swap(&mut self.session.cookies, &mut world.cookies);
-        swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
+        // Uma página fechada numa caixa de areia não tem cookies nem o que o site guardou.
+        if !page.is_opaque {
+            swap(&mut self.session.cookies, &mut world.cookies);
+            swap(self.stored.entry(origin(&page.place)).or_default(), &mut world.stored);
+        }
     }
 
     /// O que este site guardou das outras vezes.
@@ -253,6 +256,7 @@ impl Browser {
         (world.hover, world.active, world.time) = (self.hover, self.active, system::time());
         world.address = full(&self.page.trail[self.page.step]);
         world.url = if let Place::Web(url) = &self.page.place { Some(url.clone()) } else { None };
+        world.is_gesture = self.pressed_at.is_some_and(|time| system::time() < time + 5000);
         // Quem corre ao lado não tem página, e o endereço é o dele.
         let is_beside = script.beside.as_ref().map(|beside| world.address.clone_from(&beside.address)).is_some();
         if !is_beside {
@@ -285,7 +289,7 @@ impl Browser {
         } else {
             self.page.script = Some(script);
         }
-        if is_unsaved && !self.unsaved.iter().any(|(site, _)| *site == origin(&self.page.place)) {
+        if is_unsaved && !self.page.is_opaque && !self.unsaved.iter().any(|(site, _)| *site == origin(&self.page.place)) {
             self.unsaved.push((origin(&self.page.place), system::time() + SAVE_AFTER));
         }
         if is_old {
@@ -313,6 +317,7 @@ impl Browser {
     /// A página mudou por dentro.
     fn refresh(&mut self) {
         self.is_old = true;
+        self.page.wants_frames = true;
         self.selection = None;
         self.scroll_by(0);
         let page = &mut self.page;
@@ -338,6 +343,9 @@ impl Browser {
         let title = self.page.document.title().unwrap_or_default();
         if title != self.page.title {
             self.page.title = title;
+            if self.depth > 0 {
+                return;
+            }
             self.window.set_title(&title_of(&self.page));
         }
     }
@@ -433,6 +441,9 @@ impl Browser {
                     self.page.waiting.push_back((place, Vec::from([node])));
                 }
             }
+            Wish::Post { to, letter } if to < 0.0 => self.send_window(to, letter),
+            Wish::Frame { node, content } => self.fill_frame(node, content),
+            Wish::Popup(address) => self.popup_window(&address),
             wish @ (Wish::Worker { .. } | Wish::Post { .. } | Wish::Terminate(_) | Wish::Missing(_)) => self.tend(wish),
             wish => {
                 let Some(script) = &mut self.page.script else { return };
@@ -511,11 +522,11 @@ impl Browser {
     /// Quanto tempo se pode esperar pela pessoa sem deixar os programas à espera.
     pub fn spare_time(&self) -> u64 {
         const LONG: u64 = 60_000;
-        let Some(script) = &self.page.script else { return LONG };
-        if script.crew.is_busy() {
+        let Some(script) = &self.page.script else { return if self.page.frames_busy() { 0 } else { self.page.frames_due().map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG)) } };
+        if script.crew.is_busy() || self.page.frames_busy() {
             return 0;
         }
-        let crew = script.crew.due().map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG));
+        let crew = [script.crew.due(), self.page.frames_due()].into_iter().flatten().min().map_or(LONG, |due| due.saturating_sub(system::time()).min(LONG));
         if !script.tasks.is_empty() || !script.asks.is_empty() || !script.is_complete {
             return 0;
         }
@@ -544,10 +555,12 @@ impl Browser {
     /// Faz um bocadinho do que há para fazer. Falso se não havia nada.
     pub fn work(&mut self) -> bool {
         // À vez, para nem a página nem quem corre ao lado ficar à espera do outro.
-        let Some(script) = &mut self.page.script else { return false };
-        script.crew.turn = !script.crew.turn;
-        let is_theirs = script.crew.turn;
-        is_theirs && self.work_beside() || self.work_own() || !is_theirs && self.work_beside()
+        self.page.turn = self.page.turn.wrapping_add(1);
+        match self.page.turn % 3 {
+            0 => self.work_beside() || self.work_own() || self.work_frames(),
+            1 => self.work_own() || self.work_frames() || self.work_beside(),
+            _ => self.work_frames() || self.work_beside() || self.work_own(),
+        }
     }
 
     /// Um bocadinho do que tem para fazer a máquina que está em `page.script`.
@@ -749,12 +762,14 @@ impl Browser {
             _ => return self.refuse(ask.id, "unknown address"),
         };
         let own = match &self.page.place {
+            Place::Web(_) if self.page.is_opaque => String::from("null"),
             Place::Web(page) if page.secure && !url.secure => return self.refuse(ask.id, "insecure address in a secure page"),
             Place::Web(_) => origin(&self.page.place),
             _ => String::from("null"),
         };
         let is_own = |url: &Url| origin(&Place::Web(url.clone())) == own;
         let is_same = is_own(&url);
+        let is_opaque = self.page.is_opaque;
         let is_quiet = matches!(&ask.method[..], "GET" | "HEAD");
         let mut headers: Vec<(String, String)> = ask.headers.iter().filter(|(name, _)| !is_reserved(name)).cloned().collect();
         let special: Vec<String> = headers.iter().filter(|(name, value)| !is_usual(name, value)).map(|(name, _)| name.to_ascii_lowercase()).collect();
@@ -780,7 +795,7 @@ impl Browser {
                 return self.refuse(ask.id, "blocked by CORS");
             }
         }
-        let request = http::Request { method: &ask.method, headers, body: ask.body.as_deref().unwrap_or(&[]), cookies: if is_same { Share::Home } else { Share::Never } };
+        let request = http::Request { method: &ask.method, headers, body: ask.body.as_deref().unwrap_or(&[]), cookies: if is_same && !is_opaque { Share::Home } else { Share::Never } };
         let (url, response) = match self.request(url, request, if is_quiet { Errand::Shy } else { Errand::Program }) {
             Ok(answer) => answer,
             // A pessoa quer fazer alguma coisa: o pedido repete-se a seguir.

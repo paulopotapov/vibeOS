@@ -30,7 +30,7 @@
       const link = `blob:${location.origin}/${crypto.randomUUID()}`;
       blobs.set(link, blob);
       // Uma imagem destas vai buscá-la o navegador, que não chega às coisas daqui.
-      if (blob.type.startsWith("image/")) d.lend(link, `data:${blob.type};base64,${base64(bytesOf(blob))}`);
+      if (blob.type.startsWith("image/") || blob.type.startsWith("text/html")) d.lend(link, `data:${blob.type};base64,${base64(bytesOf(blob))}`);
       return link;
     }
     static revokeObjectURL(link) {

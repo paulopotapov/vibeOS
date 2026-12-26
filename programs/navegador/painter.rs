@@ -181,7 +181,7 @@ impl Painter<'_> {
     }
 
     /// O que se vê por cima da página: onde uma ordem acabou de mexer e os números.
-    fn marks(&self) {
+    pub fn marks(&self) {
         let (window, page) = (self.window, self.page);
         let to_window = |y: i32| y - page.scroll + BAR;
         for item in self.glow.map_or(Vec::new(), |node| page.numbers.parts(&page.document, &page.layout, node)) {
@@ -272,6 +272,9 @@ impl Painter<'_> {
 
     fn picture(&self, item: &Item, node: usize, y: i32, clip: Area) {
         let window = self.window;
+        if self.inner(node, (item.x, y, item.w, item.h), clip) {
+            return;
+        }
         if let Some((desk, photo)) = window.desk().and_then(|desk| Some((desk, *desk.photos.get(&node)?))) {
             return self.photo(&mut desk.press.borrow_mut(), photo, item, node, y);
         }

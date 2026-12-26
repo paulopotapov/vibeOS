@@ -135,11 +135,11 @@
     return rebuild(packed, buffers, (port) => port);
   };
   // Para outra máquina: `kind` é "m" para ela, "p" para uma porta dela, "e" para um erro.
-  const sendAway = (to, kind, key, data, transfer) => {
+  const sendAway = (to, kind, key, data, transfer, target = "") => {
     const [packed, buffers] = flatten(data, transfer, (port) => givePort(port, to));
-    d.post(to, JSON.stringify([kind, key, packed]), buffers);
+    d.post(to, JSON.stringify([kind, key, packed]), buffers, target);
   };
-  d.heard = (from, text, buffers) => {
+  d.heard = (from, text, buffers, origin) => {
     const [kind, key, packed] = JSON.parse(text);
     const [data, ports] = rebuild(packed, buffers, (token) => takePort(token, from));
     if (kind === "p") {
@@ -147,6 +147,7 @@
       if (port) hearPort(port, data, ports);
       return;
     }
+    if (from < 0) return void heardWindow(from, data, ports, origin);
     // Quem está ao lado só ouve de quem o criou.
     const target = isBeside ? global : workers.get(from);
     if (!target) return;

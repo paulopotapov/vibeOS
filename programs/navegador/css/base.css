@@ -1,7 +1,7 @@
 /* O aspeto de cada etiqueta quando a página não diz nada, como nos outros navegadores. */
 address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset, figcaption, figure, footer, form,
 h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, pre, search, section, summary, ul, xmp { display: block }
-[hidden], area, audio:not([controls]), base, datalist, dialog:not([open]), embed, frame, frameset, head, iframe, link, map, math, meta, noembed, noframes,
+[hidden], area, audio:not([controls]), base, datalist, dialog:not([open]), embed, frame, frameset, head, link, map, math, meta, noembed, noframes,
 object, param, picture source, rp, script, style, template, title, track, video, input[type=hidden] { display: none }
 li { display: list-item }
 input, textarea, select, button { display: inline-block }
@@ -79,3 +79,6 @@ details:not([open]) > :not(summary) { display: none }
 input, textarea { cursor: text }
 select, button, input[type=submit], input[type=button], input[type=reset], input[type=image], input[type=file], input[type=checkbox], input[type=radio], input[type=range], input[type=color],
 input[type=date], input[type=month], input[type=week], input[type=time], input[type=datetime-local] { cursor: default }
+
+/* Os `<iframe>` têm a moldura que os outros navegadores lhes dão. */
+iframe { border: 2px inset #767676; overflow: clip; }

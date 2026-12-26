@@ -10,10 +10,13 @@ use super::js::machine::{Call, Machine};
 use super::js::value::*;
 
 /// Um valor a caminho de outra máquina: como o `dom/workers.js` o escreveu, e os bytes à parte.
+/// A origem é o navegador que a põe; o destino é o que pediu quem o mandou.
 #[derive(Debug, Default, PartialEq)]
 pub struct Letter {
     pub text: String,
     pub buffers: Vec<Vec<u8>>,
+    pub origin: String,
+    pub target: String,
 }
 
 fn number(machine: &mut Machine, call: &Call, at: usize) -> Answer<f64> {
@@ -29,13 +32,14 @@ pub const BRIDGE: Methods<'static> = &[
         world(machine).wishes.push(Wish::Worker { id, address, is_module, name, source });
         Ok(Value::Undefined)
     }),
-    ("post", 3, |machine, call| {
+    ("post", 4, |machine, call| {
         let (to, text, list) = (number(machine, call, 0)?, text(machine, call, 1)?, machine.argument(call, 2));
         let mut buffers = Vec::new();
         for bytes in machine.items(&list)? {
             buffers.push(machine.read_bytes(&bytes).unwrap_or_default());
         }
-        world(machine).wishes.push(Wish::Post { to, letter: Letter { text, buffers } });
+        let target = super::dom::text(machine, call, 3)?;
+        world(machine).wishes.push(Wish::Post { to, letter: Letter { text, buffers, origin: String::new(), target } });
         Ok(Value::Undefined)
     }),
     ("terminate", 1, |machine, call| {
@@ -69,13 +73,13 @@ pub fn start(floor: usize, clock: fn() -> f64, zone: fn(u64) -> u64, world: Worl
 pub fn deliver(machine: &mut Machine, bridge: Ref, from: f64, letter: Letter) -> Answer {
     let all: Vec<Value> = letter.buffers.into_iter().map(|bytes| machine.bytes(bytes).into()).collect();
     let all = machine.list(all).into();
-    dom::ask(machine, bridge, "heard", &[from.into(), letter.text[..].into(), all])
+    dom::ask(machine, bridge, "heard", &[from.into(), letter.text[..].into(), all, letter.origin[..].into()])
 }
 
 /// O recado que diz a quem criou que o programa nem arrancou.
 pub fn failure(reason: &str) -> Letter {
     let safe: String = reason.chars().filter(|letter| !matches!(letter, '"' | '\\') && !letter.is_control()).collect();
-    Letter { text: alloc::format!("[\"e\",\"\",[\"{safe}\",[],[]]]"), buffers: Vec::new() }
+    Letter { text: alloc::format!("[\"e\",\"\",[\"{safe}\",[],[]]]"), ..Letter::default() }
 }
 
 #[cfg(not(test))]
@@ -99,7 +103,6 @@ mod browser {
     #[derive(Default)]
     pub struct Crew {
         hands: Vec<(f64, Box<Script>)>,
-        pub turn: bool,
     }
 
     impl Crew {

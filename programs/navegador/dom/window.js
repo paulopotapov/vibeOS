@@ -271,13 +271,12 @@
     prompt(text = "") { d.say(String(text)); return null; },
     print() { d.print(); },
     stop: nothing, focus: nothing, blur: nothing, close: nothing,
-    open(link) {
-      if (link) go(link, true);
-      return null;
-    },
-    postMessage(data) {
-      data = structuredClone(data);
-      later(() => send(global, new MessageEvent("message", { data, origin: location.origin, source: global })));
+    open: openWindow,
+    postMessage(data, options, transfer) {
+      const target = typeof options === "string" ? options : (options?.targetOrigin ?? "/");
+      const [copy, ports] = cloneLocal(data, Array.from((typeof options === "string" ? transfer : options?.transfer) ?? []));
+      if (target !== "*" && target !== "/" && URL.parse(target)?.origin !== location.origin) return;
+      later(() => send(global, new MessageEvent("message", { data: copy, ports, origin: location.origin, source: global })));
     },
     reportError: say,
     Image: built("img", HTMLImageElement, (node, width, height) => {

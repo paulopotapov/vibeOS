@@ -116,6 +116,8 @@ mod studio;
 mod svg;
 #[path = "navegador/workers.rs"]
 mod workers;
+#[path = "navegador/framed.rs"]
+mod framed;
 #[path = "wav.rs"]
 #[allow(dead_code)]
 mod wav;
@@ -284,6 +286,19 @@ struct Page {
     numbers: Numbers,
     /// Porque é que esta página não é a que se pediu.
     problem: Option<String>,
+    /// As páginas que tem nos `<iframe>`, e se é preciso ver se mudaram.
+    frames: Vec<framed::Inner>,
+    wants_frames: bool,
+    /// Em qual delas se carregou, para onde vão as teclas, e por cima de qual anda o rato.
+    active_frame: Option<usize>,
+    pressed_frame: Option<usize>,
+    hovered_frame: Option<usize>,
+    /// Está numa caixa de areia sem origem sua.
+    is_opaque: bool,
+    /// Os recados para quem a tem dentro, que saem quando essa volta ao seu lugar.
+    outbox: Vec<workers::Letter>,
+    /// De quem é a vez de ter programas a correr.
+    turn: u32,
 }
 
 impl Page {
@@ -317,6 +332,14 @@ impl Page {
             ready: Ready::default(),
             numbers: Numbers::default(),
             problem: None,
+            frames: Vec::new(),
+            wants_frames: true,
+            active_frame: None,
+            pressed_frame: None,
+            hovered_frame: None,
+            is_opaque: false,
+            outbox: Vec::new(),
+            turn: 0,
         }
     }
 
@@ -471,6 +494,10 @@ struct Browser {
     visits: u32,
     /// O último recado de uma página, dos que ela mostra numa janela.
     said: String,
+    /// Quantas páginas há por fora da que está em `page`, enquanto se trata de uma de dentro, e
+    /// de onde são.
+    depth: u32,
+    ancestors: Vec<String>,
     /// As últimas folhas de estilo, e de onde vieram.
     sheets: Vec<(String, Rc<Sheet>)>,
     /// As letras que os sites trouxeram, por endereço.
@@ -689,6 +716,8 @@ impl Browser {
             popup: None,
             visits: 0,
             said: String::new(),
+            depth: 0,
+            ancestors: Vec::new(),
             sheets: Vec::new(),
             faces: Vec::new(),
         };
@@ -700,6 +729,7 @@ impl Browser {
         let mut document = Document::parse(source);
         document.complete(0);
         let mut page = Page::new(place, document);
+        page.styles.is_framed = self.depth > 0;
         self.load_sheets(&mut page);
         page.arrange(self.view(), Touch::default());
         page
@@ -870,6 +900,7 @@ impl Browser {
         if self.page.script.is_some() {
             self.tell_pointer();
         }
+        self.feel_frame();
         // O que mudou agora só se volta a ver quando houver outra razão: senão nunca mais acabava.
         self.is_felt = true;
     }
@@ -1022,6 +1053,11 @@ impl Browser {
     }
 
     fn draw(&mut self) {
+        // Quem está dentro de outra não pinta a janela sozinho.
+        if self.depth > 0 {
+            self.is_old = true;
+            return;
+        }
         self.update_search();
         if self.shows_numbers {
             self.number_things();
@@ -1144,6 +1180,7 @@ impl Browser {
                 self.tell_sheets((0..document.nodes.len()).filter(|node| document.nodes[*node].name == "link").collect());
             }
         }
+        self.page.wants_frames = true;
         if !fragment.is_empty() {
             self.jump(fragment);
         }
@@ -1253,6 +1290,10 @@ impl Browser {
 
     /// Anda na lista das páginas já vistas.
     fn travel(&mut self, backwards: bool) {
+        // Uma página de dentro não leva a de fora a lado nenhum.
+        if self.depth > 0 {
+            return;
+        }
         if self.step_inside(backwards) {
             return;
         }
@@ -1449,6 +1490,9 @@ impl Browser {
         }
         self.selection = None;
         self.active = self.hover;
+        if self.press_frame(x, y) {
+            return Next::Draw;
+        }
         if self.page.script.is_some() {
             return self.press_page(x, y);
         }
@@ -1622,6 +1666,9 @@ impl Browser {
         let view = self.window.height - BAR;
         if let Some(outcome) = self.popup.as_mut().and_then(|popup| popup.key(key)) {
             self.take_outcome(outcome);
+            return Next::Draw;
+        }
+        if self.key_frame(key) {
             return Next::Draw;
         }
         // Estas são do navegador, e as outras são primeiro dos programas da página.
@@ -1835,9 +1882,10 @@ impl Browser {
                 abi::EVENT_RELEASE => {
                     (self.dragging, self.selecting, self.active) = (None, false, None);
                     self.drop_entry();
-                    self.release_page(a, b)
+                    if self.release_frame(a, b) { Next::Draw } else { self.release_page(a, b) }
                 }
                 abi::EVENT_WHEEL if self.wheel_entry(a) => Next::Draw,
+                abi::EVENT_WHEEL if self.wheel_frame(-a * STEP) => Next::Draw,
                 abi::EVENT_WHEEL => {
                     self.scroll_by(-a * STEP);
                     Next::Draw

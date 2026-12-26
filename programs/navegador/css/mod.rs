@@ -648,6 +648,8 @@ pub struct Styles {
     index: Index,
     /// A página traz estilos dela.
     pub is_dressed: bool,
+    /// Está num `<iframe>`, onde uma página sem folhas suas é como nos outros navegadores.
+    pub is_framed: bool,
     pub moves: Moves,
     /// As letras que a página trouxe.
     pub book: Book,
@@ -765,7 +767,7 @@ impl Styles {
             return;
         }
         now.retain(|(_, _, wanted)| wanted.trim().is_empty() || media(wanted, &view));
-        self.is_dressed = now.iter().any(|(_, sheet, _)| !sheet.rules.is_empty());
+        self.is_dressed = self.is_framed || now.iter().any(|(_, sheet, _)| !sheet.rules.is_empty());
         (self.used, self.view) = (used, view);
         let usual = match self.sheets.first() {
             Some(sheet) => sheet.clone(),

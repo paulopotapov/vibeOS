@@ -31,6 +31,9 @@ impl Desk {
 pub struct Board<'a> {
     window: &'a Window,
     desk: Option<&'a Desk>,
+    /// Numa página de dentro de outra: quanto se desvia o que se pinta, e onde pode pintar.
+    shift: (i32, i32),
+    limit: Option<Area>,
     pub width: i32,
     pub height: i32,
 }
@@ -47,12 +50,12 @@ fn evenly(area: Area, radius: i32) -> Round {
 
 impl<'a> Board<'a> {
     pub fn screen(window: &'a Window) -> Self {
-        Board { window, desk: None, width: window.width, height: window.height }
+        Board { window, desk: None, shift: (0, 0), limit: None, width: window.width, height: window.height }
     }
 
     /// Uma folha tem o cimo onde a janela tem o fim da barra.
     pub fn paper(window: &'a Window, desk: &'a Desk) -> Self {
-        Board { window, desk: Some(desk), width: desk.size.0 + SCROLL, height: desk.size.1 + BAR }
+        Board { window, desk: Some(desk), shift: (0, 0), limit: None, width: desk.size.0 + SCROLL, height: desk.size.1 + BAR }
     }
 
     /// O papel, se é nele que se está a pintar agora.
@@ -64,7 +67,20 @@ impl<'a> Board<'a> {
         self.desk().map(|desk| desk.press.borrow_mut())
     }
 
+    /// Para uma página de dentro: o que ela pinta vai desviado, e não sai de `limit`.
+    pub fn within(mut self, (x, y): (i32, i32), limit: Area) -> Self {
+        let own = Area { x: limit.x + self.shift.0, y: limit.y + self.shift.1, ..limit };
+        self.limit = Some(self.limit.map_or(own, |outer| outer.meet(own)));
+        self.shift = (self.shift.0 + x, self.shift.1 + y);
+        self
+    }
+
     pub fn clip(&self, x: i32, y: i32, w: i32, h: i32) {
+        let mut area = Area { x: x + self.shift.0, y: y + self.shift.1, w, h };
+        if let Some(limit) = self.limit {
+            area = area.meet(limit);
+        }
+        let Area { x, y, w, h } = area;
         match self.press() {
             Some(mut press) => press.clip = Area { x, y, w, h },
             None => self.window.clip(x, y, w, h),
@@ -72,6 +88,7 @@ impl<'a> Board<'a> {
     }
 
     pub fn fill(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         match self.press() {
             Some(mut press) => press.fill(&Round::new(Area { x, y, w, h }, SQUARE), 0xff00_0000 | color),
             None => self.window.fill(x, y, w, h, color),
@@ -79,6 +96,7 @@ impl<'a> Board<'a> {
     }
 
     pub fn rounded(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         match self.press() {
             Some(mut press) => press.fill(&evenly(Area { x, y, w, h }, USUAL), 0xff00_0000 | color),
             None => self.window.rounded(x, y, w, h, color),
@@ -87,12 +105,14 @@ impl<'a> Board<'a> {
 
     /// Um retângulo de uma cor só, 0xAARRGGBB; com `edge` é só o contorno.
     pub fn panel(&self, (x, y): (i32, i32), (w, h): (i32, i32), radius: i32, edge: i32, color: u32) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         let Some(mut press) = self.press() else { return self.window.panel((x, y), (w, h), (radius, 0), edge, color, None) };
         let own = evenly(Area { x, y, w, h }, radius);
         if edge > 0 { press.ring(&own, &own.inside([edge as f32; 4]), color) } else { press.fill(&own, color) }
     }
 
     pub fn circle(&self, x: i32, y: i32, radius: i32, color: u32) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         match self.press() {
             Some(mut press) => press.fill(&evenly(Area { x: x - radius, y: y - radius, w: 2 * radius + 1, h: 2 * radius + 1 }, radius + 1), 0xff00_0000 | color),
             None => self.window.circle(x, y, radius, color),
@@ -100,6 +120,7 @@ impl<'a> Board<'a> {
     }
 
     pub fn styled(&self, x: i32, y: i32, size: i32, color: u32, is_bold: bool, text: &str) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         match self.press() {
             Some(mut press) => press.strokes((x, y), size, color, is_bold, text),
             None => self.window.styled(x, y, size, color, is_bold, text),
@@ -107,6 +128,7 @@ impl<'a> Board<'a> {
     }
 
     pub fn pixels(&self, x: i32, y: i32, width: i32, pixels: &[u32]) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         match self.press() {
             Some(mut press) => {
                 let whole: Vec<u32> = pixels.iter().map(|dot| dot | 0xff00_0000).collect();
@@ -117,6 +139,7 @@ impl<'a> Board<'a> {
     }
 
     pub fn sprite(&self, x: i32, y: i32, width: i32, pixels: &[u32]) {
+        let (x, y) = (x + self.shift.0, y + self.shift.1);
         match self.press() {
             Some(mut press) => press.pixels(Area { x, y, w: width, h: pixels.len() as i32 / width.max(1) }, pixels),
             None => self.window.sprite(x, y, width, pixels),
@@ -125,10 +148,12 @@ impl<'a> Board<'a> {
 
     /// Do papel não se lê nada: só da janela.
     pub fn peek(&self, at: (i32, i32), size: (i32, i32)) -> Option<Vec<u32>> {
+        let at = (at.0 + self.shift.0, at.1 + self.shift.1);
         if self.desk().is_some() { None } else { self.window.peek(at, size) }
     }
 
     pub fn layer(&self, at: (i32, i32), size: (i32, i32), color: u32, draw: impl FnOnce()) -> Option<Vec<u32>> {
+        let at = (at.0 + self.shift.0, at.1 + self.shift.1);
         let aside = self.desk.map(|desk| &desk.aside);
         aside.inspect(|aside| aside.set(aside.get() + 1));
         let pixels = self.window.layer(at, size, color, draw);
