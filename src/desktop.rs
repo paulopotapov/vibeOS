@@ -355,14 +355,26 @@ static GLYPHS: Mutex<Glyphs> = Mutex::new(Glyphs::new());
 static mut NOTICE: Text<120> = Text::EMPTY;
 const NOTICE_MS: u64 = 6_000;
 
-/// Mostra um aviso no canto do ecrã durante uns segundos.
-pub fn notify(content: core::fmt::Arguments<'_>) {
+fn queue_notice(content: core::fmt::Arguments<'_>) -> Text<120> {
     let text = Text::new(content);
     {
         let _guard = IrqGuard::new();
         unsafe { NOTICE = text };
     }
+    text
+}
+
+/// Mostra um aviso no canto do ecrã durante uns segundos.
+pub fn notify(content: core::fmt::Arguments<'_>) {
+    let text = queue_notice(content);
     notifications::push(clock::local(), text.as_str().to_string());
+    signal();
+}
+
+/// Mostra um aviso associado a um ficheiro que se abre ao clicar no centro de notificações.
+pub fn notify_file(content: core::fmt::Arguments<'_>, path: &str) {
+    let text = queue_notice(content);
+    notifications::push_action(clock::local(), text.as_str().to_string(), path.to_string());
     signal();
 }
 
@@ -430,7 +442,7 @@ extern "C" fn camera(window: usize) {
 extern "C" fn photographer(_: usize) {
     sound::chirp(WAVE_NOISE, &[(4000, 0, 30), (6000, 70, 40)]);
     match save_photograph(None) {
-        Ok(path) => notify(format_args!("Ficou em {path}")),
+        Ok(path) => notify_file(format_args!("Ficou em {path}"), &path),
         Err(error) => notify(format_args!("Nao guardei a fotografia: {}", files::explain(error))),
     }
 }
@@ -1407,7 +1419,17 @@ impl Desktop {
                 self.damage(self.notices_panel_max_area().grow(SHADOW));
                 return None;
             }
-            if self.notices_panel_area(notifications::count()).contains(x, y) {
+            let items = notifications::list();
+            if self.notices_panel_area(items.len()).contains(x, y) {
+                for (row, notice) in items.iter().take(NOTICES_MAX_ROWS).enumerate() {
+                    if self.notices_row_area(row).contains(x, y) {
+                        if let Some(path) = notice.action_path.clone() {
+                            self.close_notices();
+                            return Some(Order::Edit(path));
+                        }
+                        break;
+                    }
+                }
                 return None;
             }
             self.close_notices();
@@ -1623,6 +1645,11 @@ impl Desktop {
         Rect::new(panel.right() - NOTICES_PAD - 68, panel.y + 7, 68, 24)
     }
 
+    fn notices_row_area(&self, row: usize) -> Rect {
+        let panel = self.notices_panel_area(1);
+        Rect::new(panel.x, panel.y + NOTICES_HEAD_H + row as i32 * NOTICES_ROW_H, panel.w, NOTICES_ROW_H)
+    }
+
     fn toggle_notices(&mut self) {
         self.notices_open = !self.notices_open;
         if self.notices_open {
@@ -1750,14 +1777,19 @@ impl Desktop {
             let secs = notice.timestamp % 86_400;
             let stamp = alloc::format!("{:02}:{:02}", secs / 3_600, secs / 60 % 60);
             front.text(glyphs, panel.x + NOTICES_PAD, y, &stamp, Style::new(16, theme::DIM));
-            let text = if notice.text.chars().count() > max_chars && max_chars > 3 {
-                let mut short: String = notice.text.chars().take(max_chars - 3).collect();
+            let clickable = notice.action_path.is_some();
+            let row_chars = if clickable { max_chars.saturating_sub(2) } else { max_chars };
+            let text = if notice.text.chars().count() > row_chars && row_chars > 3 {
+                let mut short: String = notice.text.chars().take(row_chars - 3).collect();
                 short.push_str("...");
                 short
             } else {
-                notice.text.chars().take(max_chars).collect()
+                notice.text.chars().take(row_chars).collect()
             };
             front.text(glyphs, panel.x + NOTICES_PAD + 50, y, &text, Style::new(16, theme::TEXT));
+            if clickable {
+                front.text(glyphs, panel.right() - NOTICES_PAD - 8, y, ">", Style::new(16, theme::ACCENT));
+            }
             if row + 1 < items.len().min(NOTICES_MAX_ROWS) {
                 front.fill(Rect::new(panel.x + NOTICES_PAD, y + NOTICES_ROW_H - 7, panel.w - 2 * NOTICES_PAD, 1), 0x323648);
             }

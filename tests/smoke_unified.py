@@ -9,6 +9,7 @@ from vm import Desktop, check
 WARNING = 0xF2B84B
 BUTTON = 0x363B4E
 BAD = 0xFF6B6B
+GOOD = 0x4FD18B
 
 # Coordenadas em 1280x800, alinhadas com src/desktop.rs.
 VOLUME_AREA = (738, 0, 102, 28)
@@ -18,6 +19,31 @@ NOTICES_CENTER = (905, 14)
 PANEL_AREA = (848, 34, 420, 78)
 CLEAR_BUTTON = (1188, 41, 68, 24)
 CLEAR_CENTER = (1222, 53)
+NOTICE_ROW0_AREA = (848, 72, 420, 28)
+NOTICE_ROW0_CENTER = (1058, 86)
+
+
+def has_accent_tint(picture, area: tuple[int, int, int, int]) -> bool:
+    x, y, width, height = area
+    for row in range(y, y + height):
+        for col in range(x, x + width):
+            color = picture.at(col, row)
+            r, g, b = (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF
+            if b > r + 35 and b > g + 20:
+                return True
+    return False
+
+
+def has_window(picture) -> bool:
+    at = (0, 0)
+    while True:
+        try:
+            x, y = at = picture.find(BAD, at)
+        except SystemExit:
+            return False
+        if y >= 28 and picture.at(min(x + 3 + 22, picture.width - 1), y + 5) == GOOD:
+            return True
+        at = (x + 1, y)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:
@@ -69,11 +95,31 @@ def main() -> None:
 
         vm.keys("f12")
         eventually("F12 gera aviso e destaca Avisos na barra", lambda: vm.picture().count(WARNING, NOTICES_AREA) > 0, timeout=10)
+        captures = vm.run("ls /capturas", timeout=10)
+        check("F12 guarda captura em /capturas", ".png" in captures, captures)
 
         vm.keys("alt-n")
         eventually(
             "Alt+N abre o centro de notificações",
             lambda: vm.picture().count(BUTTON, CLEAR_BUTTON) > 100 and vm.picture().part(PANEL_AREA) != before_panel,
+        )
+        check("aviso da captura mostra indicador clicável", has_accent_tint(vm.picture(), NOTICE_ROW0_AREA))
+
+        vm.click(*NOTICE_ROW0_CENTER)
+        eventually(
+            "clicar no aviso da captura fecha o painel e abre a janela da captura",
+            lambda: (pic := vm.picture()).count(BUTTON, CLEAR_BUTTON) == 0 and has_window(pic),
+            timeout=15,
+        )
+        check("app Navegador abre para mostrar a captura", "Navegador" in vm.run("tasks", timeout=10))
+
+        vm.keys("alt-f4")
+        eventually("Alt+F4 fecha a janela da captura", lambda: not has_window(vm.picture()), timeout=10)
+
+        vm.keys("alt-n")
+        eventually(
+            "Alt+N reabre o centro de notificações",
+            lambda: vm.picture().count(BUTTON, CLEAR_BUTTON) > 100,
         )
 
         vm.keys("esc")

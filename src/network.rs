@@ -309,7 +309,8 @@ pub struct Server(u16);
 
 impl Server {
     pub fn open(port: u16) -> Result<Self, Error> {
-        with(|network, _| {
+        with(|network, now| {
+            network.bury_the_dead(now);
             if !network.net.listen(port) {
                 return Err(Error::TooMany);
             }

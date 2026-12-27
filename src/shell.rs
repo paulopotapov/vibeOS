@@ -6,6 +6,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::hint::spin_loop;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::IrqGuard;
 use crate::calc::{self, Calculator};
@@ -62,6 +63,8 @@ Voltar atras
   restore <numero>       volta a uma versao
 Sistema
   calc [conta]           calculadora
+  sysinfo                resumo do sistema (tema, memoria, disco, rede, tarefas)
+  startup [add <cmd>|clear]  mostra, acrescenta ou apaga /arranque.sh
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
   <ficheiro.vibe>        corre um programa escrito por ti
@@ -124,11 +127,16 @@ fn show_unpacked(done: Result<(String, usize), &'static str>) -> Result<(), Fail
     Ok(())
 }
 
+const STARTUP_SCRIPT: &str = "/arranque.sh";
+static STARTUP_RAN: AtomicBool = AtomicBool::new(false);
+
 /// Lê e executa comandos para sempre. Começa por correr `program`, se o houver, na
 /// pasta onde ele está.
 pub fn run(program: Option<String>) -> ! {
     let mut shell = Shell { directory: String::from("/") };
-    if let Some((directory, name)) = program.as_deref().and_then(|path| path.rsplit_once('/')) {
+    if program.is_none() {
+        run_startup(&mut shell);
+    } else if let Some((directory, name)) = program.as_deref().and_then(|path| path.rsplit_once('/')) {
         shell.directory = fs::clean(directory);
         let player = if name.to_lowercase().ends_with(".wav") { "play" } else { rights::language(name).unwrap_or("vibe") };
         let command = alloc::format!("{player} \"{name}\"");
@@ -356,6 +364,7 @@ impl Shell {
                     settings::set("tema", desktop::theme_name())?;
                 }
             }
+            "startup" => self.startup(argument)?,
             "wallpaper" => {
                 let name = if wallpaper::is_scene(argument) { argument.into() } else { self.path(argument) };
                 desktop::set_wallpaper(&name).map_err(invalid)?;
@@ -446,6 +455,7 @@ impl Shell {
                 show!("Disco pronto e vazio.\n");
             }
             "mem" => show_memory(),
+            "sysinfo" => show_sysinfo(),
             "uptime" => {
                 let elapsed = clock::milliseconds();
                 show!("uptime: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000);
@@ -940,6 +950,51 @@ impl Shell {
         Ok(())
     }
 
+    fn startup(&self, argument: &str) -> Result<(), Failure> {
+        if argument.is_empty() {
+            match files::with(|fs| fs.read(STARTUP_SCRIPT)) {
+                Ok(data) => {
+                    let text = String::from_utf8_lossy(&data);
+                    if text.trim().is_empty() {
+                        show!("(vazio)\n");
+                    } else {
+                        show_text(&text);
+                    }
+                }
+                Err(fs::Error::NotFound) => show!("(sem script de arranque em {STARTUP_SCRIPT})\n"),
+                Err(error) => return Err(error.into()),
+            }
+            return Ok(());
+        }
+        let (action, rest) = first_word(argument);
+        let rest = rest.trim();
+        match action.as_str() {
+            "add" if !rest.is_empty() => {
+                files::with(|fs| {
+                    let mut data = match fs.read(STARTUP_SCRIPT) {
+                        Ok(data) => data,
+                        Err(fs::Error::NotFound) => Vec::new(),
+                        Err(error) => return Err(error),
+                    };
+                    if !data.is_empty() && !data.ends_with(b"\n") {
+                        data.push(b'\n');
+                    }
+                    data.extend(rest.bytes());
+                    data.push(b'\n');
+                    fs.write(STARTUP_SCRIPT, &data)
+                })?;
+                show!("Adicionado a {STARTUP_SCRIPT}: {rest}\n");
+            }
+            "clear" if rest.is_empty() => match files::with(|fs| fs.remove(STARTUP_SCRIPT, false)) {
+                Ok(()) => show!("Removido {STARTUP_SCRIPT}.\n"),
+                Err(fs::Error::NotFound) => show!("{STARTUP_SCRIPT} nao existia.\n"),
+                Err(error) => return Err(error.into()),
+            },
+            _ => return Err(invalid("usa startup, startup add <comando> ou startup clear")),
+        }
+        Ok(())
+    }
+
     /// Corre cada linha como se tivesse sido escrita. Para na primeira que falhar.
     fn run_file(&mut self, name: &str, depth: usize) -> Result<(), Failure> {
         if depth >= 4 {
@@ -1083,6 +1138,51 @@ fn ping(name: &str) -> Result<(), Failure> {
         }
     }
     lost.map_or(Ok(()), |error| Err(explain(error)))
+}
+
+fn run_startup(shell: &mut Shell) {
+    if STARTUP_RAN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(data) = files::with(|fs| fs.read(STARTUP_SCRIPT)) else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&data);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match line {
+            "log" => log::show(log::CAPACITY),
+            text if text.contains(UNREADABLE) => {
+                record("(linha ilegivel)", || Err(failure(Error::InvalidText, "a linha nao e UTF-8")));
+            }
+            command => record(command, || run_in_task(shell, command)),
+        }
+    }
+}
+
+fn show_sysinfo() {
+    let elapsed = clock::milliseconds();
+    let mem = memory::usage();
+    let free_kib = mem.capacity.saturating_sub(mem.used) / 1024;
+    let total_kib = mem.capacity / 1024;
+    show!("Tema: {}\n", desktop::theme_name());
+    show!("Tempo ligado: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000);
+    show!("Memoria: {free_kib} KiB livres / {total_kib} KiB\n");
+    match files::with(|fs| Ok(fs.usage())) {
+        Ok((used, total)) => show!("Disco: {} KiB usados / {} KiB\n", used / 1024, total / 1024),
+        Err(error) => show!("Disco: {}\n", files::explain(error)),
+    }
+    match network::status() {
+        None => show!("Rede: sem placa\n"),
+        Some(status) => match status.address {
+            Some(address) => show!("Rede: {} ({} ligacoes)\n", network::show_ip(address.ip), status.connections),
+            None => show!("Rede: a pedir endereco ({} ligacoes)\n", status.connections),
+        },
+    }
+    show!("Tarefas: {}\n", scheduler::list().count());
 }
 
 fn show_memory() {
