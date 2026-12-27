@@ -10,12 +10,13 @@ use core::cell::RefCell;
 
 #[path = "../../src/maths.rs"]
 #[allow(dead_code)]
-mod maths;
+pub(crate) mod maths;
 
 use crate::parser::{
-    BinOp, BoolOp, CmpOp, CompClause, Expr, ExprKind, ParsedFStrPart, Stmt, StmtKind, Target,
-    UnaryOp,
+    BinOp, BoolOp, CmpOp, CompClause, Expr, ExprKind, ImportItem, ParsedFStrPart, Stmt, StmtKind,
+    Target, UnaryOp,
 };
+use crate::stdlib::{self, StdlibFn};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -25,6 +26,29 @@ pub trait Host {
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     fn read_line(&mut self, prompt: &str) -> Option<String>;
+    fn time_ms(&self) -> u64 {
+        0
+    }
+    fn sleep_ms(&mut self, _ms: u64) {}
+    fn make_folder(&mut self, _path: &str) -> Result<(), String> {
+        Err("not supported".to_string())
+    }
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.read_file(path).is_ok()
+    }
+    fn net_listen(&mut self, _port: u16) -> Result<(), String> {
+        Err("networking not supported".to_string())
+    }
+    fn net_accept(&mut self, _timeout_ms: u64) -> Option<u64> {
+        None
+    }
+    fn net_read(&mut self, _conn: u64, _buf: &mut [u8]) -> Result<usize, String> {
+        Err("networking not supported".to_string())
+    }
+    fn net_write(&mut self, _conn: u64, _data: &[u8]) -> Result<(), String> {
+        Err("networking not supported".to_string())
+    }
+    fn net_close(&mut self, _conn: u64) {}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +57,7 @@ pub struct RuntimeError {
     pub msg: String,
     pub line: usize,
     pub path: String,
+    pub exit_code: Option<i64>,
 }
 
 impl RuntimeError {
@@ -42,6 +67,17 @@ impl RuntimeError {
             msg: msg.into(),
             line,
             path: path.to_string(),
+            exit_code: None,
+        }
+    }
+
+    pub fn system_exit(path: &str, line: usize, code: i64, msg: impl Into<String>) -> Self {
+        Self {
+            kind: "SystemExit".to_string(),
+            msg: msg.into(),
+            line,
+            path: path.to_string(),
+            exit_code: Some(code),
         }
     }
 
@@ -72,14 +108,14 @@ pub fn format_syntax_error(path: &str, line: usize, msg: &str) -> String {
     format!("File \"{path}\", line {line}\nSyntaxError: {msg}")
 }
 
-enum Signal {
+pub(crate) enum Signal {
     Break,
     Continue,
     Return(Box<Value>),
     Error(Box<RuntimeError>),
 }
 
-type EvalResult<T> = Result<T, Signal>;
+pub(crate) type EvalResult<T> = Result<T, Signal>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeKind {
@@ -94,6 +130,7 @@ pub enum TypeKind {
     Range,
     Function,
     File,
+    Module,
     Type,
     Exception,
 }
@@ -112,6 +149,7 @@ impl TypeKind {
             TypeKind::Range => "range",
             TypeKind::Function => "function",
             TypeKind::File => "TextIOWrapper",
+            TypeKind::Module => "module",
             TypeKind::Type => "type",
             TypeKind::Exception => "Exception",
         }
@@ -144,6 +182,7 @@ pub enum BuiltinFn {
     Input,
     Open,
     Repr,
+    Stdlib(StdlibFn),
     Exc(&'static str),
 }
 
@@ -202,6 +241,13 @@ pub struct Function {
     pub defaults: Vec<Option<Value>>,
     pub body: Vec<Stmt>,
     pub closure: Rc<RefCell<Scope>>,
+    pub globals: Rc<RefCell<Scope>>,
+}
+
+#[derive(Clone)]
+pub struct ModuleObj {
+    pub name: String,
+    pub scope: Rc<RefCell<Scope>>,
 }
 
 #[derive(Clone)]
@@ -219,6 +265,7 @@ pub enum Value {
     Builtin(BuiltinFn),
     BoundMethod { receiver: Box<Value>, name: String },
     File(Rc<RefCell<FileObj>>),
+    Module(Rc<RefCell<ModuleObj>>),
     TypeObj(TypeKind),
     Exception { kind: String, msg: String },
 }
@@ -239,12 +286,13 @@ impl Value {
                 TypeKind::Function
             }
             Value::File(_) => TypeKind::File,
+            Value::Module(_) => TypeKind::Module,
             Value::TypeObj(_) => TypeKind::Type,
             Value::Exception { .. } => TypeKind::Exception,
         }
     }
 
-    fn type_name(&self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Value::Builtin(_) | Value::BoundMethod { .. } => "builtin_function_or_method",
             other => other.type_kind().name(),
@@ -282,7 +330,7 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn new(parent: Option<Rc<RefCell<Scope>>>) -> Rc<RefCell<Self>> {
+    pub(crate) fn new(parent: Option<Rc<RefCell<Scope>>>) -> Rc<RefCell<Self>> {
         Rc::new(RefCell::new(Self {
             vars: Vec::new(),
             globals: Vec::new(),
@@ -290,11 +338,11 @@ impl Scope {
         }))
     }
 
-    fn get_local(&self, name: &str) -> Option<Value> {
+    pub(crate) fn get_local(&self, name: &str) -> Option<Value> {
         self.vars.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.clone())
     }
 
-    fn set_local(&mut self, name: &str, value: Value) {
+    pub(crate) fn set_local(&mut self, name: &str, value: Value) {
         if let Some((_, slot)) = self.vars.iter_mut().find(|(k, _)| k == name) {
             *slot = value;
         } else {
@@ -323,7 +371,10 @@ impl Scope {
 }
 
 pub struct Interpreter {
+    builtins: Rc<RefCell<Scope>>,
     globals: Rc<RefCell<Scope>>,
+    modules: Vec<(String, Value)>,
+    argv: Rc<RefCell<Vec<Value>>>,
     path: String,
     call_depth: usize,
     active_exc: Option<RuntimeError>,
@@ -332,6 +383,7 @@ pub struct Interpreter {
 const EXCEPTION_NAMES: &[&str] = &[
     "BaseException",
     "Exception",
+    "SystemExit",
     "ValueError",
     "TypeError",
     "KeyError",
@@ -340,6 +392,8 @@ const EXCEPTION_NAMES: &[&str] = &[
     "NameError",
     "AttributeError",
     "FileNotFoundError",
+    "ImportError",
+    "ModuleNotFoundError",
     "IOError",
     "OSError",
     "AssertionError",
@@ -353,9 +407,10 @@ const EXCEPTION_NAMES: &[&str] = &[
 
 impl Interpreter {
     pub fn new(path: impl Into<String>) -> Self {
-        let globals = Scope::new(None);
+        let path_str = path.into();
+        let builtins = Scope::new(None);
         {
-            let mut g = globals.borrow_mut();
+            let mut g = builtins.borrow_mut();
             g.set_local("print", Value::Builtin(BuiltinFn::Print));
             g.set_local("len", Value::Builtin(BuiltinFn::Len));
             g.set_local("range", Value::Builtin(BuiltinFn::Range));
@@ -384,12 +439,30 @@ impl Interpreter {
                 g.set_local(name, Value::Builtin(BuiltinFn::Exc(name)));
             }
         }
+        let globals = Scope::new(Some(builtins.clone()));
+        globals.borrow_mut().set_local("__name__", Value::Str("__main__".to_string()));
+        let argv = Rc::new(RefCell::new(vec![Value::Str(path_str.clone())]));
         Self {
+            builtins,
             globals,
-            path: path.into(),
+            modules: Vec::new(),
+            argv,
+            path: path_str,
             call_depth: 0,
             active_exc: None,
         }
+    }
+
+    pub fn set_argv(&mut self, args: Vec<String>) {
+        let mut list = self.argv.borrow_mut();
+        list.clear();
+        for arg in args {
+            list.push(Value::Str(arg));
+        }
+    }
+
+    pub(crate) fn current_path(&self) -> &str {
+        &self.path
     }
 
     pub fn eval_module(&mut self, stmts: &[Stmt], host: &mut dyn Host) -> Result<Value, RuntimeError> {
@@ -423,6 +496,7 @@ impl Interpreter {
                 .globals
                 .borrow()
                 .get_local(name)
+                .or_else(|| self.builtins.borrow().get_local(name))
                 .ok_or_else(|| self.err(line, "NameError", format!("name '{name}' is not defined")));
         }
         let mut cur = Some(env.clone());
@@ -555,6 +629,7 @@ impl Interpreter {
                     defaults,
                     body: body.clone(),
                     closure: env.clone(),
+                    globals: self.globals.clone(),
                 }));
                 self.assign_var(env, name, func);
                 Ok(Value::None)
@@ -672,7 +747,209 @@ impl Interpreter {
                 }
                 Ok(Value::None)
             }
+            StmtKind::Import(items) => {
+                self.exec_import(items, env, host, stmt.line)?;
+                Ok(Value::None)
+            }
+            StmtKind::FromImport { module, items } => {
+                self.exec_from_import(module, items, env, host, stmt.line)?;
+                Ok(Value::None)
+            }
         }
+    }
+
+    fn cached_module(&self, name: &str) -> Option<Value> {
+        self.modules.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+
+    fn cache_module(&mut self, name: &str, val: Value) {
+        if let Some((_, slot)) = self.modules.iter_mut().find(|(k, _)| k == name) {
+            *slot = val;
+        } else {
+            self.modules.push((name.to_string(), val));
+        }
+    }
+
+    fn load_module(&mut self, module_name: &str, host: &mut dyn Host, line: usize) -> EvalResult<Value> {
+        if let Some(cached) = self.cached_module(module_name) {
+            return Ok(cached);
+        }
+        if module_name == "os.path" {
+            let os_mod = self.load_module("os", host, line)?;
+            let path_mod = self.eval_attr(os_mod, "path", line)?;
+            self.cache_module("os.path", path_mod.clone());
+            return Ok(path_mod);
+        }
+        if let Some(builtin_mod) = stdlib::build_builtin_module(module_name, &self.argv) {
+            if module_name == "os" {
+                if let Ok(path_mod) = self.eval_attr(builtin_mod.clone(), "path", line) {
+                    self.cache_module("os.path", path_mod);
+                }
+            }
+            self.cache_module(module_name, builtin_mod.clone());
+            return Ok(builtin_mod);
+        }
+
+        let rel = format!("{}.py", module_name.replace('.', "/"));
+        let mut candidates = Vec::with_capacity(2);
+        if let Some((dir, _)) = self.path.rsplit_once('/') {
+            let full = if dir.is_empty() {
+                format!("/{rel}")
+            } else {
+                format!("{dir}/{rel}")
+            };
+            candidates.push(full);
+        }
+        if !candidates.iter().any(|c| c == &rel) {
+            candidates.push(rel);
+        }
+
+        let mut loaded: Option<(String, Vec<u8>)> = None;
+        for cand in candidates {
+            if let Ok(bytes) = host.read_file(&cand) {
+                loaded = Some((cand, bytes));
+                break;
+            }
+        }
+        let Some((found_path, bytes)) = loaded else {
+            return Err(self.err(
+                line,
+                "ModuleNotFoundError",
+                format!("No module named '{module_name}'"),
+            ));
+        };
+        let source = String::from_utf8(bytes).map_err(|_| {
+            err(&found_path, 0, "SyntaxError", format!("file '{found_path}' is not valid UTF-8"))
+        })?;
+        let stmts = crate::parser::parse_source(&source).map_err(|e| {
+            err(&found_path, e.line, "SyntaxError", e.msg)
+        })?;
+
+        let mod_scope = Scope::new(Some(self.builtins.clone()));
+        mod_scope
+            .borrow_mut()
+            .set_local("__name__", Value::Str(module_name.to_string()));
+        let module_val = Value::Module(Rc::new(RefCell::new(ModuleObj {
+            name: module_name.to_string(),
+            scope: mod_scope.clone(),
+        })));
+        self.cache_module(module_name, module_val.clone());
+
+        let prev_globals = core::mem::replace(&mut self.globals, mod_scope.clone());
+        let prev_path = core::mem::replace(&mut self.path, found_path.clone());
+        let res = self.exec_block(&stmts, &mod_scope, host);
+        self.globals = prev_globals;
+        self.path = prev_path;
+
+        match res {
+            Ok(_) => Ok(module_val),
+            Err(Signal::Error(e)) => {
+                self.modules.retain(|(k, _)| k != module_name);
+                Err(Signal::Error(e))
+            }
+            Err(Signal::Return(_)) => {
+                self.modules.retain(|(k, _)| k != module_name);
+                Err(err(&found_path, line, "SyntaxError", "'return' outside function"))
+            }
+            Err(Signal::Break) => {
+                self.modules.retain(|(k, _)| k != module_name);
+                Err(err(&found_path, line, "SyntaxError", "'break' outside loop"))
+            }
+            Err(Signal::Continue) => {
+                self.modules.retain(|(k, _)| k != module_name);
+                Err(err(&found_path, line, "SyntaxError", "'continue' not properly in loop"))
+            }
+        }
+    }
+
+    fn exec_import(
+        &mut self,
+        items: &[ImportItem],
+        env: &Rc<RefCell<Scope>>,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<()> {
+        for item in items {
+            let module_val = self.load_module(&item.name, host, line)?;
+            if let Some(alias) = &item.alias {
+                self.assign_var(env, alias, module_val);
+            } else if let Some((root, rest)) = item.name.split_once('.') {
+                let root_mod = if let Some(existing) = self.cached_module(root) {
+                    existing
+                } else {
+                    let pkg = Value::Module(Rc::new(RefCell::new(ModuleObj {
+                        name: root.to_string(),
+                        scope: Scope::new(None),
+                    })));
+                    self.cache_module(root, pkg.clone());
+                    pkg
+                };
+                if !rest.contains('.') && item.name != "os.path" {
+                    if let Value::Module(m) = &root_mod {
+                        m.borrow().scope.borrow_mut().set_local(rest, module_val);
+                    }
+                } else if rest.contains('.') {
+                    let mut cur = root_mod.clone();
+                    let parts: Vec<&str> = rest.split('.').collect();
+                    let mut prefix = root.to_string();
+                    for (i, part) in parts.iter().enumerate() {
+                        prefix.push('.');
+                        prefix.push_str(part);
+                        let child = if i + 1 == parts.len() {
+                            module_val.clone()
+                        } else if let Some(existing) = self.cached_module(&prefix) {
+                            existing
+                        } else {
+                            let pkg = Value::Module(Rc::new(RefCell::new(ModuleObj {
+                                name: prefix.clone(),
+                                scope: Scope::new(None),
+                            })));
+                            self.cache_module(&prefix, pkg.clone());
+                            pkg
+                        };
+                        if let Value::Module(m) = &cur {
+                            m.borrow().scope.borrow_mut().set_local(part, child.clone());
+                        }
+                        cur = child;
+                    }
+                }
+                self.assign_var(env, root, root_mod);
+            } else {
+                self.assign_var(env, &item.name, module_val);
+            }
+        }
+        Ok(())
+    }
+
+    fn exec_from_import(
+        &mut self,
+        module: &str,
+        items: &[ImportItem],
+        env: &Rc<RefCell<Scope>>,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<()> {
+        let module_val = self.load_module(module, host, line)?;
+        let Value::Module(mod_obj) = module_val else {
+            return Err(self.err(line, "ImportError", format!("cannot import from '{module}'")));
+        };
+        for item in items {
+            let val = mod_obj
+                .borrow()
+                .scope
+                .borrow()
+                .get_local(&item.name)
+                .ok_or_else(|| {
+                    self.err(
+                        line,
+                        "ImportError",
+                        format!("cannot import name '{}' from '{module}'", item.name),
+                    )
+                })?;
+            let bind_name = item.alias.as_deref().unwrap_or(&item.name);
+            self.assign_var(env, bind_name, val);
+        }
+        Ok(())
     }
 
     fn exec_del_target(
@@ -1075,6 +1352,19 @@ impl Interpreter {
             (Value::Range { start, .. }, "start") => Ok(Value::Int(*start)),
             (Value::Range { stop, .. }, "stop") => Ok(Value::Int(*stop)),
             (Value::Range { step, .. }, "step") => Ok(Value::Int(*step)),
+            (Value::Module(m), attr) => {
+                let mod_ref = m.borrow();
+                let found = mod_ref.scope.borrow().get_local(attr);
+                let mod_name = mod_ref.name.clone();
+                drop(mod_ref);
+                found.ok_or_else(|| {
+                    self.err(
+                        line,
+                        "AttributeError",
+                        format!("module '{mod_name}' has no attribute '{attr}'"),
+                    )
+                })
+            }
             _ => Err(self.err(
                 line,
                 "AttributeError",
@@ -1493,7 +1783,7 @@ impl Interpreter {
         }
     }
 
-    fn call_value(
+    pub(crate) fn call_value(
         &mut self,
         callee: Value,
         args: Vec<Value>,
@@ -1604,7 +1894,9 @@ impl Interpreter {
         }
 
         self.call_depth += 1;
+        let prev_globals = core::mem::replace(&mut self.globals, func.globals.clone());
         let res = self.exec_block(&func.body, &scope, host);
+        self.globals = prev_globals;
         self.call_depth -= 1;
         match res {
             Ok(_) => Ok(Value::None),
@@ -2046,6 +2338,7 @@ impl Interpreter {
                     dirty,
                 }))))
             }
+            BuiltinFn::Stdlib(f) => stdlib::call_stdlib(self, f, args, kwargs, host, line),
             BuiltinFn::Exc(kind) => {
                 no_kwargs(kind, &kwargs, &self.path, line)?;
                 let msg = if args.is_empty() {
@@ -2597,11 +2890,11 @@ impl Interpreter {
     }
 }
 
-fn err(path: &str, line: usize, kind: &str, msg: impl Into<String>) -> Signal {
+pub(crate) fn err(path: &str, line: usize, kind: &str, msg: impl Into<String>) -> Signal {
     Signal::Error(Box::new(RuntimeError::new(path, line, kind, msg)))
 }
 
-fn no_kwargs(name: &str, kwargs: &[(String, Value)], path: &str, line: usize) -> EvalResult<()> {
+pub(crate) fn no_kwargs(name: &str, kwargs: &[(String, Value)], path: &str, line: usize) -> EvalResult<()> {
     if let Some((k, _)) = kwargs.first() {
         Err(err(path, line, "TypeError", format!("{name}() takes no keyword argument '{k}'")))
     } else {
@@ -2609,7 +2902,7 @@ fn no_kwargs(name: &str, kwargs: &[(String, Value)], path: &str, line: usize) ->
     }
 }
 
-fn expect_arity(name: &str, args: &[Value], min: usize, max: usize, path: &str, line: usize) -> EvalResult<()> {
+pub(crate) fn expect_arity(name: &str, args: &[Value], min: usize, max: usize, path: &str, line: usize) -> EvalResult<()> {
     if args.len() < min || args.len() > max {
         if min == max {
             Err(err(path, line, "TypeError", format!("{name}() takes exactly {min} argument(s) ({} given)", args.len())))
@@ -2621,7 +2914,7 @@ fn expect_arity(name: &str, args: &[Value], min: usize, max: usize, path: &str, 
     }
 }
 
-fn as_int_or_bool(v: &Value) -> Option<i64> {
+pub(crate) fn as_int_or_bool(v: &Value) -> Option<i64> {
     match v {
         Value::Int(i) => Some(*i),
         Value::Bool(b) => Some(*b as i64),
@@ -2629,7 +2922,7 @@ fn as_int_or_bool(v: &Value) -> Option<i64> {
     }
 }
 
-fn as_float(v: &Value) -> Option<f64> {
+pub(crate) fn as_float(v: &Value) -> Option<f64> {
     match v {
         Value::Float(f) => Some(*f),
         Value::Int(i) => Some(*i as f64),
@@ -2784,6 +3077,7 @@ fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::Dict(x), Value::Dict(y)) => Rc::ptr_eq(x, y),
         (Value::Function(x), Value::Function(y)) => Rc::ptr_eq(x, y),
         (Value::File(x), Value::File(y)) => Rc::ptr_eq(x, y),
+        (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
         (Value::TypeObj(x), Value::TypeObj(y)) => x == y,
         _ => false,
@@ -2833,6 +3127,7 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
         (Value::Function(x), Value::Function(y)) => Rc::ptr_eq(x, y),
         (Value::File(x), Value::File(y)) => Rc::ptr_eq(x, y),
+        (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::Exception { kind: k1, msg: m1 }, Value::Exception { kind: k2, msg: m2 }) => {
             k1 == k2 && m1 == m2
         }
@@ -2886,7 +3181,8 @@ fn exc_matches(raised: &str, handlers: &[String]) -> bool {
     handlers.iter().any(|h| {
         h == raised
             || h == "BaseException"
-            || h == "Exception"
+            || (h == "Exception" && raised != "SystemExit")
+            || (h == "ImportError" && raised == "ModuleNotFoundError")
             || (matches!(h.as_str(), "OSError" | "IOError")
                 && matches!(raised, "FileNotFoundError" | "IOError" | "OSError"))
             || (h == "ArithmeticError" && matches!(raised, "ZeroDivisionError" | "OverflowError"))
@@ -3030,7 +3326,7 @@ fn read_lines_from(file: &mut FileObj) -> Vec<String> {
     lines
 }
 
-fn format_float_py(x: f64) -> String {
+pub(crate) fn format_float_py(x: f64) -> String {
     if x.is_nan() {
         return "nan".to_string();
     }
@@ -3115,6 +3411,7 @@ pub fn value_repr(val: &Value) -> String {
         Value::Function(f) => format!("<function {}>", f.name),
         Value::Builtin(b) => match b {
             BuiltinFn::Exc(name) => format!("<class '{name}'>"),
+            BuiltinFn::Stdlib(f) => format!("<built-in function {}>", f.name()),
             _ => "<built-in function>".to_string(),
         },
         Value::BoundMethod { name, .. } => format!("<built-in method {name}>"),
@@ -3127,6 +3424,7 @@ pub fn value_repr(val: &Value) -> String {
             };
             format!("<_io.TextIOWrapper name='{}' mode='{mode}'>", file.path)
         }
+        Value::Module(m) => format!("<module '{}'>", m.borrow().name),
         Value::TypeObj(t) => format!("<class '{}'>", t.name()),
         Value::Exception { kind, msg } => format!("{kind}({})", value_repr(&Value::Str(msg.clone()))),
     }

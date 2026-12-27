@@ -12,15 +12,29 @@ mod lexer;
 mod parser;
 #[path = "python/eval.rs"]
 mod eval;
+#[path = "python/stdlib.rs"]
+mod stdlib;
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use eval::{Host, Interpreter};
 use parser::StmtKind;
-use system::abi;
+use system::{abi, Connection};
 
-struct VibeHost;
+struct VibeHost {
+    listening_port: Option<u16>,
+    conns: Vec<Option<Connection>>,
+}
+
+impl VibeHost {
+    fn new() -> Self {
+        Self {
+            listening_port: None,
+            conns: Vec::new(),
+        }
+    }
+}
 
 impl Host for VibeHost {
     fn write(&mut self, s: &str) {
@@ -38,6 +52,63 @@ impl Host for VibeHost {
     fn read_line(&mut self, prompt: &str) -> Option<String> {
         system::read_line(prompt).ok()
     }
+
+    fn time_ms(&self) -> u64 {
+        system::time()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        system::sleep(ms);
+    }
+
+    fn make_folder(&mut self, path: &str) -> Result<(), String> {
+        system::make_folder(path).map_err(|code| describe_fs_error(code).to_string())
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        system::file_revision(path).is_some()
+    }
+
+    fn net_listen(&mut self, port: u16) -> Result<(), String> {
+        if self.listening_port == Some(port) {
+            return Ok(());
+        }
+        system::listen(port).map_err(|code| describe_net_error(code).to_string())?;
+        self.listening_port = Some(port);
+        Ok(())
+    }
+
+    fn net_accept(&mut self, timeout_ms: u64) -> Option<u64> {
+        let conn = Connection::accept(timeout_ms)?;
+        if let Some(pos) = self.conns.iter().position(Option::is_none) {
+            self.conns[pos] = Some(conn);
+            Some(pos as u64)
+        } else {
+            let id = self.conns.len() as u64;
+            self.conns.push(Some(conn));
+            Some(id)
+        }
+    }
+
+    fn net_read(&mut self, conn: u64, buf: &mut [u8]) -> Result<usize, String> {
+        let Some(Some(c)) = self.conns.get_mut(conn as usize) else {
+            return Err("invalid connection".to_string());
+        };
+        c.read(buf).map_err(|code| describe_net_error(code).to_string())
+    }
+
+    fn net_write(&mut self, conn: u64, data: &[u8]) -> Result<(), String> {
+        let Some(Some(c)) = self.conns.get_mut(conn as usize) else {
+            return Err("invalid connection".to_string());
+        };
+        c.write(data).map_err(|code| describe_net_error(code).to_string())
+    }
+
+    fn net_close(&mut self, conn: u64) {
+        if let Some(slot) = self.conns.get_mut(conn as usize) {
+            *slot = None;
+        }
+    }
 }
 
 fn describe_fs_error(code: i64) -> &'static str {
@@ -49,6 +120,18 @@ fn describe_fs_error(code: i64) -> &'static str {
     }
 }
 
+fn describe_net_error(code: i64) -> &'static str {
+    match code {
+        abi::DENIED => "Permission denied",
+        abi::NO_NETWORK => "Network is unreachable",
+        abi::NO_ROOM => "No buffer space available",
+        abi::NO_ANSWER => "Timed out",
+        abi::CUT => "Connection reset by peer",
+        abi::BAD_ARGUMENT => "Invalid argument or port already in use",
+        _ => "Network error",
+    }
+}
+
 fn check(request: &str) {
     let (_path, source) = request.split_once('\n').unwrap_or((request, ""));
     if let Err(err) = parser::parse_source(source) {
@@ -56,16 +139,49 @@ fn check(request: &str) {
     }
 }
 
-fn parse_path(arguments: &str) -> &str {
-    match arguments.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
-        Some((path, _)) => path,
-        None => arguments.split_once(' ').map_or(arguments, |(path, _)| path),
+fn parse_args(arguments: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut chars = arguments.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut arg = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            while let Some(ch) = chars.next() {
+                if ch == '"' {
+                    break;
+                }
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        arg.push(next);
+                        continue;
+                    }
+                }
+                arg.push(ch);
+            }
+        } else {
+            while let Some(&ch) = chars.peek() {
+                if ch.is_ascii_whitespace() {
+                    break;
+                }
+                arg.push(ch);
+                chars.next();
+            }
+        }
+        args.push(arg);
     }
+    args
 }
 
 fn repl() {
     let mut interp = Interpreter::new("<stdin>");
-    let mut host = VibeHost;
+    interp.set_argv(alloc::vec![String::new()]);
+    let mut host = VibeHost::new();
     loop {
         let Ok(first) = system::read_line(">>> ") else {
             break;
@@ -104,6 +220,12 @@ fn repl() {
             }
             Ok(_) => {}
             Err(err) => {
+                if let Some(code) = err.exit_code {
+                    if !err.msg.is_empty() {
+                        system::write(&format!("{}\n", err.msg));
+                    }
+                    system::exit(code);
+                }
                 system::write(&format!("{}\n", err.format()));
             }
         }
@@ -157,7 +279,10 @@ fn main() {
     if let Some(request) = arguments.strip_prefix(abi::CHECK) {
         return check(request);
     }
-    let path = parse_path(&arguments);
+    let args = parse_args(&arguments);
+    let Some(path) = args.first().map(String::as_str) else {
+        return repl();
+    };
     if path.is_empty() {
         return repl();
     }
@@ -185,8 +310,15 @@ fn main() {
         Err(err) => fail_syntax(path, err.line, &err.msg),
     };
     let mut interp = Interpreter::new(path);
-    let mut host = VibeHost;
+    interp.set_argv(args.clone());
+    let mut host = VibeHost::new();
     if let Err(err) = interp.eval_module(&stmts, &mut host) {
+        if let Some(code) = err.exit_code {
+            if !err.msg.is_empty() {
+                system::write(&format!("{}\n", err.msg));
+            }
+            system::exit(code);
+        }
         system::write(&format!("{}\n", err.format()));
         system::report(&format!("{}\n{}", err.line, err.short_msg()));
         system::exit(1);

@@ -15,6 +15,13 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
    - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, funções (`def` com defaults e closures), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
    - Controlo de fluxo: `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `return`, list comprehensions e slicing.
    - Built-ins essenciais (`print`, `len`, `range`, `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `abs`, `min`, `max`, `sum`, `sorted`, `enumerate`, `zip`, `reversed`, `round`, `type`, `isinstance`, `input`, `open`) e métodos de `str`, `list` e `dict`.
+   - **Sistema de `import` real** (`import mod [as alias]`, `from mod import nome [as alias]`): carrega módulos `.py` locais da pasta do projeto e módulos nativos embutidos (`programs/python/stdlib.rs`):
+     - `json` (`loads`, `dumps`)
+     - `math` (`pi`, `e`, `sqrt`, `sin`, `cos`, `floor`, `ceil`, `fabs`, `pow`)
+     - `os` (`mkdir`, `os.path.join`, `os.path.exists`)
+     - `sys` (`argv`, `exit`)
+     - `time` (`time`, `sleep`)
+     - `http` (`http.serve(port, handler, max_requests=0)` sobre sockets nativos do vibeOS)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 
@@ -24,11 +31,12 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
    - `src/editor.rs` e `src/apps/editor.rs`: realce de sintaxe Python (comentários `#`, strings `'...'`/`"..."`, keywords), execução direta com `Correr` / `Ctrl+R`, e destaque visual em vermelho na linha com erro via `Checker`.
    - `src/shell.rs`: execução via `python exemplo.py`, `./exemplo.py` ou `exemplo.py`.
 
-3. **Exemplo incluído (`/exemplos/relatorio.py` + `/exemplos/dados.txt`)**:
-   - Lê `dados.txt` na pasta do projeto, calcula total, média, mínimo e máximo, imprime o resumo e guarda `/exemplos/resultado.txt`.
+3. **Exemplos incluídos**:
+   - `/exemplos/relatorio.py` + `/exemplos/dados.txt`: lê `dados.txt` na pasta do projeto, calcula total, média, mínimo e máximo, imprime o resumo e guarda `/exemplos/resultado.txt`.
+   - `/exemplos/servidor.py`: servidor HTTP/API JSON nativo em ~14 linhas (`import http, json, math`) a servir `/` e `/api` na porta `8000` (acessível no Navegador do vibeOS e no Mac em `http://localhost:8000`).
 
 4. **Teste repetível em QEMU (`tests/smoke_python.py`, `make smoke-python`)**:
-   - Valida execução no Terminal, escrita/atualização de ficheiro de saída, erros de sintaxe e execução com ficheiro e linha, interrupção de `while True: pass` com `Ctrl+C`, execução no Editor com `Ctrl+R` e destaque visual de erro na linha 2 no Editor.
+   - 27 verificações automáticas: Terminal, escrita/atualização de ficheiros, `import` multi-ficheiro (`util.py` + `json` + `math` + `os` + `sys`), servidor HTTP em Python respondendo JSON real ao Mac, erros de sintaxe/execução com ficheiro e linha, interrupção `Ctrl+C`, execução no Editor (`Ctrl+R`) e destaque visual de erro na linha 2.
 
 ## Como experimentar
 
@@ -58,5 +66,5 @@ Dentro do vibeOS:
 
 ## Limitações conhecidas (primeiro marco)
 
-- Não inclui `import` de módulos externos, `class` / herança, `pip`, NumPy ou biblioteca padrão completa do CPython.
+- Não inclui `class` / herança, `pip`, NumPy ou biblioteca padrão completa do CPython.
 - Depuração passo-a-passo (`Uma linha` / `Ctrl+P`) continua exclusiva de `.vibe`/`.s`.

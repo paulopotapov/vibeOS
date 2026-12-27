@@ -33,6 +33,12 @@ pub struct WithItem {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ImportItem {
+    pub name: String,
+    pub alias: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Name(String),
     Index { obj: Expr, index: Expr },
@@ -92,6 +98,11 @@ pub enum StmtKind {
     },
     Raise(Option<Expr>),
     Del(Vec<Target>),
+    Import(Vec<ImportItem>),
+    FromImport {
+        module: String,
+        items: Vec<ImportItem>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,6 +435,18 @@ impl<'a> Parser<'a> {
                 let targets = self.parse_del_targets()?;
                 Ok(Stmt { kind: StmtKind::Del(targets), line })
             }
+            TokenKind::Import => {
+                self.bump();
+                let items = self.parse_import_items()?;
+                Ok(Stmt { kind: StmtKind::Import(items), line })
+            }
+            TokenKind::From => {
+                self.bump();
+                let module = self.parse_dotted_name("module name")?;
+                self.expect(&TokenKind::Import, "'import'")?;
+                let items = self.parse_from_import_items()?;
+                Ok(Stmt { kind: StmtKind::FromImport { module, items }, line })
+            }
             _ => {
                 let first = self.parse_tuple_or_expr()?;
                 if let Some(op) = self.peek_aug_assign() {
@@ -690,6 +713,60 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(targets)
+    }
+
+    fn parse_dotted_name(&mut self, what: &str) -> Result<String, SyntaxError> {
+        let (mut name, _) = self.expect_name(what)?;
+        while self.eat(&TokenKind::Dot) {
+            let (part, _) = self.expect_name(what)?;
+            name.push('.');
+            name.push_str(&part);
+        }
+        Ok(name)
+    }
+
+    fn parse_import_items(&mut self) -> Result<Vec<ImportItem>, SyntaxError> {
+        let mut items = Vec::new();
+        loop {
+            let name = self.parse_dotted_name("module name")?;
+            let alias = if self.eat(&TokenKind::As) {
+                Some(self.expect_name("alias name")?.0)
+            } else {
+                None
+            };
+            items.push(ImportItem { name, alias });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    fn parse_from_import_items(&mut self) -> Result<Vec<ImportItem>, SyntaxError> {
+        let paren = self.eat(&TokenKind::LParen);
+        let mut items = Vec::new();
+        loop {
+            if paren && self.check(&TokenKind::RParen) {
+                break;
+            }
+            let (name, _) = self.expect_name("import name")?;
+            let alias = if self.eat(&TokenKind::As) {
+                Some(self.expect_name("alias name")?.0)
+            } else {
+                None
+            };
+            items.push(ImportItem { name, alias });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        if paren {
+            self.expect(&TokenKind::RParen, "')'")?;
+        }
+        if items.is_empty() {
+            return Err(SyntaxError::new(self.line(), "expected import name"));
+        }
+        Ok(items)
     }
 
     fn parse_target_list(&mut self) -> Result<Target, SyntaxError> {

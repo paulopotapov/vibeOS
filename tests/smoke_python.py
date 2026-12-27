@@ -1,9 +1,13 @@
 """O Python no vibeOS: no terminal e no Editor do ambiente de trabalho."""
 
+import json
 import re
+import socket
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 from vm import PROMPT, VM, Desktop, check
 
@@ -183,6 +187,99 @@ def terminal(qemu: str, image: str) -> None:
         alive = vm.run("echo vivo", timeout=10)
         check("shell continua responsiva apos Ctrl+C", alive == "vivo\n", alive)
 
+        # 6. Multi-ficheiro: import + json + math + os + sys
+        write_py(
+            vm,
+            "/proj/util.py",
+            "import math\n"
+            "\n"
+            "def hipotenusa(a, b):\n"
+            "    return math.sqrt(a * a + b * b)\n",
+        )
+        write_py(
+            vm,
+            "/proj/stats.py",
+            "import util\n"
+            "import json\n"
+            "import os\n"
+            "import sys\n"
+            "\n"
+            "nome = sys.argv[1]\n"
+            "h = util.hipotenusa(3, 4)\n"
+            'texto = json.dumps({"nome": nome, "h": h})\n'
+            "dados = json.loads(texto)\n"
+            'pasta = "saida_dir"\n'
+            "os.mkdir(pasta)\n"
+            "existe = os.path.exists(pasta)\n"
+            'print(dados["nome"], dados["h"], existe, texto)\n',
+        )
+        shell_run(vm, "cd /proj", next_prompt="vibeOS /proj> ")
+        out = shell_run(vm, "python stats.py teste", prompt="vibeOS /proj> ", timeout=30)
+        check(
+            "stats.py importa util/json/math/os/sys e cria pasta",
+            "teste 5.0 True" in out and '"nome": "teste"' in out and '"h": 5.0' in out,
+            out,
+        )
+        listing = shell_run(vm, "ls /proj", prompt="vibeOS /proj> ")
+        check("/proj/saida_dir criada via os.mkdir", "saida_dir" in listing, listing)
+        shell_run(vm, "cd /", next_prompt=PROMPT)
+
+        # 7. Exemplo /exemplos/servidor.py instalado por `examples`
+        ex_list = vm.run("ls /exemplos")
+        check("/exemplos/servidor.py instalado por examples", "servidor.py" in ex_list, ex_list)
+
+
+def server(qemu: str, image: str) -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        door = free.getsockname()[1]
+    extra = (
+        "-netdev",
+        f"user,id=net,hostfwd=tcp:127.0.0.1:{door}-:8000",
+        "-device",
+        "virtio-net-device,netdev=net",
+        "-global",
+        "virtio-mmio.force-legacy=false",
+    )
+    with VM(qemu, image, extra=extra) as vm:
+        check("servidor python encontra a placa de rede", "\nREDE OK\n" in vm.boot())
+        write_py(
+            vm,
+            "/srv.py",
+            "import http, json\n"
+            "\n"
+            "def handler(method, path):\n"
+            '    return (200, "application/json", json.dumps({"ok": True, "path": path}))\n'
+            "\n"
+            'print("PRONTO")\n'
+            "http.serve(8000, handler, max_requests=1)\n",
+        )
+        vm.send("python /srv.py\r")
+        vm.until("PRONTO\n", timeout=30)
+        question = vm.until("ao? ", timeout=10)
+        check("pergunta permissao para porta 8000 em /srv.py", "/srv.py quer atender quem ligar para a porta 8000." in question, question)
+        vm.send("s")
+
+        status = None
+        body = b""
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{door}/ola", timeout=10) as resp:
+                    status = resp.status
+                    body = resp.read()
+                break
+            except (ConnectionResetError, urllib.error.URLError):
+                time.sleep(0.05)
+        check("HTTP GET /ola devolve 200", status == 200, f"status={status!r}, body={body!r}")
+        payload = json.loads(body.decode())
+        check(
+            'HTTP GET /ola devolve JSON {"ok": true, "path": "/ola"}',
+            payload == {"ok": True, "path": "/ola"},
+            payload,
+        )
+        vm.until(PROMPT, timeout=15)
+        check("/srv.py termina e devolve o prompt", True)
+
 
 def editor(qemu: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as folder, Desktop(qemu, image, folder) as vm:
@@ -238,4 +335,5 @@ def editor(qemu: str, image: str) -> None:
 
 if __name__ == "__main__":
     terminal(sys.argv[1], sys.argv[2])
+    server(sys.argv[1], sys.argv[2])
     editor(sys.argv[1], sys.argv[2])
