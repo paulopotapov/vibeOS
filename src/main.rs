@@ -50,6 +50,7 @@ mod net;
 mod network;
 mod nic;
 mod notes;
+mod notifications;
 mod orders;
 mod paging;
 mod permissions;

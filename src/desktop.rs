@@ -23,7 +23,7 @@ use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
 use crate::wallpaper::{self, SCENES};
-use crate::{clock, film, files, fs, memory, picture_writer, settings, sound, virtio};
+use crate::{clock, film, files, fs, memory, notifications, picture_writer, settings, sound, virtio};
 
 /// As cores de tudo o que o sistema desenha.
 pub mod theme {
@@ -43,6 +43,15 @@ pub mod theme {
 }
 
 const BAR: i32 = 28;
+const RIGHT_INFO_W: i32 = 318;
+const NOTICES_W: i32 = 114;
+const VOLUME_W: i32 = 102;
+const BAR_GAP: i32 = 8;
+const NOTICES_PANEL_W: i32 = 420;
+const NOTICES_PAD: i32 = 12;
+const NOTICES_HEAD_H: i32 = 38;
+const NOTICES_ROW_H: i32 = 28;
+const NOTICES_MAX_ROWS: usize = 10;
 const TITLE_HEIGHT: i32 = 32;
 const SHADOW: i32 = 22;
 const ICON: i32 = 48;
@@ -235,6 +244,8 @@ struct Desktop {
     early: Option<(Vec<Event>, u64)>,
     /// O menu aberto.
     menu: Option<Menu<Action>>,
+    /// O painel do centro de notificações está aberto.
+    notices_open: bool,
     /// A janela que fica à frente das que se abrirem, e até quando.
     writer: Option<(WindowId, u64)>,
 }
@@ -248,8 +259,12 @@ const NOTICE_MS: u64 = 6_000;
 
 /// Mostra um aviso no canto do ecrã durante uns segundos.
 pub fn notify(content: core::fmt::Arguments<'_>) {
-    let _guard = IrqGuard::new();
-    unsafe { NOTICE = Text::new(content) };
+    let text = Text::new(content);
+    {
+        let _guard = IrqGuard::new();
+        unsafe { NOTICE = text };
+    }
+    notifications::push(clock::local(), text.as_str().to_string());
     signal();
 }
 
@@ -537,6 +552,7 @@ pub fn init() -> bool {
         pins: Vec::new(),
         early: None,
         menu: None,
+        notices_open: false,
         writer: None,
     });
     front.fill(bounds, 0);
@@ -603,6 +619,7 @@ extern "C" fn run(parts: usize) {
     apps::pinned::load();
     let mut letters = Glyphs::new();
     let mut last_second = 0;
+    let mut last_notices = notifications::count();
     // O que está por baixo do sinal de que se está a gravar, e onde.
     let mut mark: Option<(Canvas, Rect)> = None;
     loop {
@@ -641,11 +658,18 @@ extern "C" fn run(parts: usize) {
             wallpaper = new;
         }
         let second = clock::date();
+        let notices_count = notifications::count();
         let shown = with(|desktop| {
             desktop.bury_the_dead();
             desktop.update_notice();
             if second != last_second {
                 desktop.damage(Rect { h: BAR, ..desktop.bounds });
+            }
+            if notices_count != last_notices {
+                desktop.damage(desktop.notices_area());
+                if desktop.notices_open {
+                    desktop.damage(desktop.notices_panel_max_area().grow(SHADOW));
+                }
             }
             let mut photo = PHOTO.lock();
             if matches!(*photo, Photo::Wanted) {
@@ -681,6 +705,7 @@ extern "C" fn run(parts: usize) {
             area
         });
         last_second = second;
+        last_notices = notices_count;
         // Mostrar já sem prender as janelas: a placa pode demorar.
         if let Some(area) = shown {
             screen.show(area);
@@ -726,6 +751,7 @@ impl Desktop {
         self.grab = Grab::Nothing;
         self.landing = None;
         self.menu = None;
+        self.close_notices();
         self.table = table;
         // Sem trocar a ordem das que ficam juntas; a que se trouxe já era a última.
         self.windows.sort_by_key(|window| window.table == table);
@@ -792,6 +818,10 @@ impl Desktop {
             self.notice = new;
             if new.is_some() {
                 sound::chirp(WAVE_SINE, &[(880, 0, 120), (660, 120, 200)]);
+                self.damage(self.notices_area());
+                if self.notices_open {
+                    self.damage(self.notices_panel_max_area().grow(SHADOW));
+                }
             }
             self.damage(self.notice_area());
         }
@@ -896,8 +926,7 @@ impl Desktop {
                 return order;
             }
             Input::Wheel(steps) if self.volume_area().contains(self.pointer.0, self.pointer.1) => {
-                let (volume, _) = sound::volume();
-                self.set_volume(volume.saturating_add_signed(steps * 5), false);
+                self.adjust_volume(steps * 5);
             }
             Input::Wheel(steps) => {
                 let (x, y) = self.pointer;
@@ -924,9 +953,15 @@ impl Desktop {
     }
 
     fn key(&mut self, code: u16, down: bool) {
+        const ESCAPE: u16 = 1;
+        const N_KEY: u16 = 49;
         const F4: u16 = 62;
         const F12: u16 = 88;
         const PRINT_SCREEN: u16 = 99;
+        if down && code == ESCAPE && self.notices_open {
+            self.close_notices();
+            return;
+        }
         if matches!(code, F12 | PRINT_SCREEN) {
             if down && self.keyboard.shift {
                 scheduler::spawn("camara", camera, 0);
@@ -934,6 +969,24 @@ impl Desktop {
                 scheduler::spawn("fotografia", photographer, 0);
             }
             return;
+        }
+        if down && self.keyboard.alt && !self.keyboard.ctrl {
+            if code == N_KEY {
+                self.toggle_notices();
+                return;
+            }
+            let vol_up = matches!(code, 13 | 78)
+                || (self.keyboard.layout == Layout::Portuguese
+                    && ((code == 26 && !self.keyboard.shift) || (code == 11 && self.keyboard.shift)));
+            let vol_down = matches!(code, 12 | 53 | 74);
+            if vol_up {
+                self.adjust_volume(5);
+                return;
+            }
+            if vol_down {
+                self.adjust_volume(-5);
+                return;
+            }
         }
         let (up, left, right, below, m) = (103, 105, 106, 108, 50);
         if down && self.keyboard.alt && self.keyboard.ctrl && matches!(code, 105 | 106) {
@@ -1065,6 +1118,7 @@ impl Desktop {
             self.damage_menu();
             self.menu = None;
         }
+        self.close_notices();
         if !matches!(self.grab, Grab::Nothing) || self.bare().is_some() {
             return;
         }
@@ -1241,6 +1295,23 @@ impl Desktop {
 
     fn press(&mut self) -> Option<Order> {
         let (x, y) = self.pointer;
+        if self.notices_area().contains(x, y) {
+            self.toggle_notices();
+            return None;
+        }
+        if self.notices_open {
+            if self.notices_clear_button().contains(x, y) {
+                notifications::clear();
+                self.damage(self.notices_area());
+                self.damage(self.notices_panel_max_area().grow(SHADOW));
+                return None;
+            }
+            if self.notices_panel_area(notifications::count()).contains(x, y) {
+                return None;
+            }
+            self.close_notices();
+            return None;
+        }
         if self.logo().contains(x, y) {
             return self.search();
         }
@@ -1409,7 +1480,9 @@ impl Desktop {
         }
         self.draw_dock(front, glyphs);
         self.draw_bar(front, glyphs);
-        if let Some((text, _)) = &self.notice {
+        if self.notices_open {
+            self.draw_notices_panel(front, glyphs);
+        } else if let Some((text, _)) = &self.notice {
             let area = self.notice_area();
             front.rounded(area, 10, 0x3a2f1c, 255);
             front.rounded(Rect { w: 6, ..area }, 3, theme::WARNING, 255);
@@ -1429,10 +1502,53 @@ impl Desktop {
         Rect::new(0, 0, 76, BAR)
     }
 
-    /// O altifalante na barra. Vazio se não houver som.
+    /// O botão do centro de notificações na barra de cima.
+    fn notices_area(&self) -> Rect {
+        Rect::new(self.bounds.w - RIGHT_INFO_W - NOTICES_W, 0, NOTICES_W, BAR)
+    }
+
+    fn notices_panel_area(&self, shown: usize) -> Rect {
+        let rows = shown.min(NOTICES_MAX_ROWS).max(1) as i32;
+        let h = NOTICES_HEAD_H + rows * NOTICES_ROW_H + NOTICES_PAD;
+        Rect::new(self.bounds.w - NOTICES_PANEL_W - 12, BAR + 6, NOTICES_PANEL_W, h)
+    }
+
+    fn notices_panel_max_area(&self) -> Rect {
+        self.notices_panel_area(NOTICES_MAX_ROWS)
+    }
+
+    fn notices_clear_button(&self) -> Rect {
+        let panel = self.notices_panel_area(1);
+        Rect::new(panel.right() - NOTICES_PAD - 68, panel.y + 7, 68, 24)
+    }
+
+    fn toggle_notices(&mut self) {
+        self.notices_open = !self.notices_open;
+        if self.notices_open {
+            self.damage_menu();
+            self.menu = None;
+        }
+        self.damage(self.notices_area());
+        self.damage(self.notices_panel_max_area().grow(SHADOW));
+        if self.notice.is_some() {
+            self.damage(self.notice_area());
+        }
+    }
+
+    fn close_notices(&mut self) {
+        if self.notices_open {
+            self.notices_open = false;
+            self.damage(self.notices_area());
+            self.damage(self.notices_panel_max_area().grow(SHADOW));
+            if self.notice.is_some() {
+                self.damage(self.notice_area());
+            }
+        }
+    }
+
+    /// O controlo de volume na barra de cima, à esquerda dos avisos.
     fn volume_area(&self) -> Rect {
-        let width = if sound::is_working() { 66 } else { 0 };
-        Rect::new(self.bounds.w - 390, 0, width, BAR)
+        Rect::new(self.notices_area().x - BAR_GAP - VOLUME_W, 0, VOLUME_W, BAR)
     }
 
     /// Onde se diz que se está a gravar: carregar aqui para.
@@ -1440,10 +1556,15 @@ impl Desktop {
         Rect::new(self.bounds.w - 390 - 206, 0, 200, BAR)
     }
 
+    fn adjust_volume(&mut self, delta: i32) {
+        let (volume, _) = sound::volume();
+        self.set_volume(volume.saturating_add_signed(delta).min(100), false);
+    }
+
     fn set_volume(&mut self, volume: u32, muted: bool) {
-        sound::set_volume(volume, muted);
+        sound::set_volume(volume.min(100), muted);
         self.damage(self.volume_area());
-        if !muted {
+        if !muted && sound::is_working() {
             // Para se ouvir como ficou.
             sound::chirp(WAVE_SINE, &[(660, 0, 80)]);
         }
@@ -1451,12 +1572,12 @@ impl Desktop {
 
     fn draw_volume(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
         let area = self.volume_area();
-        if area.w == 0 {
-            return;
-        }
+        let pill = Rect::new(area.x, 3, area.w, BAR - 6);
         let (volume, muted) = sound::volume();
+        let bg = if muted { 0x2d2228 } else { 0x222633 };
+        front.rounded(pill, 11, bg, 255);
         let color = if muted { theme::DIM } else { theme::TEXT };
-        let (x, y) = (area.x + 6, area.y + BAR / 2);
+        let (x, y) = (area.x + 9, area.y + BAR / 2);
         front.fill(Rect::new(x, y - 2, 4, 5), color);
         for step in 0..5 {
             front.fill(Rect::new(x + 4 + step, y - 2 - step, 1, 5 + 2 * step), color);
@@ -1470,7 +1591,61 @@ impl Desktop {
                 front.fill(Rect::new(x + 12 + 3 * wave, y - half, 1, 2 * half + 1), color);
             }
         }
-        front.text(glyphs, x + 24, 6, &alloc::format!("{volume}"), Style::new(16, color));
+        let label = if muted { String::from("Mudo") } else { alloc::format!("Som {volume}%") };
+        front.text(glyphs, x + 24, 6, &label, Style::new(16, color));
+    }
+
+    fn draw_notices_pill(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
+        let area = self.notices_area();
+        let pill = Rect::new(area.x, 3, area.w, BAR - 6);
+        let count = notifications::count();
+        let label = alloc::format!("Avisos ({count})");
+        if count > 0 {
+            let bg = if self.notices_open { 0x5a4520 } else { 0x4a3a1d };
+            front.rounded(pill, 11, bg, 255);
+            front.circle(area.x + 11, BAR / 2, 3, theme::WARNING);
+            front.text(glyphs, area.x + 19, 6, &label, Style::new(16, theme::WARNING));
+        } else {
+            let bg = if self.notices_open { theme::BUTTON } else { 0x222633 };
+            front.rounded(pill, 11, bg, 255);
+            front.centered(glyphs, pill, &label, Style::new(16, theme::DIM));
+        }
+    }
+
+    fn draw_notices_panel(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
+        let items = notifications::list();
+        let total = items.len();
+        let panel = self.notices_panel_area(total);
+        front.shadow(panel, SHADOW, 120);
+        front.rounded(panel, 10, theme::PANEL, 248);
+        let head = alloc::format!("Avisos ({total})");
+        front.text(glyphs, panel.x + NOTICES_PAD, panel.y + 11, &head, Style::new(16, theme::TEXT).bold());
+        let clear = self.notices_clear_button();
+        front.rounded(clear, 6, if items.is_empty() { 0x2d3142 } else { theme::BUTTON }, 255);
+        front.centered(glyphs, clear, "Limpar", Style::new(16, if items.is_empty() { theme::DIM } else { theme::TEXT }));
+        front.fill(Rect::new(panel.x + NOTICES_PAD, panel.y + NOTICES_HEAD_H - 1, panel.w - 2 * NOTICES_PAD, 1), 0x3b4054);
+        if items.is_empty() {
+            front.text(glyphs, panel.x + NOTICES_PAD, panel.y + NOTICES_HEAD_H + 6, "Sem avisos", Style::new(16, theme::DIM));
+            return;
+        }
+        let max_chars = ((panel.w - 2 * NOTICES_PAD - 50) / 8).max(0) as usize;
+        for (row, notice) in items.iter().take(NOTICES_MAX_ROWS).enumerate() {
+            let y = panel.y + NOTICES_HEAD_H + row as i32 * NOTICES_ROW_H + 6;
+            let secs = notice.timestamp % 86_400;
+            let stamp = alloc::format!("{:02}:{:02}", secs / 3_600, secs / 60 % 60);
+            front.text(glyphs, panel.x + NOTICES_PAD, y, &stamp, Style::new(16, theme::DIM));
+            let text = if notice.text.chars().count() > max_chars && max_chars > 3 {
+                let mut short: String = notice.text.chars().take(max_chars - 3).collect();
+                short.push_str("...");
+                short
+            } else {
+                notice.text.chars().take(max_chars).collect()
+            };
+            front.text(glyphs, panel.x + NOTICES_PAD + 50, y, &text, Style::new(16, theme::TEXT));
+            if row + 1 < items.len().min(NOTICES_MAX_ROWS) {
+                front.fill(Rect::new(panel.x + NOTICES_PAD, y + NOTICES_ROW_H - 7, panel.w - 2 * NOTICES_PAD, 1), 0x323648);
+            }
+        }
     }
 
     fn draw_bar(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
@@ -1493,6 +1668,7 @@ impl Desktop {
         let usage = memory::usage();
         let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::local()));
         front.text(glyphs, self.bounds.w - style.width(&right) - 14, 6, &right, style);
+        self.draw_notices_pill(front, glyphs);
         self.draw_volume(front, glyphs);
     }
 
