@@ -12,7 +12,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
 
 1. **Interpretador Python 3 nativo** (`programs/python.rs`, `programs/python/lexer.rs`, `programs/python/parser.rs`, `programs/python/eval.rs`):
    - Blocos por indentação, comentários `#`, números exatos de linha em todos os tokens/AST, f-strings, strings simples/duplas/triplas/raw.
-   - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, funções (`def` com defaults e closures), **classes e orientação a objetos** (`class Nome(Base):`, `__init__`, `self`, herança, métodos ligados, atributos de instância/classe, `isinstance`, `__str__`/`__repr__`), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
+   - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, **`set`** (`set()`, `{1, 2}`, `|`, `&`, `-`, `.add`/`.remove`/`.discard`/`.union`/`.intersection`/`.difference`), funções (`def` com defaults e closures), **classes e orientação a objetos** (`class Nome(Base):`, `__init__`, `self`, herança, métodos ligados, atributos de instância/classe, `isinstance`, `__str__`/`__repr__`), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
    - Controlo de fluxo e expressões: `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `return`, `lambda`, `super()`, list e dict comprehensions, e slicing.
    - Built-ins essenciais (`print`, `len`, `range`, `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `abs`, `min`, `max`, `sum`, `sorted` com `key`/`reverse`, `map`, `filter`, `any`, `all`, `chr`, `ord`, `hex`, `bin`, `oct`, `divmod`, `pow`, `enumerate`, `zip`, `reversed`, `round`, `type`, `isinstance`, `input`, `open`) e métodos de `str`, `list` e `dict`.
    - **CLI completa**: `python ficheiro.py [args]`, `python -c "código" [args]`, `python --version` / `-V`, `python -` (lê de pipe `|`), e REPL interativo (`python`).
@@ -27,6 +27,8 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
      - `ui` (`ui.window(title, width, height)` com `.clear()`, `.rect()`, `.circle()`, `.line()`, `.text()`, `.show()`, `.wait(ms)` e `.close()` sobre janelas nativas do vibeOS)
      - `csv` (`reader`, `format_row`, `dumps`)
      - `re` (`search`, `match`, `findall`, `sub`)
+     - `datetime` (`now()`, `today()` ligados ao relógio local do vibeOS, serializáveis em `json.dumps`)
+     - `vibeos` (`date()`, `memory()`, `clipboard()`, `copy(text)` — acesso estruturado ao estado do OS)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 

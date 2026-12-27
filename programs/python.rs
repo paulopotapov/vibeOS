@@ -191,6 +191,39 @@ impl Host for VibeHost {
             *slot = None;
         }
     }
+
+    fn local_date(&mut self) -> (i32, u8, u8, u8, u8, u8) {
+        seconds_to_datetime(system::local(system::date()))
+    }
+
+    fn memory_free(&mut self) -> u64 {
+        system::memory_free() as u64
+    }
+
+    fn clipboard_get(&mut self) -> String {
+        system::clipboard()
+    }
+
+    fn clipboard_set(&mut self, text: &str) {
+        let _ = system::copy(text);
+    }
+}
+
+fn seconds_to_datetime(secs: u64) -> (i32, u8, u8, u8, u8, u8) {
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let days = days + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = era * 400 + year + u64::from(month <= 2);
+    let hour = rem / 3_600;
+    let minute = (rem / 60) % 60;
+    let second = rem % 60;
+    (year as i32, month as u8, day as u8, hour as u8, minute as u8, second as u8)
 }
 
 fn describe_ui_error(code: i64) -> &'static str {

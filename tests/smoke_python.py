@@ -464,6 +464,97 @@ def terminal(qemu: str, image: str) -> None:
             out,
         )
 
+        # 12. Native set, datetime e vibeos
+        write_py(
+            vm,
+            "/proj/extra.py",
+            "import datetime\n"
+            "import json\n"
+            "import re\n"
+            "import vibeos\n"
+            "\n"
+            "# set literals, constructor, empty dict vs empty set\n"
+            "assert isinstance({}, dict)\n"
+            "s0 = set()\n"
+            "assert isinstance(s0, set) and not isinstance(s0, dict)\n"
+            "assert len(s0) == 0 and not s0 and repr(s0) == 'set()'\n"
+            "s = {1, 2, 2, 3}\n"
+            "assert len(s) == 3 and bool(s) is True\n"
+            "assert s == {3, 1, 2} and s != {1, 2}\n"
+            "assert repr({42}) == '{42}'\n"
+            "assert 2 in s and 9 not in s\n"
+            "assert sorted(list(s)) == [1, 2, 3]\n"
+            "assert sum([x for x in s]) == 6\n"
+            "assert set([1, 2, 2, 3]) == s\n"
+            "assert set((4, 5, 4)) == {4, 5}\n"
+            "assert {1, 2} | {2, 3} == {1, 2, 3}\n"
+            "assert {1, 2} & {2, 3} == {2}\n"
+            "assert {1, 2, 3} - {2} == {1, 3}\n"
+            "assert {1} | {2, 3} & {3, 4} == {1, 3}\n"
+            "s.add(4)\n"
+            "s.add(2)\n"
+            "assert s == {1, 2, 3, 4}\n"
+            "s.discard(99)\n"
+            "s.discard(4)\n"
+            "assert s == {1, 2, 3}\n"
+            "s.remove(2)\n"
+            "assert s == {1, 3}\n"
+            "try:\n"
+            "    s.remove(2)\n"
+            "    assert False\n"
+            "except KeyError:\n"
+            "    pass\n"
+            "try:\n"
+            "    s.add([1])\n"
+            "    assert False\n"
+            "except TypeError:\n"
+            "    pass\n"
+            "try:\n"
+            "    _ = {[1]}\n"
+            "    assert False\n"
+            "except TypeError:\n"
+            "    pass\n"
+            "c = s.copy()\n"
+            "c.clear()\n"
+            "assert len(c) == 0 and s == {1, 3}\n"
+            "assert s.union([3, 4]) == {1, 3, 4}\n"
+            "assert s.intersection([3, 4]) == {3}\n"
+            "assert s.difference([1]) == {3}\n"
+            "total = 0\n"
+            "for x in s:\n"
+            "    total += x\n"
+            "assert total == 4\n"
+            "\n"
+            "# datetime\n"
+            "now = datetime.now()\n"
+            "today = datetime.today()\n"
+            "for k in ('year', 'month', 'day', 'hour', 'minute', 'second'):\n"
+            "    assert isinstance(now[k], int)\n"
+            "assert now['year'] >= 1970\n"
+            "assert 1 <= now['month'] <= 12 and 1 <= now['day'] <= 31\n"
+            "assert 0 <= now['hour'] <= 23 and 0 <= now['minute'] <= 59 and 0 <= now['second'] <= 59\n"
+            "assert re.match(r'^\\d\\d\\d\\d-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d$', now['iso']) is not None\n"
+            "assert re.match(r'^\\d\\d\\d\\d-\\d\\d-\\d\\d$', today) is not None\n"
+            "assert json.loads(json.dumps(now)) == now\n"
+            "\n"
+            "# vibeos\n"
+            "d = vibeos.date()\n"
+            "assert d['year'] == now['year'] and d['month'] == now['month']\n"
+            "assert re.match(r'^\\d\\d\\d\\d-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d$', d['iso']) is not None\n"
+            "mem = vibeos.memory()\n"
+            "assert isinstance(mem, int) and mem > 0\n"
+            "# COPY/PASTE are gated to UI gestures in the kernel, so CLI calls return None / '' safely.\n"
+            "assert vibeos.copy('ola') is None\n"
+            "assert isinstance(vibeos.clipboard(), str)\n"
+            "print('EXTRA_OK')\n",
+        )
+        out = vm.run("python /proj/extra.py", timeout=30)
+        check(
+            "extra.py testa set, datetime e vibeos",
+            "EXTRA_OK\n" == out,
+            out,
+        )
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:

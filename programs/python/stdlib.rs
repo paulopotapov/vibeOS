@@ -64,6 +64,14 @@ pub enum StdlibFn {
     RandomShuffle,
     // ui
     UiWindow,
+    // datetime
+    DatetimeNow,
+    DatetimeToday,
+    // vibeos
+    VibeosDate,
+    VibeosMemory,
+    VibeosClipboard,
+    VibeosCopy,
 }
 
 impl StdlibFn {
@@ -102,6 +110,12 @@ impl StdlibFn {
             StdlibFn::RandomChoice => "choice",
             StdlibFn::RandomShuffle => "shuffle",
             StdlibFn::UiWindow => "window",
+            StdlibFn::DatetimeNow => "now",
+            StdlibFn::DatetimeToday => "today",
+            StdlibFn::VibeosDate => "date",
+            StdlibFn::VibeosMemory => "memory",
+            StdlibFn::VibeosClipboard => "clipboard",
+            StdlibFn::VibeosCopy => "copy",
         }
     }
 }
@@ -171,6 +185,16 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
             }
             "ui" => {
                 s.set_local("window", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::UiWindow)));
+            }
+            "datetime" => {
+                s.set_local("now", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DatetimeNow)));
+                s.set_local("today", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DatetimeToday)));
+            }
+            "vibeos" => {
+                s.set_local("date", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosDate)));
+                s.set_local("memory", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosMemory)));
+                s.set_local("clipboard", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosClipboard)));
+                s.set_local("copy", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosCopy)));
             }
             _ => return None,
         }
@@ -584,7 +608,55 @@ pub fn call_stdlib(
                 closed: false,
             }))))
         }
+        StdlibFn::DatetimeNow => {
+            no_kwargs("now", &kwargs, path, line)?;
+            expect_arity("now", &args, 0, 0, path, line)?;
+            Ok(date_dict(host))
+        }
+        StdlibFn::DatetimeToday => {
+            no_kwargs("today", &kwargs, path, line)?;
+            expect_arity("today", &args, 0, 0, path, line)?;
+            let (year, month, day, _, _, _) = host.local_date();
+            Ok(Value::Str(format!("{year:04}-{month:02}-{day:02}")))
+        }
+        StdlibFn::VibeosDate => {
+            no_kwargs("date", &kwargs, path, line)?;
+            expect_arity("date", &args, 0, 0, path, line)?;
+            Ok(date_dict(host))
+        }
+        StdlibFn::VibeosMemory => {
+            no_kwargs("memory", &kwargs, path, line)?;
+            expect_arity("memory", &args, 0, 0, path, line)?;
+            let free = i64::try_from(host.memory_free()).unwrap_or(i64::MAX);
+            Ok(Value::Int(free))
+        }
+        StdlibFn::VibeosClipboard => {
+            no_kwargs("clipboard", &kwargs, path, line)?;
+            expect_arity("clipboard", &args, 0, 0, path, line)?;
+            Ok(Value::Str(host.clipboard_get()))
+        }
+        StdlibFn::VibeosCopy => {
+            no_kwargs("copy", &kwargs, path, line)?;
+            expect_arity("copy", &args, 1, 1, path, line)?;
+            let text = need_str("copy", &args[0], path, line)?;
+            host.clipboard_set(text);
+            Ok(Value::None)
+        }
     }
+}
+
+fn date_dict(host: &mut dyn Host) -> Value {
+    let (year, month, day, hour, minute, second) = host.local_date();
+    let iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
+    Value::Dict(Rc::new(RefCell::new(vec![
+        (Value::Str("year".to_string()), Value::Int(year as i64)),
+        (Value::Str("month".to_string()), Value::Int(month as i64)),
+        (Value::Str("day".to_string()), Value::Int(day as i64)),
+        (Value::Str("hour".to_string()), Value::Int(hour as i64)),
+        (Value::Str("minute".to_string()), Value::Int(minute as i64)),
+        (Value::Str("second".to_string()), Value::Int(second as i64)),
+        (Value::Str("iso".to_string()), Value::Str(iso)),
+    ])))
 }
 
 fn rand_below(host: &mut dyn Host, bound: u128) -> u128 {

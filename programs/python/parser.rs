@@ -126,6 +126,8 @@ pub enum BinOp {
     FloorDiv,
     Mod,
     Pow,
+    BitOr,
+    BitAnd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +185,7 @@ pub enum ExprKind {
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
+    Set(Vec<Expr>),
     ListComp {
         elt: Box<Expr>,
         clauses: Vec<CompClause>,
@@ -980,7 +983,7 @@ impl<'a> Parser<'a> {
 
     fn parse_compare(&mut self) -> Result<Expr, SyntaxError> {
         let line = self.line();
-        let left = self.parse_add()?;
+        let left = self.parse_bitor()?;
         let mut ops = Vec::new();
         loop {
             let op = match self.peek_kind() {
@@ -1027,7 +1030,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => break,
             };
-            let right = self.parse_add()?;
+            let right = self.parse_bitor()?;
             ops.push((op, right));
         }
         if ops.is_empty() {
@@ -1038,6 +1041,40 @@ impl<'a> Parser<'a> {
                 line,
             })
         }
+    }
+
+    fn parse_bitor(&mut self) -> Result<Expr, SyntaxError> {
+        let mut left = self.parse_bitand()?;
+        while self.check(&TokenKind::Pipe) {
+            let line = self.bump().line;
+            let right = self.parse_bitand()?;
+            left = Expr {
+                kind: ExprKind::Binary {
+                    left: Box::new(left),
+                    op: BinOp::BitOr,
+                    right: Box::new(right),
+                },
+                line,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_bitand(&mut self) -> Result<Expr, SyntaxError> {
+        let mut left = self.parse_add()?;
+        while self.check(&TokenKind::Amp) {
+            let line = self.bump().line;
+            let right = self.parse_add()?;
+            left = Expr {
+                kind: ExprKind::Binary {
+                    left: Box::new(left),
+                    op: BinOp::BitAnd,
+                    right: Box::new(right),
+                },
+                line,
+            };
+        }
+        Ok(left)
     }
 
     fn parse_add(&mut self) -> Result<Expr, SyntaxError> {
@@ -1397,22 +1434,32 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::RBrace) {
             return Ok(Expr { kind: ExprKind::Dict(Vec::new()), line });
         }
-        let first_key = self.parse_expr()?;
-        self.expect(&TokenKind::Colon, "':'")?;
+        let first = self.parse_expr()?;
+        if !self.eat(&TokenKind::Colon) {
+            let mut items = vec![first];
+            while self.eat(&TokenKind::Comma) {
+                if self.check(&TokenKind::RBrace) {
+                    break;
+                }
+                items.push(self.parse_expr()?);
+            }
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            return Ok(Expr { kind: ExprKind::Set(items), line });
+        }
         let first_val = self.parse_expr()?;
         if self.check(&TokenKind::For) {
             let clauses = self.parse_comp_clauses()?;
             self.expect(&TokenKind::RBrace, "'}'")?;
             return Ok(Expr {
                 kind: ExprKind::DictComp {
-                    key: Box::new(first_key),
+                    key: Box::new(first),
                     value: Box::new(first_val),
                     clauses,
                 },
                 line,
             });
         }
-        let mut entries = vec![(first_key, first_val)];
+        let mut entries = vec![(first, first_val)];
         while self.eat(&TokenKind::Comma) {
             if self.check(&TokenKind::RBrace) {
                 break;

@@ -76,6 +76,8 @@ pub enum TokenKind {
     DoubleSlash,
     Percent,
     DoubleStar,
+    Pipe,
+    Amp,
     Eq,
     PlusEq,
     MinusEq,
@@ -424,6 +426,14 @@ impl<'a> Lexer<'a> {
                         TokenKind::Percent
                     };
                     self.push(kind, tok_line);
+                }
+                b'|' => {
+                    self.pos += 1;
+                    self.push(TokenKind::Pipe, tok_line);
+                }
+                b'&' => {
+                    self.pos += 1;
+                    self.push(TokenKind::Amp, tok_line);
                 }
                 b'=' => {
                     self.pos += 1;

@@ -77,6 +77,16 @@ pub trait Host {
         UiEvent::Timeout
     }
     fn ui_close(&mut self, _win: u64) {}
+    fn local_date(&mut self) -> (i32, u8, u8, u8, u8, u8) {
+        (1970, 1, 1, 0, 0, 0)
+    }
+    fn memory_free(&mut self) -> u64 {
+        0
+    }
+    fn clipboard_get(&mut self) -> String {
+        String::new()
+    }
+    fn clipboard_set(&mut self, _text: &str) {}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +165,7 @@ pub enum TypeKind {
     List,
     Tuple,
     Dict,
+    Set,
     Range,
     Function,
     Super,
@@ -177,6 +188,7 @@ impl TypeKind {
             TypeKind::List => "list",
             TypeKind::Tuple => "tuple",
             TypeKind::Dict => "dict",
+            TypeKind::Set => "set",
             TypeKind::Range => "range",
             TypeKind::Function => "function",
             TypeKind::Super => "super",
@@ -201,6 +213,7 @@ pub enum BuiltinFn {
     Bool,
     List,
     Dict,
+    Set,
     Tuple,
     Abs,
     Min,
@@ -351,6 +364,7 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Tuple(Vec<Value>),
     Dict(Rc<RefCell<Vec<(Value, Value)>>>),
+    Set(Rc<RefCell<Vec<Value>>>),
     Range { start: i64, stop: i64, step: i64 },
     Function(Rc<Function>),
     Builtin(BuiltinFn),
@@ -377,6 +391,7 @@ impl Value {
             Value::List(_) => TypeKind::List,
             Value::Tuple(_) => TypeKind::Tuple,
             Value::Dict(_) => TypeKind::Dict,
+            Value::Set(_) => TypeKind::Set,
             Value::Range { .. } => TypeKind::Range,
             Value::Function(_)
             | Value::Builtin(_)
@@ -411,6 +426,7 @@ impl Value {
             Value::List(xs) => !xs.borrow().is_empty(),
             Value::Tuple(xs) => !xs.is_empty(),
             Value::Dict(d) => !d.borrow().is_empty(),
+            Value::Set(s) => !s.borrow().is_empty(),
             Value::Range { start, stop, step } => range_len(*start, *stop, *step) > 0,
             _ => true,
         }
@@ -418,7 +434,7 @@ impl Value {
 
     fn is_hashable(&self) -> bool {
         match self {
-            Value::List(_) | Value::Dict(_) => false,
+            Value::List(_) | Value::Dict(_) | Value::Set(_) => false,
             Value::Tuple(xs) => xs.iter().all(Value::is_hashable),
             _ => true,
         }
@@ -523,6 +539,7 @@ impl Interpreter {
             g.set_local("bool", Value::Builtin(BuiltinFn::Bool));
             g.set_local("list", Value::Builtin(BuiltinFn::List));
             g.set_local("dict", Value::Builtin(BuiltinFn::Dict));
+            g.set_local("set", Value::Builtin(BuiltinFn::Set));
             g.set_local("tuple", Value::Builtin(BuiltinFn::Tuple));
             g.set_local("abs", Value::Builtin(BuiltinFn::Abs));
             g.set_local("min", Value::Builtin(BuiltinFn::Min));
@@ -1448,6 +1465,15 @@ impl Interpreter {
                 }
                 Ok(Value::Dict(Rc::new(RefCell::new(map))))
             }
+            ExprKind::Set(items) => {
+                let mut out: Vec<Value> = Vec::with_capacity(items.len());
+                for item in items {
+                    let val = self.eval_expr(item, env, host)?;
+                    ensure_hashable(&val, &self.path, item.line)?;
+                    set_add(&mut out, val);
+                }
+                Ok(Value::Set(Rc::new(RefCell::new(out))))
+            }
             ExprKind::ListComp { elt, clauses } => {
                 let comp_env = Scope::new(Some(env.clone()));
                 let mut out = Vec::new();
@@ -1683,6 +1709,14 @@ impl Interpreter {
                 receiver: Box::new(receiver),
                 name: name.to_string(),
             }),
+            (
+                Value::Set(_),
+                "add" | "remove" | "discard" | "clear" | "copy" | "union" | "intersection"
+                | "difference",
+            ) => Ok(Value::BuiltinMethod {
+                receiver: Box::new(receiver),
+                name: name.to_string(),
+            }),
             (Value::File(_), "read" | "readlines" | "readline" | "write" | "close" | "flush") => {
                 Ok(Value::BuiltinMethod {
                     receiver: Box::new(receiver),
@@ -1808,19 +1842,62 @@ impl Interpreter {
                     },
                 },
             },
-            BinOp::Sub => match (as_int_or_bool(&l), as_int_or_bool(&r)) {
-                (Some(x), Some(y)) => x
-                    .checked_sub(y)
-                    .map(Value::Int)
-                    .ok_or_else(|| self.err(line, "OverflowError", "integer overflow")),
-                _ => match (as_float(&l), as_float(&r)) {
-                    (Some(x), Some(y)) => Ok(Value::Float(x - y)),
-                    _ => Err(self.err(
-                        line,
-                        "TypeError",
-                        format!("unsupported operand type(s) for -: '{}' and '{}'", l.type_name(), r.type_name()),
-                    )),
+            BinOp::Sub => match (&l, &r) {
+                (Value::Set(a), Value::Set(b)) => {
+                    let rhs = b.borrow();
+                    let out: Vec<Value> = a
+                        .borrow()
+                        .iter()
+                        .filter(|v| !rhs.iter().any(|x| values_equal(v, x)))
+                        .cloned()
+                        .collect();
+                    Ok(Value::Set(Rc::new(RefCell::new(out))))
+                }
+                _ => match (as_int_or_bool(&l), as_int_or_bool(&r)) {
+                    (Some(x), Some(y)) => x
+                        .checked_sub(y)
+                        .map(Value::Int)
+                        .ok_or_else(|| self.err(line, "OverflowError", "integer overflow")),
+                    _ => match (as_float(&l), as_float(&r)) {
+                        (Some(x), Some(y)) => Ok(Value::Float(x - y)),
+                        _ => Err(self.err(
+                            line,
+                            "TypeError",
+                            format!("unsupported operand type(s) for -: '{}' and '{}'", l.type_name(), r.type_name()),
+                        )),
+                    },
                 },
+            },
+            BinOp::BitOr => match (&l, &r) {
+                (Value::Set(a), Value::Set(b)) => {
+                    let mut out = a.borrow().clone();
+                    for v in b.borrow().iter() {
+                        set_add(&mut out, v.clone());
+                    }
+                    Ok(Value::Set(Rc::new(RefCell::new(out))))
+                }
+                _ => Err(self.err(
+                    line,
+                    "TypeError",
+                    format!("unsupported operand type(s) for |: '{}' and '{}'", l.type_name(), r.type_name()),
+                )),
+            },
+            BinOp::BitAnd => match (&l, &r) {
+                (Value::Set(a), Value::Set(b)) => {
+                    let rhs = b.borrow();
+                    let out: Vec<Value> = a
+                        .borrow()
+                        .iter()
+                        .filter(|v| rhs.iter().any(|x| values_equal(v, x)))
+                        .cloned()
+                        .collect();
+                    Ok(Value::Set(Rc::new(RefCell::new(out))))
+                }
+                _ => Err(self.err(
+                    line,
+                    "TypeError",
+                    format!("unsupported operand type(s) for &: '{}' and '{}'", l.type_name(), r.type_name()),
+                )),
             },
             BinOp::Mul => match (&l, &r) {
                 (Value::Str(s), n) | (n, Value::Str(s)) => {
@@ -2029,6 +2106,10 @@ impl Interpreter {
                 ensure_hashable(needle, &self.path, line)?;
                 Ok(d.borrow().iter().any(|(k, _)| values_equal(k, needle)))
             }
+            Value::Set(s) => {
+                ensure_hashable(needle, &self.path, line)?;
+                Ok(s.borrow().iter().any(|v| values_equal(v, needle)))
+            }
             Value::Range { start, stop, step } => {
                 let Some(n) = as_int_or_bool(needle) else { return Ok(false) };
                 if *step > 0 {
@@ -2168,6 +2249,7 @@ impl Interpreter {
             Value::Tuple(xs) => Ok(xs.clone()),
             Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
             Value::Dict(d) => Ok(d.borrow().iter().map(|(k, _)| k.clone()).collect()),
+            Value::Set(s) => Ok(s.borrow().clone()),
             Value::Range { start, stop, step } => Ok(range_values(*start, *stop, *step)),
             Value::File(f) => {
                 let mut file = f.borrow_mut();
@@ -2273,6 +2355,7 @@ impl Interpreter {
             TypeKind::List => BuiltinFn::List,
             TypeKind::Tuple => BuiltinFn::Tuple,
             TypeKind::Dict => BuiltinFn::Dict,
+            TypeKind::Set => BuiltinFn::Set,
             _ => {
                 return Err(self.err(
                     line,
@@ -2417,6 +2500,7 @@ impl Interpreter {
                     Value::List(xs) => xs.borrow().len(),
                     Value::Tuple(xs) => xs.len(),
                     Value::Dict(d) => d.borrow().len(),
+                    Value::Set(s) => s.borrow().len(),
                     Value::Range { start, stop, step } => range_len(*start, *stop, *step),
                     other => return Err(self.err(line, "TypeError", format!("object of type '{}' has no len()", other.type_name()))),
                 };
@@ -2749,6 +2833,19 @@ impl Interpreter {
                 }
                 Ok(Value::Dict(Rc::new(RefCell::new(map))))
             }
+            BuiltinFn::Set => {
+                no_kwargs("set", &kwargs, &self.path, line)?;
+                expect_arity("set", &args, 0, 1, &self.path, line)?;
+                let mut out: Vec<Value> = Vec::new();
+                if let Some(arg) = args.first() {
+                    let items = self.to_iter_vec(arg, host, line)?;
+                    for item in items {
+                        ensure_hashable(&item, &self.path, line)?;
+                        set_add(&mut out, item);
+                    }
+                }
+                Ok(Value::Set(Rc::new(RefCell::new(out))))
+            }
             BuiltinFn::Abs => {
                 no_kwargs("abs", &kwargs, &self.path, line)?;
                 expect_arity("abs", &args, 1, 1, &self.path, line)?;
@@ -3042,6 +3139,7 @@ impl Interpreter {
             Value::Str(s) => self.call_str_method(&s, name, args, kwargs, line),
             Value::List(xs) => self.call_list_method(&xs, name, args, kwargs, host, line),
             Value::Dict(d) => self.call_dict_method(&d, name, args, kwargs, host, line),
+            Value::Set(s) => self.call_set_method(&s, name, args, kwargs, host, line),
             Value::File(f) => self.call_file_method(&f, name, args, kwargs, host, line),
             Value::Window(w) => stdlib::call_window_method(self, &w, name, args, kwargs, host, line),
             other => Err(self.err(line, "AttributeError", format!("'{}' object has no attribute '{name}'", other.type_name()))),
@@ -3134,6 +3232,7 @@ impl Interpreter {
                     Value::Tuple(xs) => xs.clone(),
                     Value::Str(t) => t.chars().map(|c| Value::Str(c.to_string())).collect(),
                     Value::Dict(d) => d.borrow().iter().map(|(k, _)| k.clone()).collect(),
+                    Value::Set(s) => s.borrow().clone(),
                     Value::Range { start, stop, step } => range_values(*start, *stop, *step),
                     other => return Err(self.err(line, "TypeError", format!("can only join an iterable, not {}", other.type_name()))),
                 };
@@ -3384,6 +3483,89 @@ impl Interpreter {
                 Ok(Value::None)
             }
             _ => Err(self.err(line, "AttributeError", format!("'dict' object has no attribute '{name}'"))),
+        }
+    }
+
+    fn call_set_method(
+        &mut self,
+        s: &Rc<RefCell<Vec<Value>>>,
+        name: &str,
+        args: Vec<Value>,
+        kwargs: Vec<(String, Value)>,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<Value> {
+        no_kwargs(name, &kwargs, &self.path, line)?;
+        match name {
+            "add" => {
+                expect_arity("add", &args, 1, 1, &self.path, line)?;
+                ensure_hashable(&args[0], &self.path, line)?;
+                set_add(&mut s.borrow_mut(), args[0].clone());
+                Ok(Value::None)
+            }
+            "remove" => {
+                expect_arity("remove", &args, 1, 1, &self.path, line)?;
+                ensure_hashable(&args[0], &self.path, line)?;
+                let mut set = s.borrow_mut();
+                if let Some(pos) = set.iter().position(|v| values_equal(v, &args[0])) {
+                    set.remove(pos);
+                    Ok(Value::None)
+                } else {
+                    Err(self.err(line, "KeyError", value_repr(&args[0])))
+                }
+            }
+            "discard" => {
+                expect_arity("discard", &args, 1, 1, &self.path, line)?;
+                ensure_hashable(&args[0], &self.path, line)?;
+                let mut set = s.borrow_mut();
+                if let Some(pos) = set.iter().position(|v| values_equal(v, &args[0])) {
+                    set.remove(pos);
+                }
+                Ok(Value::None)
+            }
+            "clear" => {
+                expect_arity("clear", &args, 0, 0, &self.path, line)?;
+                s.borrow_mut().clear();
+                Ok(Value::None)
+            }
+            "copy" => {
+                expect_arity("copy", &args, 0, 0, &self.path, line)?;
+                Ok(Value::Set(Rc::new(RefCell::new(s.borrow().clone()))))
+            }
+            "union" => {
+                let mut out = s.borrow().clone();
+                for arg in &args {
+                    let items = self.to_iter_vec(arg, host, line)?;
+                    for item in items {
+                        ensure_hashable(&item, &self.path, line)?;
+                        set_add(&mut out, item);
+                    }
+                }
+                Ok(Value::Set(Rc::new(RefCell::new(out))))
+            }
+            "intersection" => {
+                let mut out = s.borrow().clone();
+                for arg in &args {
+                    let items = self.to_iter_vec(arg, host, line)?;
+                    for item in &items {
+                        ensure_hashable(item, &self.path, line)?;
+                    }
+                    out.retain(|v| items.iter().any(|x| values_equal(v, x)));
+                }
+                Ok(Value::Set(Rc::new(RefCell::new(out))))
+            }
+            "difference" => {
+                let mut out = s.borrow().clone();
+                for arg in &args {
+                    let items = self.to_iter_vec(arg, host, line)?;
+                    for item in &items {
+                        ensure_hashable(item, &self.path, line)?;
+                    }
+                    out.retain(|v| !items.iter().any(|x| values_equal(v, x)));
+                }
+                Ok(Value::Set(Rc::new(RefCell::new(out))))
+            }
+            _ => Err(self.err(line, "AttributeError", format!("'set' object has no attribute '{name}'"))),
         }
     }
 
@@ -3666,6 +3848,18 @@ impl Interpreter {
                 }
                 Ok(format!("{{{}}}", parts.join(", ")))
             }
+            Value::Set(s) => {
+                let items = s.borrow().clone();
+                if items.is_empty() {
+                    Ok("set()".to_string())
+                } else {
+                    let mut parts = Vec::with_capacity(items.len());
+                    for item in &items {
+                        parts.push(self.value_repr_eval(item, host, line)?);
+                    }
+                    Ok(format!("{{{}}}", parts.join(", ")))
+                }
+            }
             other => Ok(value_repr(other)),
         }
     }
@@ -3909,6 +4103,12 @@ pub(crate) fn dict_set(map: &mut Vec<(Value, Value)>, key: Value, val: Value) {
     }
 }
 
+fn set_add(set: &mut Vec<Value>, val: Value) {
+    if !set.iter().any(|existing| values_equal(existing, &val)) {
+        set.push(val);
+    }
+}
+
 fn values_identical(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::None, Value::None) => true,
@@ -3918,6 +4118,7 @@ fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
         (Value::Dict(x), Value::Dict(y)) => Rc::ptr_eq(x, y),
+        (Value::Set(x), Value::Set(y)) => Rc::ptr_eq(x, y),
         (Value::Function(x), Value::Function(y)) => Rc::ptr_eq(x, y),
         (Value::Class(x), Value::Class(y)) => Rc::ptr_eq(x, y),
         (Value::Instance(x), Value::Instance(y)) => Rc::ptr_eq(x, y),
@@ -3955,6 +4156,13 @@ fn values_equal(a: &Value, b: &Value) -> bool {
                         .find(|(yk, _)| values_equal(k, yk))
                         .is_some_and(|(_, yv)| values_equal(v, yv))
                 })
+        }
+        (Value::Set(x), Value::Set(y)) => {
+            if Rc::ptr_eq(x, y) {
+                return true;
+            }
+            let (xa, yb) = (x.borrow(), y.borrow());
+            xa.len() == yb.len() && xa.iter().all(|v| yb.iter().any(|w| values_equal(v, w)))
         }
         (Value::Range { start: s1, stop: e1, step: t1 }, Value::Range { start: s2, stop: e2, step: t2 }) => {
             let l1 = range_len(*s1, *e1, *t1);
@@ -4066,6 +4274,7 @@ fn is_instance(obj: &Value, cls: &Value, path: &str, line: usize) -> EvalResult<
                 BuiltinFn::List => TypeKind::List,
                 BuiltinFn::Tuple => TypeKind::Tuple,
                 BuiltinFn::Dict => TypeKind::Dict,
+                BuiltinFn::Set => TypeKind::Set,
                 BuiltinFn::Range => TypeKind::Range,
                 BuiltinFn::Exc(name) => {
                     if let Value::Exception { kind, .. } = obj {
@@ -4253,6 +4462,15 @@ pub fn value_repr(val: &Value) -> String {
                 .map(|(k, v)| format!("{}: {}", value_repr(k), value_repr(v)))
                 .collect();
             format!("{{{}}}", parts.join(", "))
+        }
+        Value::Set(s) => {
+            let items = s.borrow();
+            if items.is_empty() {
+                "set()".to_string()
+            } else {
+                let parts: Vec<String> = items.iter().map(value_repr).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
         }
         Value::Range { start, stop, step } => {
             if *step == 1 {
