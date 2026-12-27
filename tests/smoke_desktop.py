@@ -16,7 +16,7 @@ TEXT = 0xE6E8F0
 FIRST_LINE = 48
 # A largura, medida assim, do Terminal que se abre para correr um programa.
 TERMINAL_WIDTH = 495
-APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, NOTES, PAINT, MUSIC, SNAKE, TASKS, SETTINGS = range(12)
+APPS = FILES, INTERNET, EDITOR, TERMINAL, CALCULATOR, SHEET, NOTES, PAINT, MUSIC, SNAKE, TASKS, SETTINGS, PROJECTS = range(13)
 
 
 def eventually(what: str, test, timeout: float = 5) -> None:

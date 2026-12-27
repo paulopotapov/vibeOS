@@ -1,0 +1,21 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Projeto Live: compilar React",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "build"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Projeto Live: servir no Mac para o vibeOS",
+      "type": "process",
+      "command": "npm",
+      "args": ["run", "preview"],
+      "dependsOn": "Projeto Live: compilar React",
+      "problemMatcher": []
+    }
+  ]
+}

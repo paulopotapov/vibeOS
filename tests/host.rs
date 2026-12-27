@@ -4,6 +4,8 @@
 
 #[path = "../src/dtb.rs"]
 mod dtb;
+#[path = "../src/diff.rs"]
+mod diff;
 #[path = "../src/bitmap.rs"]
 mod bitmap;
 mod browser;

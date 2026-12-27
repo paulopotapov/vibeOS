@@ -1,0 +1,23 @@
+body {
+  margin: 0;
+  background: #edf2ff;
+  color: #17213a;
+  font: 16px system-ui, sans-serif;
+}
+
+main {
+  max-width: 36rem;
+  margin: 4rem auto;
+  padding: 2rem;
+  background: white;
+  border-radius: 1rem;
+}
+
+button {
+  background: #2e49ad;
+  color: white;
+  border: 0;
+  border-radius: .5rem;
+  padding: .8rem 1rem;
+  font: inherit;
+}

@@ -15,6 +15,7 @@ mod paint;
 mod peek;
 pub mod pinned;
 mod preferences;
+pub mod projects;
 pub mod question;
 mod reader;
 mod search;
@@ -53,7 +54,7 @@ pub struct App {
     symbol: Symbol,
 }
 
-pub const APPS: [App; 12] = [
+pub const APPS: [App; 13] = [
     App { name: "Ficheiros", run: browser::run, colors: (0x6fb1ff, 0x2f6fe0), symbol: Symbol::Drawing(browser::draw_icon) },
     App { name: "Navegador", run: internet::run, colors: (0x63d8e8, 0x1f7fc4), symbol: Symbol::Drawing(internet::draw_icon) },
     App { name: "Editor", run: editor::run, colors: (0xa58bff, 0x6a4be0), symbol: Symbol::Drawing(editor::draw_icon) },
@@ -66,6 +67,7 @@ pub const APPS: [App; 12] = [
     App { name: "Cobra", run: snake::run, colors: (0x3aa66c, 0x14532f), symbol: Symbol::Drawing(snake::draw_icon) },
     App { name: "Tarefas", run: monitor::run, colors: (0x4fdc9b, 0x178a63), symbol: Symbol::Letters("%") },
     App { name: "Definições", run: preferences::run, colors: (0x9aa3bd, 0x4c546e), symbol: Symbol::Drawing(preferences::draw_icon) },
+    App { name: "Projetos", run: projects::run, colors: (0xf08c55, 0xc84b31), symbol: Symbol::Drawing(projects::draw_icon) },
 ];
 /// Fora da barra, porque sem um ficheiro não serve para nada.
 static READER_APP: App = App { name: "Leitor", run: reader::run, colors: (0xf4f5fa, 0xc9cfe0), symbol: Symbol::Drawing(reader::draw_icon) };
@@ -79,6 +81,7 @@ fn app(index: usize) -> &'static App {
 const FILES: usize = 0;
 const INTERNET: usize = 1;
 const EDITOR: usize = 2;
+pub const PROJECTS: usize = APPS.len() - 1;
 const TERMINAL: usize = 3;
 const CALCULATOR: usize = 4;
 const SHEET: usize = 5;
@@ -174,7 +177,7 @@ pub fn open_folder(path: &str) {
 }
 
 /// Abre uma página local numa janela de pré-visualização.
-fn preview_html(path: &str) {
+pub fn preview_html(path: &str) {
     start(INTERNET, Some(&alloc::format!("--preview\n{path}")));
 }
 
@@ -188,7 +191,7 @@ fn run_program(path: &str) {
     start(TERMINAL, Some(path));
 }
 
-fn start(index: usize, path: Option<&str>) {
+pub fn start(index: usize, path: Option<&str>) {
     let app = app(index);
     // A tarefa nova fica com o texto; zero quer dizer que não há nenhum.
     let argument = path.map_or(0, |path| Box::into_raw(Box::new(String::from(path))) as usize);

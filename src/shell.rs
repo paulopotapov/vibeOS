@@ -18,7 +18,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::{self, Rights};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, archives, built_in, clock, desktop, edit, film, files, interrupts, memory, network, orders, permissions, pipes, profile, scheduler, settings, share, show, sound, wallpaper};
+use crate::{apps, archives, built_in, clock, desktop, diff, edit, film, files, interrupts, memory, network, orders, permissions, pipes, profile, project, scheduler, settings, share, show, sound, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -391,6 +391,7 @@ impl Shell {
                 _ => return Err(invalid("usa volume <0 a 100>")),
             },
             "permissions" => self.permissions(argument)?,
+            "projeto" => self.project(argument)?,
             "share" => self.share(argument)?,
             "profile" if argument.is_empty() => show_profile()?,
             "screenshot" => {
@@ -690,6 +691,219 @@ impl Shell {
             Ending::Failed(reason) => Err(failure(Error::ProgramFailed, String::from(reason.as_str()))),
             Ending::Killed => Err(failure(Error::Interrupted, "alguem o parou a meio")),
         }
+    }
+
+    fn project(&self, argument: &str) -> Result<(), Failure> {
+        let args = words(argument);
+        let Some(action) = args.first().map(String::as_str) else {
+            show!(
+                "Uso: projeto <comando> [opcoes]\n\
+                 \x20 importar <url> [nome]          importa repositorio publico HTTPS\n\
+                 \x20 listar                         lista projetos em /projetos\n\
+                 \x20 estado [caminho]               mostra alteracoes pendentes\n\
+                 \x20 diff [caminho] [rev]           mostra diff unificado (Git)\n\
+                 \x20 guardar <msg> [caminho]        cria uma revisao local\n\
+                 \x20 historico [caminho]            lista revisoes locais\n\
+                 \x20 restaurar <rev> [caminho]      restaura revisao (guarda pendentes)\n\
+                 \x20 exportar [caminho] [rev] [--partilha]  exporta .patch para Git\n\
+                 \x20 abrir [caminho]                abre na app Projetos\n\
+                 \x20 correr [pasta]                 pre-visualiza index.html\n\
+                 \x20 ver-mac <porta>                abre um servidor do Mac ja a correr\n"
+            );
+            return Ok(());
+        };
+        let resolve = |arg: Option<&String>| -> String {
+            match arg {
+                Some(p) => self.path(p),
+                None => self.directory.clone(),
+            }
+        };
+        match action {
+            "importar" => {
+                let Some(url) = args.get(1) else {
+                    return Err(invalid("usa projeto importar <url-https> [nome]"));
+                };
+                let name = args.get(2).map(String::as_str);
+                let mut last_kib = usize::MAX;
+                let mut on_progress = |p: project::Progress| match p {
+                    project::Progress::Connecting => show!("A ligar...\n"),
+                    project::Progress::Downloading { bytes, .. } => {
+                        let kib = bytes / 1024;
+                        if last_kib == usize::MAX || kib >= last_kib + 64 {
+                            last_kib = kib;
+                            show!("A transferir: {kib} KiB\n");
+                        }
+                    }
+                    project::Progress::Unpacking { done, total } => {
+                        if done == total || done == 1 {
+                            show!("A extrair: {done}/{total} ficheiros\n");
+                        }
+                    }
+                    project::Progress::SavingBaseline => show!("A guardar base local...\n"),
+                };
+                let is_cancelled = || scheduler::is_doomed();
+                let info = project::import(url, name, &mut on_progress, &is_cancelled).map_err(|reason| {
+                    if scheduler::is_doomed() {
+                        failure(Error::Interrupted, reason)
+                    } else {
+                        failure(Error::InvalidValue, reason)
+                    }
+                })?;
+                show!("OK importado: {} ({})\n", info.name, info.path);
+            }
+            "listar" => {
+                let list = project::list_projects().map_err(|e| failure(Error::InvalidValue, e))?;
+                if list.is_empty() {
+                    show!("Sem projetos em /projetos\n");
+                } else {
+                    for p in list {
+                        show!("{}  r{}  {}  {}\n", p.name, p.head, p.path, p.url);
+                    }
+                }
+            }
+            "estado" => {
+                let path = resolve(args.get(1));
+                let report = project::status(&path).map_err(|e| failure(Error::InvalidValue, e))?;
+                show!(
+                    "Projeto: {} ({})\nOrigem: {}\nRevisao atual: r{} (ultima: r{})\n",
+                    report.project.name,
+                    report.project.path,
+                    report.project.url,
+                    report.project.head,
+                    report.project.latest
+                );
+                if report.changes.is_empty() {
+                    show!("Sem alteracoes pendentes.\n");
+                } else {
+                    for c in &report.changes {
+                        let tag = match c.kind {
+                            diff::ChangeKind::Added => "A",
+                            diff::ChangeKind::Modified => "M",
+                            diff::ChangeKind::Deleted => "D",
+                        };
+                        show!("{tag} {}\n", c.path);
+                    }
+                }
+            }
+            "diff" => {
+                let (path, rev) = match (args.get(1), args.get(2)) {
+                    (Some(a), Some(b)) => (self.path(a), Some(b.trim_start_matches('r').parse::<u32>().map_err(|_| invalid("numero de revisao invalido"))?)),
+                    (Some(a), None) => {
+                        if let Ok(r) = a.trim_start_matches('r').parse::<u32>() {
+                            if project::is_project(&self.directory) {
+                                (self.directory.clone(), Some(r))
+                            } else {
+                                (self.path(a), None)
+                            }
+                        } else {
+                            (self.path(a), None)
+                        }
+                    }
+                    _ => (self.directory.clone(), None),
+                };
+                let text = project::diff(&path, rev).map_err(|e| failure(Error::InvalidValue, e))?;
+                if text.is_empty() {
+                    show!("Sem diferencas.\n");
+                } else {
+                    show!("{text}");
+                    if !text.ends_with('\n') {
+                        show!("\n");
+                    }
+                }
+            }
+            "guardar" | "rever" => {
+                let Some(message) = args.get(1) else {
+                    return Err(invalid("usa projeto guardar \"mensagem\" [caminho]"));
+                };
+                let path = resolve(args.get(2));
+                let rev = project::commit(&path, message).map_err(|e| failure(Error::InvalidValue, e))?;
+                show!("OK revisao r{} guardada: {}\n", rev.id, rev.message);
+            }
+            "historico" | "log" => {
+                let path = resolve(args.get(1));
+                let revs = project::history(&path).map_err(|e| failure(Error::InvalidValue, e))?;
+                for r in revs {
+                    show!("r{} (pai r{})  {}\n", r.id, r.parent, r.message);
+                }
+            }
+            "restaurar" => {
+                let Some(rev_arg) = args.get(1) else {
+                    return Err(invalid("usa projeto restaurar <rev> [caminho]"));
+                };
+                let rev_id = rev_arg.trim_start_matches('r').parse::<u32>().map_err(|_| invalid("numero de revisao invalido"))?;
+                let path = resolve(args.get(2));
+                let res = project::restore(&path, rev_id).map_err(|e| failure(Error::InvalidValue, e))?;
+                if let Some(backup) = res.backup_rev {
+                    show!("OK restaurado para r{} (alteracoes pendentes guardadas em r{})\n", res.restored, backup);
+                } else {
+                    show!("OK restaurado para r{}\n", res.restored);
+                }
+            }
+            "exportar" => {
+                let mut to_share = false;
+                let mut positional = Vec::new();
+                for a in args.iter().skip(1) {
+                    if a == "--partilha" || a == "--mac" {
+                        to_share = true;
+                    } else {
+                        positional.push(a);
+                    }
+                }
+                let (path, rev) = match (positional.first(), positional.get(1)) {
+                    (Some(a), Some(b)) => (self.path(a), Some(b.trim_start_matches('r').parse::<u32>().map_err(|_| invalid("numero de revisao invalido"))?)),
+                    (Some(a), None) => {
+                        if let Ok(r) = a.trim_start_matches('r').parse::<u32>() {
+                            if project::is_project(&self.directory) {
+                                (self.directory.clone(), Some(r))
+                            } else {
+                                (self.path(a), None)
+                            }
+                        } else {
+                            (self.path(a), None)
+                        }
+                    }
+                    _ => (self.directory.clone(), None),
+                };
+                let res = project::export_patch(&path, rev, to_share).map_err(|e| failure(Error::InvalidValue, e))?;
+                show!(
+                    "OK exportado r{}: {} ({} bytes, {} ficheiros)\n",
+                    res.rev_id,
+                    res.local_path,
+                    res.bytes,
+                    res.files_changed
+                );
+                if let Some(sp) = res.share_path {
+                    show!("Partilha Mac: {sp}\n");
+                }
+            }
+            "correr" => {
+                if args.len() > 2 || !desktop::is_running() {
+                    return Err(invalid("usa projeto correr [pasta] no ambiente de trabalho"));
+                }
+                let path = resolve(args.get(1));
+                let entry = project::preview_entry(&path).map_err(|why| failure(Error::Refused, why))?;
+                apps::preview_html(&entry);
+                show!("A pré-visualizar {entry}\n");
+            }
+            "ver-mac" => {
+                if args.len() != 2 || !desktop::is_running() {
+                    return Err(invalid("usa projeto ver-mac <porta> no ambiente de trabalho"));
+                }
+                let port = args[1].parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| invalid("porta inválida"))?;
+                let url = alloc::format!("http://10.0.2.2:{port}/");
+                apps::open_address(&url);
+                show!("A abrir o servidor do Mac em {url}\n");
+            }
+            "abrir" => {
+                if !desktop::is_running() {
+                    return Err(invalid("esta maquina nao tem ecra; arranca com make desktop"));
+                }
+                let path = args.get(1).map(|p| self.path(p));
+                apps::start(apps::PROJECTS, path.as_deref());
+            }
+            _ => return Err(invalid("subcomando desconhecido; usa projeto para ver ajuda")),
+        }
+        Ok(())
     }
 
     fn write(&self, append: bool, argument: &str) -> Result<(), Failure> {

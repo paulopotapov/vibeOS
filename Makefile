@@ -7,7 +7,7 @@ RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs s
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-preview smoke-reader smoke-orders smoke-programs smoke-vibe smoke-network smoke-sound smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-preview smoke-projects smoke-reader smoke-orders smoke-programs smoke-vibe smoke-network smoke-projects smoke-sound smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -115,7 +115,7 @@ disk.img:
 
 
 # Tudo: primeiro sem VM, depois cada parte numa VM.
-check: test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-preview smoke-orders smoke-programs smoke-vibe smoke-network smoke-sound smoke-log smoke-asm
+check: test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-preview smoke-orders smoke-programs smoke-vibe smoke-network smoke-projects smoke-sound smoke-log smoke-asm
 
 # A parte do kernel que não precisa de VM, testada no computador.
 test: | build
@@ -146,6 +146,10 @@ smoke-browser: build/vibeos.elf
 smoke-preview: build/vibeos.elf
 	python3 tests/smoke_preview.py $(QEMU) $<
 
+# Opcional: usa a demo React já construída no Mac.
+smoke-live-react: build/vibeos.elf
+	python3 tests/smoke_live_react.py $(QEMU) $<
+
 smoke-reader: build/vibeos.elf
 	$(RUSTC) --edition=2021 -O -o build/pdf-host tests/pdf_host.rs
 	python3 tests/smoke_reader.py $(QEMU) $< build/pdf-host
@@ -161,6 +165,9 @@ smoke-vibe: build/vibeos.elf
 
 smoke-network: build/vibeos.elf
 	python3 tests/smoke_network.py $(QEMU) $<
+
+smoke-projects: build/vibeos.elf
+	python3 tests/smoke_projects.py $(QEMU) $<
 
 smoke-sound: build/vibeos.elf
 	python3 tests/smoke_sound.py $(QEMU) $<
