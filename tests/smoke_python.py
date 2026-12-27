@@ -667,6 +667,92 @@ def terminal(qemu: str, image: str) -> None:
             out,
         )
 
+        # 16. Modulos base64, urllib.parse e scaffolding python -m new
+        write_py(
+            vm,
+            "/proj/web_utils.py",
+            "import base64\n"
+            "import urllib.parse\n"
+            "from urllib.parse import quote, unquote, urlencode\n"
+            "\n"
+            "# base64\n"
+            'assert base64.b64encode("") == ""\n'
+            'assert base64.b64encode("f") == "Zg=="\n'
+            'assert base64.b64encode("fo") == "Zm8="\n'
+            'assert base64.b64encode("foo") == "Zm9v"\n'
+            'assert base64.b64encode("Hello, vibeOS!") == "SGVsbG8sIHZpYmVPUyE="\n'
+            'assert base64.b64decode("") == ""\n'
+            'assert base64.b64decode("Zg==") == "f"\n'
+            'assert base64.b64decode("Zm8=") == "fo"\n'
+            'assert base64.b64decode("Zm9v") == "foo"\n'
+            'msg = "olá vibeOS!"\n'
+            "assert base64.b64decode(base64.b64encode(msg)) == msg\n"
+            'for bad in ("abc", "ab$=", "a===", "YW==YW==", "YR==", "/w=="):\n'
+            "    try:\n"
+            "        base64.b64decode(bad)\n"
+            "        assert False\n"
+            "    except ValueError:\n"
+            "        pass\n"
+            "\n"
+            "# urllib.parse\n"
+            'assert urllib.parse.quote("A-Za-z0-9-_.~") == "A-Za-z0-9-_.~"\n'
+            'assert quote("olá mundo/a?b=c&d#e") == "ol%C3%A1%20mundo%2Fa%3Fb%3Dc%26d%23e"\n'
+            'assert urllib.parse.unquote("ol%C3%A1%20mundo%2Fa%3fb%3Dc") == "olá mundo/a?b=c"\n'
+            'assert unquote("100%ZZ%") == "100%ZZ%"\n'
+            'assert unquote("a+b") == "a+b"\n'
+            'assert urlencode({"nome": "Ana Maria", "q": "a/b&c", "n": 42}) == "nome=Ana%20Maria&q=a%2Fb%26c&n=42"\n'
+            'assert urllib.parse.urlencode({}) == ""\n'
+            'print("WEB_UTILS_OK")\n',
+        )
+        out = vm.run("python /proj/web_utils.py", timeout=30)
+        check(
+            "web_utils.py testa base64.{b64encode,b64decode} e urllib.parse.{quote,unquote,urlencode}",
+            "WEB_UTILS_OK\n" == out,
+            out,
+        )
+
+        vm.send("python -m new cli /meu_cli\r")
+        q1 = vm.until("ao? ", timeout=20)
+        check(
+            "python -m new cli /meu_cli pede permissao para /meu_cli/app.py",
+            "quer mudar /meu_cli/app.py." in q1,
+            q1,
+        )
+        vm.send("s")
+        q2 = vm.until("ao? ", timeout=20)
+        check(
+            "python -m new cli /meu_cli pede permissao para /meu_cli/README.md",
+            "quer mudar /meu_cli/README.md." in q2,
+            q2,
+        )
+        vm.send("s")
+        out = vm.until(PROMPT, timeout=20).removesuffix(PROMPT)
+        check(
+            "python -m new cli /meu_cli cria projeto e imprime confirmacao",
+            "Projeto 'cli' criado em /meu_cli (app.py, README.md)\n" in out,
+            out,
+        )
+        listing = vm.run("ls /meu_cli", timeout=15)
+        check(
+            "/meu_cli contem app.py e README.md",
+            "app.py" in listing and "README.md" in listing,
+            listing,
+        )
+        out = vm.run("python /meu_cli/app.py", timeout=30)
+        payload = json.loads(out)
+        check(
+            "python /meu_cli/app.py corre e devolve JSON valido",
+            payload == {"ok": True, "programa": "/meu_cli/app.py", "argumentos": []},
+            out,
+        )
+        out = vm.run("python /meu_cli/app.py alfa beta", timeout=30)
+        payload = json.loads(out)
+        check(
+            "python /meu_cli/app.py passa sys.argv corretamente",
+            payload == {"ok": True, "programa": "/meu_cli/app.py", "argumentos": ["alfa", "beta"]},
+            out,
+        )
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:

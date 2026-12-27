@@ -15,7 +15,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
    - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, **`set`** (`set()`, `{1, 2}`, `|`, `&`, `-`, `.add`/`.remove`/`.discard`/`.union`/`.intersection`/`.difference`), funções (`def` com defaults e closures), **classes e orientação a objetos** (`class Nome(Base):`, `__init__`, `self`, herança, métodos ligados, atributos de instância/classe, `isinstance`, `__str__`/`__repr__`), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
    - Controlo de fluxo e expressões: `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `return`, `lambda`, `super()`, list e dict comprehensions, e slicing.
    - Built-ins essenciais (`print`, `len`, `range`, `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `abs`, `min`, `max`, `sum`, `sorted` com `key`/`reverse`, `map`, `filter`, `any`, `all`, `chr`, `ord`, `hex`, `bin`, `oct`, `divmod`, `pow`, `enumerate`, `zip`, `reversed`, `round`, `type`, `isinstance`, `input`, `open`) e métodos de `str`, `list` e `dict`.
-   - **CLI completa**: `python ficheiro.py [args]`, `python -c "código" [args]`, `python -m <modulo> [args]` (incluindo **`python -m http.server [porta]`** para servir a pasta atual por HTTP!), `python --version` / `-V`, `python -` (lê de pipe `|`), e REPL interativo (`python`).
+   - **CLI completa**: `python ficheiro.py [args]`, `python -c "código" [args]`, `python -m <modulo> [args]` (incluindo **`python -m http.server [porta]`** e **`python -m new <api|gui|cli> <pasta>`** para gerar projetos prontos a correr!), `python --version` / `-V`, `python -` (lê de pipe `|`), e REPL interativo (`python`).
    - **Sistema de `import` real** (`import mod [as alias]`, `from mod import nome [as alias]`): carrega módulos `.py` locais da pasta do projeto e módulos nativos embutidos (`programs/python/stdlib.rs`):
      - `json` (`loads`, `dumps`)
      - `math` (`pi`, `e`, `sqrt`, `sin`, `cos`, `floor`, `ceil`, `fabs`, `pow`)
@@ -33,6 +33,8 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
      - `itertools` (`chain`, `islice`, `repeat`, `product`)
      - `db` (`create_table`, `insert`, `select`, `update`, `delete`, `tables` — base de dados documental persistente em disco no `vibeFS`)
      - `hashlib` (`sha256` reutilizando o SHA-256 nativo do kernel)
+     - `base64` (`b64encode`, `b64decode`)
+     - `urllib.parse` (`quote`, `unquote`, `urlencode`)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 

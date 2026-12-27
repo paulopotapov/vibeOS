@@ -531,6 +531,21 @@ fn main() {
             }
             system::exit(0);
         }
+        if module == "new" {
+            if args.len() != 4 {
+                let msg = "usage: python -m new <api|gui|cli> <folder>";
+                system::write(&format!("python: {msg}\n"));
+                system::report(&format!("0\n{msg}"));
+                system::exit(1);
+            }
+            let mut host = VibeHost::new();
+            if let Err(msg) = stdlib::run_new_project(&mut host, &args[2], &args[3]) {
+                system::write(&format!("python: {msg}\n"));
+                system::report(&format!("0\n{msg}"));
+                system::exit(1);
+            }
+            system::exit(0);
+        }
         let rel = format!("{}.py", module.replace('.', "/"));
         let bytes = match system::read_file(&rel) {
             Ok(data) => data,

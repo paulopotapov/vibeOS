@@ -89,6 +89,13 @@ pub enum StdlibFn {
     DbTables,
     // hashlib
     HashlibSha256,
+    // base64
+    Base64B64Encode,
+    Base64B64Decode,
+    // urllib.parse
+    UrllibParseQuote,
+    UrllibParseUnquote,
+    UrllibParseUrlencode,
 }
 
 impl StdlibFn {
@@ -146,6 +153,11 @@ impl StdlibFn {
             StdlibFn::DbDelete => "delete",
             StdlibFn::DbTables => "tables",
             StdlibFn::HashlibSha256 => "sha256",
+            StdlibFn::Base64B64Encode => "b64encode",
+            StdlibFn::Base64B64Decode => "b64decode",
+            StdlibFn::UrllibParseQuote => "quote",
+            StdlibFn::UrllibParseUnquote => "unquote",
+            StdlibFn::UrllibParseUrlencode => "urlencode",
         }
     }
 }
@@ -246,6 +258,19 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
             }
             "hashlib" => {
                 s.set_local("sha256", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HashlibSha256)));
+            }
+            "base64" => {
+                s.set_local("b64encode", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::Base64B64Encode)));
+                s.set_local("b64decode", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::Base64B64Decode)));
+            }
+            "urllib.parse" => {
+                s.set_local("quote", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::UrllibParseQuote)));
+                s.set_local("unquote", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::UrllibParseUnquote)));
+                s.set_local("urlencode", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::UrllibParseUrlencode)));
+            }
+            "urllib" => {
+                let parse_mod = build_builtin_module("urllib.parse", argv).expect("urllib.parse builtin");
+                s.set_local("parse", parse_mod);
             }
             _ => return None,
         }
@@ -699,6 +724,59 @@ pub fn call_stdlib(
             let data = need_str("sha256", &args[0], path, line)?;
             let digest = crate::hash::sha256(data.as_bytes());
             Ok(Value::Str(hex_encode(&digest)))
+        }
+        StdlibFn::Base64B64Encode => {
+            no_kwargs("b64encode", &kwargs, path, line)?;
+            expect_arity("b64encode", &args, 1, 1, path, line)?;
+            let data = need_str("b64encode", &args[0], path, line)?;
+            Ok(Value::Str(base64_encode(data.as_bytes())))
+        }
+        StdlibFn::Base64B64Decode => {
+            no_kwargs("b64decode", &kwargs, path, line)?;
+            expect_arity("b64decode", &args, 1, 1, path, line)?;
+            let text = need_str("b64decode", &args[0], path, line)?;
+            let bytes = base64_decode(text.as_bytes())
+                .map_err(|msg| err(path, line, "ValueError", msg))?;
+            let s = String::from_utf8(bytes)
+                .map_err(|_| err(path, line, "ValueError", "invalid UTF-8 in decoded Base64 data"))?;
+            Ok(Value::Str(s))
+        }
+        StdlibFn::UrllibParseQuote => {
+            no_kwargs("quote", &kwargs, path, line)?;
+            expect_arity("quote", &args, 1, 1, path, line)?;
+            let text = need_str("quote", &args[0], path, line)?;
+            Ok(Value::Str(url_quote(text)))
+        }
+        StdlibFn::UrllibParseUnquote => {
+            no_kwargs("unquote", &kwargs, path, line)?;
+            expect_arity("unquote", &args, 1, 1, path, line)?;
+            let text = need_str("unquote", &args[0], path, line)?;
+            Ok(Value::Str(url_unquote(text)))
+        }
+        StdlibFn::UrllibParseUrlencode => {
+            no_kwargs("urlencode", &kwargs, path, line)?;
+            expect_arity("urlencode", &args, 1, 1, path, line)?;
+            let Value::Dict(d) = &args[0] else {
+                return Err(err(
+                    path,
+                    line,
+                    "TypeError",
+                    format!("urlencode() argument must be dict, not {}", args[0].type_name()),
+                ));
+            };
+            let entries = d.borrow().clone();
+            let mut out = String::new();
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push('&');
+                }
+                let ks = crate::eval::value_to_str(k);
+                let vs = crate::eval::value_to_str(v);
+                out.push_str(&url_quote(&ks));
+                out.push('=');
+                out.push_str(&url_quote(&vs));
+            }
+            Ok(Value::Str(out))
         }
         StdlibFn::CollectionsCounter => {
             no_kwargs("Counter", &kwargs, path, line)?;
@@ -3193,3 +3271,313 @@ fn hex_encode(bytes: &[u8]) -> String {
     }
     out
 }
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().saturating_add(2) / 3 * 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let has_b1 = i + 1 < bytes.len();
+        let has_b2 = i + 2 < bytes.len();
+        let b1 = if has_b1 { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if has_b2 { bytes[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if has_b1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if has_b2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn base64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn base64_decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() % 4 != 0 {
+        return Err("invalid Base64 length");
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let last_chunk = bytes.len() - 4;
+    let mut i = 0;
+    while i < bytes.len() {
+        let (c0, c1, c2, c3) = (bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]);
+        let v0 = base64_val(c0).ok_or("invalid Base64 character")?;
+        let v1 = base64_val(c1).ok_or("invalid Base64 character")?;
+        let pad2 = c2 == b'=';
+        let pad3 = c3 == b'=';
+        if (pad2 || pad3) && i != last_chunk {
+            return Err("invalid Base64 padding");
+        }
+        if pad2 && !pad3 {
+            return Err("invalid Base64 padding");
+        }
+        let v2 = if pad2 {
+            0
+        } else {
+            base64_val(c2).ok_or("invalid Base64 character")?
+        };
+        let v3 = if pad3 {
+            0
+        } else {
+            base64_val(c3).ok_or("invalid Base64 character")?
+        };
+        if pad2 && (v1 & 0x0f) != 0 {
+            return Err("invalid Base64 padding bits");
+        }
+        if pad3 && !pad2 && (v2 & 0x03) != 0 {
+            return Err("invalid Base64 padding bits");
+        }
+        out.push((v0 << 2) | (v1 >> 4));
+        if !pad2 {
+            out.push(((v1 & 0x0f) << 4) | (v2 >> 2));
+        }
+        if !pad3 {
+            out.push(((v2 & 0x03) << 6) | v3);
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn url_quote(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn url_unquote(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn run_new_project(host: &mut dyn Host, kind: &str, folder: &str) -> Result<(), String> {
+    let (app_src, readme_src) = match kind {
+        "cli" => (NEW_CLI_APP, NEW_CLI_README),
+        "api" => (NEW_API_APP, NEW_API_README),
+        "gui" => (NEW_GUI_APP, NEW_GUI_README),
+        _ => {
+            return Err(format!(
+                "unknown template '{kind}' (expected api, gui, or cli)"
+            ));
+        }
+    };
+    if folder.is_empty() {
+        return Err("project folder cannot be empty".to_string());
+    }
+    let trimmed = folder.trim_end_matches('/');
+    let base = if trimmed.is_empty() { "/" } else { trimmed };
+    let (app_path, readme_path) = if base == "/" {
+        ("/app.py".to_string(), "/README.md".to_string())
+    } else {
+        (format!("{base}/app.py"), format!("{base}/README.md"))
+    };
+    host.make_folder(base)
+        .map_err(|e| format!("cannot create folder '{folder}': {e}"))?;
+    host.write_file(&app_path, app_src.as_bytes())
+        .map_err(|e| format!("cannot write '{app_path}': {e}"))?;
+    host.write_file(&readme_path, readme_src.as_bytes())
+        .map_err(|e| format!("cannot write '{readme_path}': {e}"))?;
+    host.write(&format!(
+        "Projeto '{kind}' criado em {folder} (app.py, README.md)\n"
+    ));
+    Ok(())
+}
+
+const NEW_CLI_APP: &str = "\
+# Aplicacao CLI em Python no vibeOS.
+# Uso: python app.py [argumentos...]
+import json
+import sys
+
+
+def main():
+    args = sys.argv[1:]
+    resultado = {
+        \"ok\": True,
+        \"programa\": sys.argv[0],
+        \"argumentos\": args,
+    }
+    print(json.dumps(resultado))
+
+
+if __name__ == \"__main__\":
+    main()
+";
+
+const NEW_CLI_README: &str = "\
+# Projeto CLI (vibeOS Python)
+
+Modelo inicial de linha de comandos usando `sys.argv` e `json`.
+
+## Como executar
+
+```sh
+python app.py
+python app.py ola mundo
+```
+";
+
+const NEW_API_APP: &str = "\
+# API HTTP JSON em Python no vibeOS.
+# Uso: python app.py
+import db
+import http
+import json
+
+DB_PATH = \"dados.db\"
+TABELA = \"itens\"
+
+
+def resposta_json(status, dados):
+    return (status, \"application/json\", json.dumps(dados))
+
+
+def atender(metodo, caminho):
+    if caminho == \"/\":
+        return resposta_json(200, {\"ok\": True, \"rotas\": [\"/\", \"/saude\", \"/itens\"]})
+    if caminho == \"/saude\":
+        return resposta_json(200, {\"ok\": True})
+    if caminho == \"/itens\":
+        return resposta_json(200, {\"itens\": db.select(DB_PATH, TABELA)})
+    return resposta_json(404, {\"erro\": \"Rota nao encontrada\", \"caminho\": caminho})
+
+
+def main():
+    db.create_table(DB_PATH, TABELA)
+    print(\"API Python na porta 8000. Ctrl+C para parar.\")
+    http.serve(8000, atender)
+
+
+if __name__ == \"__main__\":
+    main()
+";
+
+const NEW_API_README: &str = "\
+# Projeto API HTTP (vibeOS Python)
+
+Modelo inicial de API HTTP JSON usando `http.serve`, `json` e `db`.
+
+## Como executar
+
+```sh
+python app.py
+```
+
+Rotas iniciais:
+- `GET /`
+- `GET /saude`
+- `GET /itens`
+";
+
+const NEW_GUI_APP: &str = "\
+# Aplicacao grafica nativa em Python no vibeOS.
+# Uso (no ambiente grafico): python app.py
+import ui
+import vibeos
+
+LARGURA, ALTURA = 380, 220
+
+
+def desenhar(win, cliques):
+    agora = vibeos.date()[\"iso\"]
+    mem_mb = vibeos.memory() // (1024 * 1024)
+    win.clear(0x0F172A)
+    win.rect(0, 0, LARGURA, 56, 0x1E293B)
+    win.rect(0, 56, LARGURA, 3, 0x38BDF8)
+    win.text(20, 16, \"App GUI vibeOS\", 0xF8FAFC, size=20)
+    win.text(20, 76, f\"Data: {agora}\", 0xE2E8F0, size=14)
+    win.text(20, 104, f\"RAM livre: {mem_mb} MiB\", 0x94A3B8, size=14)
+    win.text(20, 140, f\"Cliques: {cliques}\", 0x4FD18B, size=16)
+    win.text(20, 182, \"Clique na janela ou prima Esc para sair.\", 0x64748B, size=12)
+    win.show()
+
+
+def main():
+    win = ui.window(\"App GUI vibeOS\", LARGURA, ALTURA)
+    cliques = 0
+    desenhar(win, cliques)
+    while True:
+        ev = win.wait(1000)
+        if ev[\"type\"] == \"close\":
+            break
+        if ev[\"type\"] == \"key\" and ev[\"key\"] == \"Escape\":
+            break
+        if ev[\"type\"] == \"click\":
+            cliques += 1
+            desenhar(win, cliques)
+        elif ev[\"type\"] == \"timeout\":
+            desenhar(win, cliques)
+    win.close()
+
+
+if __name__ == \"__main__\":
+    main()
+";
+
+const NEW_GUI_README: &str = "\
+# Projeto GUI (vibeOS Python)
+
+Modelo inicial de janela nativa usando `ui` e `vibeos`.
+
+## Como executar
+
+No ambiente grafico do vibeOS:
+
+```sh
+python app.py
+```
+";
