@@ -186,7 +186,7 @@ pub fn origin(place: &Place) -> String {
         }
         Place::File(path) => path.clone(),
         Place::Data(link) => link.clone(),
-        Place::Home => String::new(),
+        Place::Home | Place::Internal(_) => String::new(),
     }
 }
 

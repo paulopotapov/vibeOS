@@ -46,6 +46,8 @@ mod js;
 mod keys;
 #[path = "navegador/layout.rs"]
 mod layout;
+#[path = "navegador/library.rs"]
+mod library;
 #[path = "../src/line.rs"]
 #[allow(dead_code)]
 mod line;
@@ -218,9 +220,37 @@ const HOME: &str = "<title>Início</title><center><br><h1>Navegador do vibeOS</h
 <tr><td><code>Escape</code><td>desistir de uma página que não chega, ou parar os programas dela</table>
 <p><small>As páginas aparecem com as cores e a arrumação delas, e os programas que trazem também correm. O som ouve-se; vídeos e alguns desenhos ainda não se veem.</small></p>";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Internal {
+    Bookmarks,
+    History,
+}
+
+impl Internal {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().trim_end_matches('/');
+        if text.eq_ignore_ascii_case("vibe://favoritos") {
+            Some(Self::Bookmarks)
+        } else if text.eq_ignore_ascii_case("vibe://historico") {
+            Some(Self::History)
+        } else {
+            None
+        }
+    }
+
+    fn show(self) -> &'static str {
+        match self {
+            Self::Bookmarks => "vibe://favoritos",
+            Self::History => "vibe://historico",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Place {
     Home,
+    /// Uma página do próprio navegador (`vibe://favoritos`, `vibe://historico`).
+    Internal(Internal),
     /// Um ficheiro do disco. Só se chega lá pela barra ou a partir de outro ficheiro.
     File(String),
     Web(Url),
@@ -233,6 +263,7 @@ impl Place {
     fn show(&self) -> String {
         match self {
             Place::Home => String::new(),
+            Place::Internal(internal) => internal.show().to_string(),
             Place::File(path) => path.clone(),
             Place::Web(url) => url.show(),
             Place::Data(link) => link.clone(),
@@ -244,13 +275,15 @@ impl Place {
         match self {
             _ if link.starts_with("data:") => Some(Place::Data(link.to_string())),
             Place::Web(url) => url.join(link).map(Place::Web),
+            Place::Internal(_) if link.starts_with('/') => Some(Place::File(link.to_string())),
+            Place::Home | Place::Internal(_) if Internal::parse(link).is_some() => Internal::parse(link).map(Place::Internal),
             _ if link.contains("://") => Url::parse(link).map(Place::Web),
             Place::File(path) => {
                 // As contas com `..` são as mesmas dos endereços.
                 let url = Url { secure: false, host: "disco".into(), port: 80, path: path.clone() };
                 url.join(link).filter(|url| url.host == "disco").map(|url| Place::File(url.path))
             }
-            Place::Home | Place::Data(_) => None,
+            Place::Home | Place::Internal(_) | Place::Data(_) => None,
         }
     }
 }
@@ -704,6 +737,9 @@ fn understand(text: &str) -> Option<Place> {
     if text.starts_with('/') {
         return Some(Place::File(text.to_string()));
     }
+    if let Some(internal) = Internal::parse(text) {
+        return Some(Place::Internal(internal));
+    }
     let start = text.split(['/', '?', '#']).next().unwrap_or("");
     let looks_like_address = text.contains("://") || !text.contains(' ') && (start.contains('.') || start.contains(':') || start == "localhost");
     if !looks_like_address {
@@ -850,7 +886,7 @@ impl Browser {
             Place::File(path) => system::read_file(path).map_err(http::Error::Network),
             Place::Web(url) => self.ask(url.clone(), None, Errand::Shy).map(|(_, response)| response.body),
             Place::Data(link) => page::unpack(link).ok_or(http::Error::Network(GAVE_UP - 1)),
-            Place::Home => return,
+            Place::Home | Place::Internal(_) => return,
         };
         if matches!(data, Err(http::Error::Network(GAVE_UP))) {
             return self.page.waiting.push_front((place, nodes));
@@ -1284,6 +1320,57 @@ impl Browser {
             address.push_str(&trip.fragment);
         }
         self.settle(picture, &trip.fragment);
+        if self.depth == 0 && trip.is_new {
+            self.record_history();
+        }
+    }
+
+    fn current_entry(&self) -> Option<(String, String)> {
+        let url = match &self.page.place {
+            Place::Web(url) => url.show(),
+            Place::File(path) => path.clone(),
+            _ => return None,
+        };
+        let title = if self.page.title.is_empty() { url.clone() } else { self.page.title.clone() };
+        Some((url, title))
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let Some((url, title)) = self.current_entry() else {
+            self.status = String::from("Esta página não se guarda nos favoritos.");
+            return;
+        };
+        let mut entries = read_library(library::BOOKMARKS);
+        let added = library::toggle(&mut entries, &url, &title);
+        self.status = match write_library(library::BOOKMARKS, &entries) {
+            Ok(()) if added => String::from("Guardado nos favoritos"),
+            Ok(()) => String::from("Removido dos favoritos"),
+            Err(_) => String::from("Não foi possível guardar os favoritos."),
+        };
+    }
+
+    fn record_history(&self) {
+        let Some((url, title)) = self.current_entry() else { return };
+        let mut entries = read_library(library::HISTORY);
+        let before = entries.first().cloned();
+        library::record(&mut entries, &url, &title);
+        if entries.first() == before.as_ref() {
+            return;
+        }
+        let _ = write_library(library::HISTORY, &entries);
+    }
+
+    fn internal_page(&self, internal: Internal) -> String {
+        match internal {
+            Internal::Bookmarks => {
+                let entries = read_library(library::BOOKMARKS);
+                library::render_page("Favoritos", "Ainda não há favoritos. Carrega em Ctrl+D numa página para a guardar.", &entries, Internal::History.show(), "Histórico")
+            }
+            Internal::History => {
+                let entries = read_library(library::HISTORY);
+                library::render_page("Histórico", "Ainda não há páginas no histórico.", &entries, Internal::Bookmarks.show(), "Favoritos")
+            }
+        }
     }
 
     /// Põe a funcionar a página que acabou de chegar.
@@ -1325,6 +1412,7 @@ impl Browser {
         let (mut picture, mut problem) = (None, None);
         let page = match place {
             Place::Home => self.build(Place::Home, HOME),
+            Place::Internal(internal) => self.build(Place::Internal(internal), &self.internal_page(internal)),
             Place::Data(_) => {
                 self.status = String::from("O navegador não abre páginas escritas no endereço.");
                 return None;
@@ -1853,7 +1941,7 @@ impl Browser {
             return Next::Draw;
         }
         // Estas são do navegador, e as outras são primeiro dos programas da página.
-        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n')) && !self.offer(key) {
+        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n' | 'd' | 'b' | 'h')) && !self.offer(key) {
             return Next::Draw;
         }
         match key {
@@ -1865,6 +1953,9 @@ impl Browser {
             Key::Ctrl('n') => self.shows_numbers ^= true,
             Key::Ctrl('p') => self.print_and_show(),
             Key::Ctrl('m') => self.mute(),
+            Key::Ctrl('d') => self.toggle_bookmark(),
+            Key::Ctrl('b') => return Next::Go(Place::Internal(Internal::Bookmarks), None),
+            Key::Ctrl('h') => return Next::Go(Place::Internal(Internal::History), None),
             Key::Up if self.focus == Focus::Find => self.next_found(false),
             Key::Tab => self.next_field(),
             Key::Escape if self.escape() => {}
@@ -2141,6 +2232,18 @@ fn pictures_of(page: &Page, view: &css::View) -> VecDeque<(Place, Vec<usize>)> {
         }
     }
     found
+}
+
+fn read_library(path: &str) -> Vec<(String, String)> {
+    system::read_file(path)
+        .ok()
+        .and_then(|data| String::from_utf8(data).ok())
+        .map_or_else(Vec::new, |text| library::parse(&text))
+}
+
+fn write_library(path: &str, entries: &[(String, String)]) -> Result<(), i64> {
+    let _ = system::make_folder(library::FOLDER);
+    system::write_file(path, library::format_entries(entries).as_bytes())
 }
 
 fn title_of(page: &Page) -> String {
