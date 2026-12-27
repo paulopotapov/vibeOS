@@ -247,7 +247,7 @@ impl State {
     /// Anda uma linha. Se o programa ainda não corre, começa-o e para logo no princípio.
     fn step(&mut self, order: Order) {
         if !self.is_program() {
-            return self.complain("Só sei andar linha a linha em programas acabados em .vibe ou .s.");
+            return self.complain("Só sei andar linha a linha em programas acabados em .vibe, .s ou .py.");
         }
         match self.running().filter(|profile| self.is_same(profile)) {
             Some(profile) if profile.session.stopped().is_some() => profile.session.order(order),
@@ -570,7 +570,7 @@ impl State {
     /// Guarda e corre, para se ver sempre o que está escrito. Com `hold`, para logo no princípio.
     fn run(&mut self, hold: bool) {
         if !self.is_program() {
-            return self.complain("Só corro programas guardados com um nome acabado em .vibe ou .s.");
+            return self.complain("Só corro programas guardados com um nome acabado em .vibe, .s ou .py.");
         }
         if let Some((profile, _)) = self.stopped() {
             if self.is_same(&profile) {

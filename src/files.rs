@@ -61,7 +61,7 @@ macro_rules! example {
     };
 }
 
-const EXAMPLES: [(&str, &[u8]); 43] = [
+const EXAMPLES: [(&str, &[u8]); 45] = [
     example!("guia.pdf"),
     example!("linguagem.md"),
     example!("ola.vibe"),
@@ -105,6 +105,8 @@ const EXAMPLES: [(&str, &[u8]); 43] = [
     example!("invasor1.png"),
     example!("invasor2.png"),
     example!("explosao.png"),
+    example!("relatorio.py"),
+    example!("dados.txt"),
 ];
 
 /// Põe os exemplos em /exemplos. Os que já lá estiverem ficam como novos.

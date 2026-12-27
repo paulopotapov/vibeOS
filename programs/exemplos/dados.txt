@@ -1,0 +1,7 @@
+# Exemplo de despesas para relatorio.py
+Café;1.20
+Pão;0.85
+Almoço;18.50
+Livro;14.00
+Bilhete;4.50
+Fruta;6.30

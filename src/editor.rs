@@ -456,9 +456,15 @@ const WORDS: &[&str] = &[
     "bool", "float", "int", "not", "or", "text",
 ];
 
+const PYTHON_WORDS: &[&str] = &[
+    "and", "as", "assert", "break", "class", "continue", "def", "del", "elif", "else", "except", "False", "finally",
+    "for", "from", "global", "if", "import", "in", "is", "lambda", "None", "not", "or", "pass", "raise", "return",
+    "True", "try", "while", "with", "yield",
+];
+
 /// Se vale a pena dar cor a um ficheiro com este nome.
 pub fn is_program(name: &str) -> bool {
-    [".rs", ".s", ".S", ".asm", ".vibe"].iter().any(|end| name.ends_with(end))
+    [".rs", ".s", ".S", ".asm", ".vibe", ".py"].iter().any(|end| name.ends_with(end))
 }
 
 /// A cor de cada letra de uma linha. Olha só para a linha, por isso não sabe de
@@ -466,6 +472,7 @@ pub fn is_program(name: &str) -> bool {
 pub fn inks(name: &str, line: &str) -> Vec<Ink> {
     let letters: Vec<char> = line.chars().collect();
     let is_vibe = name.ends_with(".vibe");
+    let is_python = name.ends_with(".py");
     // Em Assembly o que conta é o sítio: a instrução é a primeira palavra, ou a que vem
     // depois do nome desse sítio.
     let is_assembly = crate::assembly::is_assembly(name);
@@ -475,12 +482,19 @@ pub fn inks(name: &str, line: &str) -> Vec<Ink> {
         let at = inks.len();
         let rest = &letters[at..];
         let (len, ink) = match rest[0] {
-            '/' if rest.get(1) == Some(&'/') => (rest.len(), Ink::Comment),
-            '#' if is_vibe => (rest.len(), Ink::Comment),
+            '/' if !is_python && rest.get(1) == Some(&'/') => (rest.len(), Ink::Comment),
+            '#' if is_vibe || is_python => (rest.len(), Ink::Comment),
             '#' if letters[..at].iter().all(|letter| *letter == ' ') && rest.get(1) == Some(&' ') => (rest.len(), Ink::Comment),
             '"' => {
                 let mut end = 1;
                 while end < rest.len() && rest[end] != '"' {
+                    end += if rest[end] == '\\' { 2 } else { 1 };
+                }
+                ((end + 1).min(rest.len()), Ink::Text)
+            }
+            '\'' if is_python => {
+                let mut end = 1;
+                while end < rest.len() && rest[end] != '\'' {
                     end += if rest[end] == '\\' { 2 } else { 1 };
                 }
                 ((end + 1).min(rest.len()), Ink::Text)
@@ -498,6 +512,8 @@ pub fn inks(name: &str, line: &str) -> Vec<Ink> {
                     let ink = if fresh && !is_name { Ink::Word } else { Ink::Plain };
                     fresh = fresh && is_name;
                     ink
+                } else if is_python {
+                    if PYTHON_WORDS.contains(&word.as_str()) { Ink::Word } else { Ink::Plain }
                 } else if WORDS.contains(&word.as_str()) {
                     Ink::Word
                 } else {

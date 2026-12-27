@@ -67,6 +67,7 @@ Sistema
   <ficheiro.vibe>        corre um programa escrito por ti
   <ficheiro.s>           monta e corre Assembly; asm -o jogo jogo.s faz dele um programa
   vibe                   escreve a linguagem linha a linha e ve logo o resultado
+  python [ficheiro.py]   corre um programa Python, ou escreve linha a linha
   examples               volta a por os exemplos em /exemplos
   programs               programas que vem com o sistema; corre-se pelo nome
   share [pasta]          a pasta partilhada com o teu computador

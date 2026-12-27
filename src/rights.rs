@@ -48,7 +48,7 @@ enum Kind {
 /// O que um programa que está a correr pode fazer.
 pub struct Rights {
     kind: Kind,
-    /// O ficheiro do programa. O `vibe` e o `asm` só o dizem ao lê-lo.
+    /// O ficheiro do programa. O `vibe`, o `asm` e o `python` só o dizem ao lê-lo.
     who: Option<String>,
     /// Ainda só corre o compilador, que não faz nada pelas costas.
     compiling: bool,
@@ -70,7 +70,15 @@ fn is_under(path: &str, folder: &str) -> bool {
 
 /// O programa do sistema que sabe correr este ficheiro, se for um dos que se escrevem aqui.
 pub fn language(path: &str) -> Option<&'static str> {
-    if path.ends_with(".vibe") { Some("vibe") } else { path.ends_with(".s").then_some("asm") }
+    if path.ends_with(".vibe") {
+        Some("vibe")
+    } else if path.ends_with(".s") {
+        Some("asm")
+    } else if path.ends_with(".py") {
+        Some("python")
+    } else {
+        None
+    }
 }
 
 fn is_program(path: &str) -> bool {
@@ -97,8 +105,8 @@ impl Rights {
     pub fn built_in(name: &str, arguments: &str, checking: bool, named: Vec<String>) -> Self {
         let kind = match name {
             "navegador" => Kind::Browser,
-            "vibe" if arguments.trim().is_empty() => Kind::User,
-            "vibe" | "asm" if !checking => Kind::Stranger,
+            "vibe" | "python" if arguments.trim().is_empty() => Kind::User,
+            "vibe" | "asm" | "python" if !checking => Kind::Stranger,
             _ => Kind::Reader,
         };
         Self { kind, who: None, compiling: kind == Kind::Stranger, named, yes: Vec::new(), no: Vec::new() }

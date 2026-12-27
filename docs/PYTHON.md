@@ -1,0 +1,62 @@
+# Python nativo no vibeOS — Entrega Gemini
+
+## Decisão de arquitetura: porquê interpretador nativo em Rust em vez de MicroPython
+
+Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpretador Python 3 nativo em Rust `#![no_std]`** (`programs/python.rs` + `programs/python/{lexer,parser,eval}.rs`):
+
+- O MicroPython exige portar uma `libc` bare-metal (`setjmp`/`longjmp`, `malloc`/`free`, `stdio`, `math.h`), um pipeline de cross-compilação C paralelo ao `Makefile` e wrappers para as syscalls do vibeOS.
+- O interpretador nativo em Rust compila diretamente com o `Makefile` existente para um ELF estático `aarch64-unknown-none` de ~280 KB embutido no kernel (`src/built_in.rs`), **100% nativo dentro do vibeOS** (sem depender do Python do Mac).
+- Integra diretamente com `programs/system.rs`, `Checker` do Editor (`--conferir\n` + `system::report`), permissões (`src/rights.rs`) e interrupção preemptiva por `Ctrl+C`.
+
+## O que foi entregue
+
+1. **Interpretador Python 3 nativo** (`programs/python.rs`, `programs/python/lexer.rs`, `programs/python/parser.rs`, `programs/python/eval.rs`):
+   - Blocos por indentação, comentários `#`, números exatos de linha em todos os tokens/AST, f-strings, strings simples/duplas/triplas/raw.
+   - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, funções (`def` com defaults e closures), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
+   - Controlo de fluxo: `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `return`, list comprehensions e slicing.
+   - Built-ins essenciais (`print`, `len`, `range`, `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `abs`, `min`, `max`, `sum`, `sorted`, `enumerate`, `zip`, `reversed`, `round`, `type`, `isinstance`, `input`, `open`) e métodos de `str`, `list` e `dict`.
+   - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
+   - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
+
+2. **Integração no vibeOS**:
+   - `src/built_in.rs`: binário `python` embutido no kernel.
+   - `src/rights.rs`: `.py` reconhecido como linguagem de primeira classe (`rights::language`), permitindo ler e escrever ficheiros na pasta do próprio projeto.
+   - `src/editor.rs` e `src/apps/editor.rs`: realce de sintaxe Python (comentários `#`, strings `'...'`/`"..."`, keywords), execução direta com `Correr` / `Ctrl+R`, e destaque visual em vermelho na linha com erro via `Checker`.
+   - `src/shell.rs`: execução via `python exemplo.py`, `./exemplo.py` ou `exemplo.py`.
+
+3. **Exemplo incluído (`/exemplos/relatorio.py` + `/exemplos/dados.txt`)**:
+   - Lê `dados.txt` na pasta do projeto, calcula total, média, mínimo e máximo, imprime o resumo e guarda `/exemplos/resultado.txt`.
+
+4. **Teste repetível em QEMU (`tests/smoke_python.py`, `make smoke-python`)**:
+   - Valida execução no Terminal, escrita/atualização de ficheiro de saída, erros de sintaxe e execução com ficheiro e linha, interrupção de `while True: pass` com `Ctrl+C`, execução no Editor com `Ctrl+R` e destaque visual de erro na linha 2 no Editor.
+
+## Como experimentar
+
+```bash
+# Compilar o kernel com Python nativo
+make build/vibeos.elf
+
+# Correr o teste end-to-end em QEMU (Terminal + Editor + erros + Ctrl+C)
+make smoke-python
+
+# Experimentar interativamente no ambiente gráfico
+make desktop
+```
+
+Dentro do vibeOS:
+1. No **Terminal**:
+   ```
+   examples
+   cd /exemplos
+   python relatorio.py
+   cat resultado.txt
+   ```
+2. No **Editor**:
+   - Abre `/exemplos/relatorio.py`, prime `Ctrl+R` (ou clica em **Correr**), altera uma linha, volta a correr e vê o resultado atualizado.
+   - Introduz um erro de sintaxe (ex.: `if True` sem `:`) — o Editor destaca a linha a vermelho e mostra o erro na barra de estado.
+   - Para testar interrupção: corre um script com `while True:` / `    pass` no Terminal e prime `Ctrl+C`.
+
+## Limitações conhecidas (primeiro marco)
+
+- Não inclui `import` de módulos externos, `class` / herança, `pip`, NumPy ou biblioteca padrão completa do CPython.
+- Depuração passo-a-passo (`Uma linha` / `Ctrl+P`) continua exclusiva de `.vibe`/`.s`.

@@ -7,7 +7,7 @@ RUST_SOURCES := $(wildcard src/*.rs src/apps/*.rs src/net/*.rs src/crypto/*.rs s
 RUST_FLAGS := --edition=2021 --target $(RUST_TARGET) --crate-type staticlib -C opt-level=2 -C panic=abort -C relocation-model=static
 QEMU ?= qemu-system-aarch64
 
-.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-preview smoke-projects smoke-reader smoke-orders smoke-programs smoke-vibe smoke-network smoke-projects smoke-sound smoke-log asm-demo smoke-asm clean
+.PHONY: all run desktop check test test-https smoke smoke-disk smoke-desktop smoke-browser smoke-preview smoke-projects smoke-reader smoke-orders smoke-programs smoke-vibe smoke-python smoke-network smoke-projects smoke-sound smoke-log asm-demo smoke-asm clean
 all: build/vibeos.elf
 
 build:
@@ -53,7 +53,7 @@ PROGRAMS := $(patsubst programs/%.rs,build/programs/%,$(filter-out programs/syst
 PROGRAM_OPT := s
 build/programs/navegador: PROGRAM_OPT := 2
 
-build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/asm/*.rs programs/navegador/*.rs programs/navegador/*/*.rs programs/navegador/*.s programs/navegador/faces/brotli.bin programs/navegador/*/*.js programs/navegador/*/*.css programs/navegador/js/library/* programs/pdf/*.rs programs/pdf/*.s programs/pdf/letras/* programs/letras/* src/crypto/hash.rs src/search.rs src/picture/*.rs src/picture/*/*) src/abi.rs src/crc.rs crc.s src/font.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
+build/programs/%: programs/%.rs programs/system.rs programs/music.rs programs/wav.rs programs/program.ld $(wildcard programs/vibe/*.rs programs/asm/*.rs programs/python/*.rs programs/navegador/*.rs programs/navegador/*/*.rs programs/navegador/*.s programs/navegador/faces/brotli.bin programs/navegador/*/*.js programs/navegador/*/*.css programs/navegador/js/library/* programs/pdf/*.rs programs/pdf/*.s programs/pdf/letras/* programs/letras/* src/crypto/hash.rs src/search.rs src/picture/*.rs src/picture/*/*) src/abi.rs src/crc.rs crc.s src/font.rs src/heap.rs src/maths.rs src/http.rs src/keys.rs src/line.rs | build
 	mkdir -p build/programs
 	$(RUSTC) --edition=2021 --target $(RUST_TARGET) -C opt-level=$(PROGRAM_OPT) -C panic=abort -C relocation-model=static -C force-frame-pointers=yes -C strip=symbols -C link-arg=-Tprograms/program.ld -C link-arg=-zmax-page-size=4096 -o $@ $<
 
@@ -162,6 +162,9 @@ smoke-programs: build/vibeos.elf
 
 smoke-vibe: build/vibeos.elf
 	python3 tests/smoke_vibe.py $(QEMU) $<
+
+smoke-python: build/vibeos.elf
+	python3 tests/smoke_python.py $(QEMU) $<
 
 smoke-network: build/vibeos.elf
 	python3 tests/smoke_network.py $(QEMU) $<
