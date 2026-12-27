@@ -6,6 +6,9 @@ extern crate alloc;
 
 #[macro_use]
 mod system;
+#[path = "../src/crypto/hash.rs"]
+#[allow(dead_code)]
+mod hash;
 #[path = "python/lexer.rs"]
 mod lexer;
 #[path = "python/parser.rs"]

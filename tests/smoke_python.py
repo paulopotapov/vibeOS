@@ -654,6 +654,19 @@ def terminal(qemu: str, image: str) -> None:
         check("tarefas.py list mostra [x] #1 comprar cafe", "[x] #1 comprar cafe" in out, out)
         shell_run(vm, "cd /", next_prompt=PROMPT)
 
+        # 15. Modulo hashlib (SHA-256)
+        out = vm.run(
+            'python -c \'import hashlib; print(hashlib.sha256("abc")); print(hashlib.sha256(""))\'',
+            timeout=20,
+        )
+        check(
+            "hashlib.sha256 corresponde aos vetores NIST para 'abc' e ''",
+            out
+            == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+            out,
+        )
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:
@@ -952,6 +965,48 @@ def editor(qemu: str, image: str) -> None:
         vm.click(wx + 18, wy - 16)
         vm.until(PROMPT, timeout=15)
         eventually("janela.py fecha e volta ao desktop vazio", lambda: corner(vm) is None, timeout=10)
+
+        # 4. Abrir /exemplos/painel.py com ui, db, vibeos e datetime
+        shell_run(vm, "cd /exemplos", next_prompt="vibeOS /exemplos> ")
+        out = shell_run(vm, "python /exemplos/tarefas.py add Rever painel", prompt="vibeOS /exemplos> ", timeout=30)
+        check("tarefas.py add cria tarefa para painel.py", "Criada #1: Rever painel" in out, out)
+        vm.send("python /exemplos/painel.py\r")
+        vm.until("python /exemplos/painel.py\n", timeout=10)
+        eventually("painel.py abre janela nativa", lambda: corner(vm) is not None, timeout=10)
+        px, py = vm.window()
+
+        def has_painel_chrome() -> bool:
+            picture = vm.picture()
+            header = (px, py, 420, 64)
+            bar = (px, py + 64, 420, 4)
+            return (
+                picture.count(0x161B26, header) > 20000
+                and picture.count(0x38BDF8, bar) > 1500
+            )
+
+        eventually(
+            "painel.py desenha cabecalho escuro 0x161B26 e barra ciano 0x38BDF8",
+            has_painel_chrome,
+            timeout=10,
+        )
+        badge_area = (px + 16, py + 104, 42, 22)
+        eventually(
+            "painel.py mostra tarefa pendente [ ] em ambar 0xF59E0B",
+            lambda: (pic := vm.picture()).count(0xF59E0B, badge_area) >= 3
+            and pic.count(0x4FD18B, badge_area) == 0,
+            timeout=10,
+        )
+        vm.click(px + 120, py + 115)
+        eventually(
+            "clique na tarefa alterna para [x] em verde 0x4FD18B",
+            lambda: (pic := vm.picture()).count(0x4FD18B, badge_area) >= 3
+            and pic.count(0xF59E0B, badge_area) == 0,
+            timeout=10,
+        )
+        vm.click(px + 18, py - 16)
+        vm.until("vibeOS /exemplos> ", timeout=15)
+        eventually("painel.py fecha e volta ao desktop vazio", lambda: corner(vm) is None, timeout=10)
+        shell_run(vm, "cd /", next_prompt=PROMPT)
 
 
 if __name__ == "__main__":

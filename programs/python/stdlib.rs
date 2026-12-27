@@ -87,6 +87,8 @@ pub enum StdlibFn {
     DbUpdate,
     DbDelete,
     DbTables,
+    // hashlib
+    HashlibSha256,
 }
 
 impl StdlibFn {
@@ -143,6 +145,7 @@ impl StdlibFn {
             StdlibFn::DbUpdate => "update",
             StdlibFn::DbDelete => "delete",
             StdlibFn::DbTables => "tables",
+            StdlibFn::HashlibSha256 => "sha256",
         }
     }
 }
@@ -240,6 +243,9 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
                 s.set_local("update", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbUpdate)));
                 s.set_local("delete", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbDelete)));
                 s.set_local("tables", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbTables)));
+            }
+            "hashlib" => {
+                s.set_local("sha256", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HashlibSha256)));
             }
             _ => return None,
         }
@@ -686,6 +692,13 @@ pub fn call_stdlib(
             let text = need_str("copy", &args[0], path, line)?;
             host.clipboard_set(text);
             Ok(Value::None)
+        }
+        StdlibFn::HashlibSha256 => {
+            no_kwargs("sha256", &kwargs, path, line)?;
+            expect_arity("sha256", &args, 1, 1, path, line)?;
+            let data = need_str("sha256", &args[0], path, line)?;
+            let digest = crate::hash::sha256(data.as_bytes());
+            Ok(Value::Str(hex_encode(&digest)))
         }
         StdlibFn::CollectionsCounter => {
             no_kwargs("Counter", &kwargs, path, line)?;
@@ -3169,4 +3182,14 @@ fn db_tables(
     names.sort();
     let out = names.into_iter().map(Value::Str).collect();
     Ok(Value::List(Rc::new(RefCell::new(out))))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }

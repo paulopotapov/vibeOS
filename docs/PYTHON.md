@@ -32,6 +32,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
      - `collections` (`Counter`, `most_common`)
      - `itertools` (`chain`, `islice`, `repeat`, `product`)
      - `db` (`create_table`, `insert`, `select`, `update`, `delete`, `tables` — base de dados documental persistente em disco no `vibeFS`)
+     - `hashlib` (`sha256` reutilizando o SHA-256 nativo do kernel)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 
@@ -47,6 +48,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
    - `/exemplos/janela.py`: app gráfica nativa interativa em ~24 linhas (`import ui, random`) que abre janela no vibeOS, desenha formas/texto e cria círculos coloridos ao clicar.
    - `/exemplos/tarefas.py`: gestor de tarefas persistente (`add`, `list`, `done`, `del`) construído sobre `import db`.
    - `/exemplos/agente.py`: agente IA nativo (`--url`, `--model`, `--file`, `--history`) ligado a Ollama/LLM por `http.post` com histórico persistente em `agente.db`.
+   - `/exemplos/painel.py`: painel gráfico interativo de Sistema & Tarefas (`import ui, db, vibeos, datetime`) com relógio, RAM livre e lista clicável de `tarefas.db`.
 
 4. **Teste repetível em QEMU (`tests/smoke_python.py`, `make smoke-python`)**:
    - 27 verificações automáticas: Terminal, escrita/atualização de ficheiros, `import` multi-ficheiro (`util.py` + `json` + `math` + `os` + `sys`), servidor HTTP em Python respondendo JSON real ao Mac, erros de sintaxe/execução com ficheiro e linha, interrupção `Ctrl+C`, execução no Editor (`Ctrl+R`) e destaque visual de erro na linha 2.
