@@ -47,6 +47,7 @@ fn is_html(path: &str) -> bool {
 enum Asking {
     SaveAs,
     Find,
+    GoToLine,
 }
 
 struct State {
@@ -518,6 +519,7 @@ impl State {
                 let selected = self.editor.selected().filter(|text| !text.contains('\n'));
                 Field::new("Procurar", selected.as_deref().unwrap_or(&self.wanted))
             }
+            Asking::GoToLine => Field::new("Ir para linha", ""),
         };
         self.asking = Some((asking, field));
     }
@@ -667,6 +669,17 @@ impl State {
                 self.wanted = text;
                 self.find();
             }
+            Asking::GoToLine => {
+                let Some(number) = text.trim().parse::<usize>().ok().filter(|number| *number > 0) else {
+                    return self.complain("Número de linha inválido.");
+                };
+                let count = self.editor.lines().len();
+                if number > count {
+                    return self.complain(&alloc::format!("O ficheiro tem apenas {count} linhas."));
+                }
+                self.editor.point(number - 1, 0, false);
+                self.say(&alloc::format!("Linha {number}."));
+            }
         }
     }
 
@@ -689,6 +702,7 @@ impl State {
             Key::Ctrl('s') if shift => self.ask(Asking::SaveAs),
             Key::Ctrl('s') => self.save(),
             Key::Ctrl('f') => self.ask(Asking::Find),
+            Key::Ctrl('j') => self.ask(Asking::GoToLine),
             Key::Ctrl('g') => self.find(),
             Key::Ctrl('r') if shift || self.path.as_deref().is_some_and(is_html) => self.preview(),
             Key::Ctrl('r') => self.run(false),
@@ -895,15 +909,18 @@ pub extern "C" fn run(argument: usize) {
             }
             Some(Event::Menu(x, y)) if state.is_vibe() => {
                 let key = |key| Event::Key(Key::Ctrl(key), false);
-                let own = [("Correr", key('r')), ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), ("", Event::Chosen("")), ("Arrumar o código", key('i')), ("Ir ter com este nome", key('b')), ("", Event::Chosen(""))];
+                let own = [("Correr", key('r')), ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), ("", Event::Chosen("")), ("Arrumar o código", key('i')), ("Ir ter com este nome", key('b')), ("Ir para linha", Event::Chosen("Ir para linha")), ("", Event::Chosen(""))];
                 window.menu(x, y, &[&own[..], &desktop::TEXT_MENU].concat());
             }
+            Some(Event::Chosen("Ir para linha")) => state.ask(Asking::GoToLine),
             Some(Event::Menu(x, y)) => {
                 let key = |key| Event::Key(Key::Ctrl(key), false);
                 let run = ("Correr", key('r'));
                 let line = ("", Event::Chosen(""));
-                let walk = [run, ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), line];
-                window.menu(x, y, &[if state.is_program() { &walk[..] } else { &[] }, &desktop::TEXT_MENU].concat());
+                let line_menu = ("Ir para linha", Event::Chosen("Ir para linha"));
+                let plain = [line_menu];
+                let walk = [run, ("Andar uma linha", key('p')), ("Correr até ao cursor", key('k')), ("Parar sempre nesta linha", key('l')), ("Ver o tempo", key('t')), line, line_menu];
+                window.menu(x, y, &[if state.is_program() { &walk[..] } else { &plain[..] }, &desktop::TEXT_MENU].concat());
             }
             Some(Event::Press(x, y)) if state.hold(x, y) => {}
             Some(Event::Drag(x, y)) if state.knob.as_ref().is_some_and(Knob::is_held) => {

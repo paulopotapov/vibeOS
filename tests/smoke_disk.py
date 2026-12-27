@@ -54,7 +54,86 @@ def pipes(vm: VM) -> None:
     check("Ctrl+C a meio não estraga o terminal", vm.run("echo ola") == "ola\n")
     vm.save("juntos/comandos", "echo a | cat\necho b")
     check("um ficheiro de comandos no meio", vm.run("run juntos/comandos | sort") == "a\nb\n")
+    scripting(vm)
+    automation(vm)
+    filters(vm)
     vm.run("rm -r juntos")
+
+
+def filters(vm: VM) -> None:
+    """sed, xargs, basename e dirname, com ficheiros e pipes."""
+    vm.save("juntos/sed.txt", "banana\nbanana")
+    check("sed sem g", vm.run("sed s/a/o/ juntos/sed.txt") == "bonana\nbonana\n")
+    check("sed com g", vm.run("sed s/a/o/g juntos/sed.txt") == "bonono\nbonono\n")
+    check("sed em pipe", vm.run("cat juntos/sed.txt | sed s/a/X/g | first 1") == "bXnXnX\n")
+    check("xargs", vm.run("seq 3 | xargs echo item") == "item 1\nitem 2\nitem 3\n")
+    check("xargs em pipe", vm.run("seq 3 | xargs echo | count") == "3 linhas, 3 palavras, 6 letras\n")
+    check("basename", vm.run("basename /pasta/coisa.txt") == "coisa.txt\n" and vm.run("basename /pasta/") == "pasta\n")
+    check("dirname", vm.run("dirname /pasta/coisa.txt") == "/pasta\n" and vm.run("dirname /") == "/\n" and vm.run("dirname coisa.txt") == ".\n")
+
+
+def automation(vm: VM) -> None:
+    """seq, tee e watch, incluindo o Ctrl+C para parar o watch."""
+    check("seq", vm.run("seq 5") == "1\n2\n3\n4\n5\n")
+    check("seq com inicio", vm.run("seq 2 5") == "2\n3\n4\n5\n")
+    vm.save("juntos/seqs", "for i in $(seq 3); do\n  echo \"n $i\"\ndone")
+    check("for com seq", vm.run("run juntos/seqs") == "n 1\nn 2\nn 3\n")
+    check("tee", vm.run("echo ola | tee juntos/t.txt") == "ola\n" and vm.run("cat juntos/t.txt") == "ola\n")
+    check("tee -a", vm.run("echo mais | tee -a juntos/t.txt") == "mais\n" and vm.run("cat juntos/t.txt") == "ola\nmais\n")
+    vm.send("watch 1 echo tick\r")
+    vm.until("watch 1 echo tick\n", timeout=10)
+    vm.until("tick\n", timeout=10)
+    vm.send("\x03")
+    vm.until("vibeOS> ", timeout=10)
+    check("watch para com Ctrl+C", vm.run("echo vivo") == "vivo\n")
+
+
+def scripting(vm: VM) -> None:
+    """Scripts com blocos, if/else, for, substituição de comandos e contas."""
+    vm.save("juntos/script", "\n".join([
+        "set N=$(wc < juntos/a)",
+        "if test -f juntos/a; then",
+        "  echo \"tem $(echo ficheiro)\"",
+        "else",
+        "  echo errado",
+        "fi",
+        "if test -d juntos/ausente; then",
+        "  echo errado",
+        "else",
+        "  echo \"sem pasta\"",
+        "fi",
+        "for i in 2 3; do",
+        "  echo \"dobro $((i * 2))\"",
+        "done",
+        "echo \"N=$N\"",
+    ]))
+    shown = vm.run("run juntos/script", timeout=30)
+    check("if/else, for, $(...) e $((...))", shown == "tem ficheiro\nsem pasta\ndobro 4\ndobro 6\nN=5 linhas, 5 palavras, 24 letras\n", shown)
+    vm.save("juntos/script2", "\n".join([
+        "i=0",
+        "while test $i -lt 5; do",
+        "  i=$((i + 1))",
+        "  if test $i -eq 2; then continue; fi",
+        "  if test $i -eq 4; then break; fi",
+        "  echo \"w $i\"",
+        "done",
+        "for n in um dois tres quatro; do",
+        "  if test $n = \"dois\"; then continue; fi",
+        "  if test $n = \"quatro\"; then break; fi",
+        "  echo \"f $n\"",
+        "done",
+        "soma() {",
+        "  echo \"s $(( $1 + $2 ))\"",
+        "  return 0",
+        "}",
+        "ola() { echo \"$1 e $@\"; }",
+        "soma 2 3",
+        "ola a b",
+        "echo \"linha lida\" | read linha",
+        "echo \"r $linha\"",
+    ]))
+    shown = vm.run("run juntos/script2", timeout=30)
+    check("while, break, continue, funcoes, test -lt e read", shown == "w 1\nw 3\nf um\nf tres\ns 5\na e a b\nr linha lida\n", shown)
 
 
 def names(listing: str) -> list[str]:

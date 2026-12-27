@@ -169,6 +169,26 @@ pub fn read_file(name: &str) -> Result<Vec<u8>, i64> {
     }
 }
 
+pub fn read_file_at(name: &str, offset: usize, len: usize) -> Result<Vec<u8>, i64> {
+    if len > 16 << 20 { return Err(abi::BAD_ARGUMENT); }
+    let mut data = alloc::vec![0; len];
+    let read = check(call(FILE_READ_AT, [name.as_ptr() as u64, name.len() as u64, offset as u64, len as u64, data.as_mut_ptr() as u64, data.len() as u64]))?;
+    data.truncate(read as usize);
+    Ok(data)
+}
+
+pub fn list_files(name: &str) -> Result<Vec<String>, i64> {
+    let mut data = alloc::vec![0; 64 << 10];
+    let read = check(call(FILE_LIST, [name.as_ptr() as u64, name.len() as u64, data.as_mut_ptr() as u64, data.len() as u64, 0, 0]))?;
+    data.truncate(read as usize);
+    Ok(String::from_utf8_lossy(&data).lines().map(String::from).collect())
+}
+
+pub fn append_file(name: &str, data: &[u8]) -> Result<(), i64> {
+    if data.len() > 16 << 20 { return Err(abi::BAD_ARGUMENT); }
+    check(call(FILE_APPEND, [name.as_ptr() as u64, name.len() as u64, data.as_ptr() as u64, data.len() as u64, 0, 0])).map(drop)
+}
+
 pub fn write_file(name: &str, data: &[u8]) -> Result<(), i64> {
     let arguments = [name.as_ptr() as u64, name.len() as u64, data.as_ptr() as u64, data.len() as u64, 0, 0];
     check(call(FILE_WRITE, arguments)).map(drop)

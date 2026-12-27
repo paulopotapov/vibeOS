@@ -22,6 +22,11 @@ PAGES = {
     "/programa": '<title>Programa</title><div id="a">Conta</div><p id="b">0</p><button id="c" type="button">Devagar</button><p id="d"></p>'
     '<script>let vezes = 0; a.addEventListener("click", () => { b.textContent = ++vezes; });'
     'c.onclick = () => setTimeout(async () => { d.textContent = await (await fetch("/dados")).text(); }, 300)</script>',
+    "/dinamica": '<title>Estilos</title><input placeholder="Mensagem"><p id="aviso">início</p>'
+    r'<script>const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "/novo.css";'
+    r'document.head.appendChild(link); if (/[\p{Cc}\u2028\u2029\ufffd]/u.test("\n") && !/\p{Cc}/u.test("A")) '
+    'document.getElementById("aviso").textContent = "controlo reconhecido";</script>',
+    "/novo.css": "input { color: red }",
     "/dados": "já cá está",
     # No papel é de outra cor, e a página tenta guardar-se sozinha.
     "/fatura": '<title>Fatura nº 7</title><style>body { margin: 0 } h1 { background: #123456; color: white }</style><link rel="stylesheet" href="/papel.css" media="print">'
@@ -111,6 +116,10 @@ def main(qemu: str, image: str) -> None:
         check("nem fica no registo", "segredo" not in vm.run("log"))
         exactly("e não vai sem cifra", "enviar 4", "falhou: uma palavra-passe só pode seguir por POST para o mesmo site seguro")
         check("o site não recebeu nada", not any("/entrar" in one for one in asked), str(asked))
+
+        vm.run(f"abrir {home}/dinamica")
+        eventually("a página acrescentou uma folha de estilo", lambda: "/novo.css" in asked)
+        says("campo e expressão Unicode continuam ativos", "ler", "Mensagem", "controlo reconhecido")
 
         exactly("um site que não existe", "abrir http://10.0.2.2:1/", "falhou: ninguém atende nesse endereço")
         vm.run(f"abrir {home}/programa")

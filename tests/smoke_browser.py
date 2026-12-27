@@ -220,12 +220,24 @@ def run(qemu: str, image: str, folder: str) -> None:
         went("abre um endereço", "/", lambda: vm.run(f"open http://{home}/"))
         eventually("numa janela", lambda: corner(vm))
         x, y = vm.window()
-        bar = (x + 150, y, 200, 46)
+        vm.keys("ctrl-t", "ctrl-1", "ctrl-w")
+        check("abre, troca e fecha abas", vm.run("tasks").count("navegador") == 1, vm.run("tasks"))
+        vm.keys("ctrl-l", "ctrl-u")
+        vm.keys("v", "i", "b", "e", "shift-dot", "shift-7", "shift-7", "t", "r", "a", "n", "s", "f", "e", "r", "e", "n", "c", "i", "a", "s")
+        vm.keys("ret")
+        check("vibe://transferencias abre o Gestor", "navegador" in vm.run("tasks"), vm.run("tasks"))
+        vm.keys("ctrl-l", "ctrl-u")
+        for letter in f"http://{home}/":
+            vm.keys({".": "dot", ":": "shift-dot", "/": "shift-7"}.get(letter, letter))
+            time.sleep(0.02)
+        vm.keys("ret")
+        time.sleep(0.5)
+        bar = (x + 150, y, 200, 76)
         check("avisa que não é seguro", vm.picture().count(WARNING, bar) > 8)
         went("uma ligação", "/pasta/dois.html", link)
         went("uma ligação para outra pasta", "/tres", link)
-        vm.click(x + 20, y + 20)
-        vm.click(x + 20, y + 20)
+        vm.keys("backspace")
+        vm.keys("backspace")
         time.sleep(0.3)
         went("voltou atrás duas vezes sem pedir nada", "/pasta/dois.html", link)
         vm.keys("backspace")
@@ -258,18 +270,18 @@ def run(qemu: str, image: str, folder: str) -> None:
         PAGES["/campos"] = ("text/html", FIELDS)
         went("uma página com campos de todos os tipos", "/campos", lambda: address(f"{home}/campos"))
         time.sleep(0.5)
-        vm.drag((x + 10, y + 46 + 13), (x + 210, y + 46 + 60))
+        vm.drag((x + 10, y + 76 + 13), (x + 210, y + 76 + 60))
         # A data escreve-se com os números do teclado, ou escolhe-se no calendário.
-        vm.click(x + 14, y + 46 + 60)
+        vm.click(x + 14, y + 76 + 60)
         vm.keys("esc")
         vm.type("24122026")
-        vm.click(x + 180, y + 46 + 60)
+        vm.click(x + 180, y + 76 + 60)
         vm.keys("right", "ret")
-        vm.click(x + 30, y + 46 + 110)
+        vm.click(x + 30, y + 76 + 110)
         vm.hold("ctrl", True)
-        vm.click(x + 30, y + 46 + 150)
+        vm.click(x + 30, y + 76 + 150)
         vm.hold("ctrl", False)
-        vm.click(x + 30, y + 46 + 220)
+        vm.click(x + 30, y + 76 + 220)
         vm.keys("up", "up", "down")
         went("mexem-se com o rato e com o teclado", "/procura?b=10&d=2026-12-25&l=um&l=tres&n=6", lambda: vm.keys("ret"))
         vm.keys("backspace")
@@ -284,7 +296,7 @@ def run(qemu: str, image: str, folder: str) -> None:
             vm.run(f"escrever {pick(name)} {text}")
         told = vm.run("ler")
         check("os programas ouvem cada campo", "Sábado, 2 de janeiro, às 21:30" in told and "Somos 20" in told and "*Bolo*, Sumos, Balões, Música, *Gelo*" in told, told)
-        check("a cor chega à página", vm.picture().count(0x336699, (x + 600, y + 46, 340, 340)) > 40_000)
+        check("a cor chega à página", vm.picture().count(0x336699, (x + 600, y + 76, 340, 340)) > 40_000)
         check("e uma data que não há não serve", "não serve" in vm.run(f"escrever {pick('Dia')} 2027-02-30"))
         vm.run(f"clicar {pick('Marcar')}")
         told = vm.run("ler")
@@ -310,7 +322,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         PAGES["/longa"] = ("text/html", "<p>agulha</p>" + "<p>palha</p>" * 200 + "<p>uma agulha</p>")
         went("uma página comprida", "/longa", lambda: address(f"{home}/longa"))
         # A primeira linha da página, e o que está por baixo dela.
-        first, rest = (x, y + 46, 200, 60), (x, y + 106, 900, 504)
+        first, rest = (x, y + 76, 200, 60), (x, y + 136, 900, 504)
         marked = lambda color: vm.picture().count(color, rest)
 
         def is_first_marked() -> bool:
@@ -332,8 +344,8 @@ def run(qemu: str, image: str, folder: str) -> None:
         # O menu abre com o canto no rato: a primeira linha fica logo por baixo.
         pick = lambda left, top, row=0: (vm.right(left, top), time.sleep(0.3), vm.click(left + 40, top + 20 + 28 * row), time.sleep(0.3))
         # Da segunda palavra até ao fim.
-        vm.drag((x + 44 + 39, y + 78), (x + 500, y + 78))
-        eventually("arrastar escolhe texto", lambda: vm.picture().count(0xCDC7FF, (x, y + 46, 900, 80)) > 300)
+        vm.drag((x + 44 + 39, y + 108), (x + 500, y + 108))
+        eventually("arrastar escolhe texto", lambda: vm.picture().count(0xCDC7FF, (x, y + 76, 900, 80)) > 300)
         vm.keys("ctrl-c")
         left, top = field()
         pick(left + 20, top + 10)
@@ -388,7 +400,7 @@ def run(qemu: str, image: str, folder: str) -> None:
             (width, top), dots, picture = photos[name], (samples / f"{name}.rgba").read_bytes(), vm.picture()
             for row in range(len(dots) // 4 // width):
                 line = dots[row * width * 4:][:width * 4]
-                start = ((y + 46 + top + row) * picture.width + x) * 3
+                start = ((y + 76 + top + row) * picture.width + x) * 3
                 if picture.pixels[start:start + width * 3] != bytes(value for at, value in enumerate(line) if at % 4 < 3):
                     return False
             return True
@@ -397,13 +409,13 @@ def run(qemu: str, image: str, folder: str) -> None:
             eventually(f"{name} sai com os pontos todos certos", lambda: looks_right(name))
         check("e só se pede a versão que se vai usar", "/nunca" not in asked and "/nunca.avif" not in asked, str(asked))
         turns = set()
-        eventually("um GIF anda sozinho", lambda: turns.add(vm.picture().at(x + 210, y + 46 + 20)) or turns >= {0x9a1b2c, 0x1b9a2c, 0x2c1b9a})
+        eventually("um GIF anda sozinho", lambda: turns.add(vm.picture().at(x + 210, y + 76 + 20)) or turns >= {0x9a1b2c, 0x1b9a2c, 0x2c1b9a})
         turns.clear()
-        eventually("e também num fundo", lambda: turns.add(vm.picture().at(x + 480, y + 46 + 250)) or turns >= {0x9a1b2c, 0x1b9a2c, 0x2c1b9a})
-        check("o que vem depois fica por cima dela", vm.picture().count(0x345678, (x + 200, y + 46 + 60, 30, 30)) == 900)
-        eventually("outro só dá uma volta, e fica na última", lambda: vm.picture().at(x + 310, y + 46 + 20) == 0x107b6a)
+        eventually("e também num fundo", lambda: turns.add(vm.picture().at(x + 480, y + 76 + 250)) or turns >= {0x9a1b2c, 0x1b9a2c, 0x2c1b9a})
+        check("o que vem depois fica por cima dela", vm.picture().count(0x345678, (x + 200, y + 76 + 60, 30, 30)) == 900)
+        eventually("outro só dá uma volta, e fica na última", lambda: vm.picture().at(x + 310, y + 76 + 20) == 0x107b6a)
         time.sleep(0.6)
-        check("e já não sai de lá", vm.picture().at(x + 310, y + 46 + 20) == 0x107b6a)
+        check("e já não sai de lá", vm.picture().at(x + 310, y + 76 + 20) == 0x107b6a)
 
         # Cinquenta degradês, que têm de ficar como no Chromium. Só se perdoam os arredondamentos,
         # e os sítios onde a cor muda de repente.
@@ -411,9 +423,9 @@ def run(qemu: str, image: str, folder: str) -> None:
         PAGES["/degrades"] = ("text/html", (samples / "degrades.html").read_text())
         PAGES["/degrades.png"] = ("image/png", (samples / "degrades.png").read_bytes())
         PAGES["/chromium"] = ("text/html", "<style>* { margin: 0 }</style><img src=degrades.png>")
-        area = (x, y + 46, 896, 404)
+        area = (x, y + 76, 896, 404)
         went("os degradês que o Chromium pintou", "/degrades.png", lambda: address(f"{home}/chromium"))
-        eventually("que são uma imagem", lambda: vm.picture().at(x + 12, y + 46 + 12) != 0xffffff)
+        eventually("que são uma imagem", lambda: vm.picture().at(x + 12, y + 76 + 12) != 0xffffff)
         time.sleep(0.5)
         theirs = vm.picture().part(area)
         went("e os mesmos, pintados aqui", "/degrades", lambda: address(f"{home}/degrades"))
@@ -431,7 +443,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         PAGES["/cantos.png"] = ("image/png", (samples / "cantos.png").read_bytes())
         PAGES["/chromium2"] = ("text/html", "<style>* { margin: 0 }</style><img src=cantos.png>")
         went("as sombras que o Chromium pintou", "/cantos.png", lambda: address(f"{home}/chromium2"))
-        eventually("que são outra imagem", lambda: vm.picture().at(x + 12 + 25, y + 46 + 12 + 17) == 0x4488FF)
+        eventually("que são outra imagem", lambda: vm.picture().at(x + 12 + 25, y + 76 + 12 + 17) == 0x4488FF)
         time.sleep(0.5)
         theirs = vm.picture().part(area)
         went("e as mesmas, pintadas aqui", "/cantos", lambda: address(f"{home}/cantos"))
@@ -448,9 +460,9 @@ def run(qemu: str, image: str, folder: str) -> None:
         PAGES["/filtros.png"] = ("image/png", (samples / "filtros.png").read_bytes())
         PAGES["/chromium3"] = ("text/html", "<style>* { margin: 0 }</style><img src=filtros.png>")
         went("os filtros que o Chromium pintou", "/filtros.png", lambda: address(f"{home}/chromium3"))
-        eventually("que são outra imagem ainda", lambda: vm.picture().at(x + 12 + 39, y + 46 + 5 * 88 + 72) == 0x0000FF)
+        eventually("que são outra imagem ainda", lambda: vm.picture().at(x + 12 + 39, y + 76 + 5 * 88 + 72) == 0x0000FF)
         time.sleep(0.5)
-        area = (x, y + 46, 944, 528)
+        area = (x, y + 76, 944, 528)
         theirs = vm.picture().part(area)
         went("e os mesmos, feitos aqui", "/filtros", lambda: address(f"{home}/filtros"))
         eventually("também são quase iguais", lambda: is_near(1500))
@@ -472,7 +484,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         PAGES["/forrada"] = ("text/html", "<style>body { margin: 0; background: #123456 url(fundo.png) center top / cover no-repeat }</style>olá")
         went("uma página forrada com uma imagem", "/forrada", lambda: address(f"{home}/forrada"))
         # Só fica a cor na risca onde se anda para cima e para baixo.
-        eventually("a cor não a tapa", lambda: size(0x654321) > 940 * 570 and size(0x123456) <= 12 * 574)
+        eventually("a cor não a tapa", lambda: size(0x654321) > 940 * 540 and size(0x123456) <= 12 * 544)
 
         # Uma página que dá tanto que fazer que nunca acaba de se pintar também recebe as imagens dela.
         PAGES["/pesada"] = ("text/html", """<style>body { margin: 0; height: 900px; background: #234567 url(tardia.png) } @keyframes anda { to { background: #ff0000 } }
@@ -491,12 +503,12 @@ def run(qemu: str, image: str, folder: str) -> None:
         eventually("veem-se num botão, com a cor dele", lambda: size(0x975310) == 30 * 30)
         eventually("e os que vêm no endereço", lambda: size(0x864209) == 20 * 20)
         check("o menu está fechado", size(0x246813) == 0)
-        vm.move(x + 50, y + 46 + 20)
+        vm.move(x + 50, y + 76 + 20)
         eventually("abre-se com o rato por cima", lambda: size(0x246813) == 100 * 40)
-        vm.move(x + 120, y + 46 + 20)
+        vm.move(x + 120, y + 76 + 20)
         time.sleep(0.5)
         check("e não se fecha quando se vai para dentro dele", size(0x246813) > 100 * 40 - 400, size(0x246813))
-        went("dá para carregar", "/nunca", lambda: vm.click(x + 140, y + 46 + 20))
+        went("dá para carregar", "/nunca", lambda: vm.click(x + 140, y + 76 + 20))
 
         # Coisas que se mexem, rodam e mudam de tamanho.
         PAGES["/mexida"] = ("text/html", """<style>* { margin: 0 } body { height: 400px } div { position: absolute; width: 40px; height: 40px }
@@ -515,7 +527,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         check("outra não para de rodar", len(turns) > 1 and all(1300 <= one <= 1600 for one in turns), str(turns))
         check("uma caixa rodada corta-se pela de fora", size(0x3948ba) == 30 * 60 and size(0x1728a9) == 30 * 60, f"{size(0x3948ba)} {size(0x1728a9)}")
         check("nada mexe sem o rato", size(0xa1b213) == 40 * 40)
-        vm.move(x + 40, y + 46 + 40)
+        vm.move(x + 40, y + 76 + 40)
         # O rato tapa um bocado, e os lados ficam macios.
         eventually("com o rato por cima, cresce", lambda: 78 * 78 - 300 <= size(0xa1b213) <= 80 * 80)
         vm.move(x + 600, y + 400)
@@ -553,7 +565,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         check("e ainda não a largou", "/diz?largou=ArrowRight" not in asked)
         vm.hold("right", False)
         eventually("sabe quando se larga", lambda: "/diz?largou=ArrowRight" in asked)
-        vm.drag((x + 220, y + 46 + 70), (x + 270, y + 46 + 70))
+        vm.drag((x + 220, y + 76 + 70), (x + 270, y + 76 + 70))
         vm.move(x + 600, y + 400)
         eventually("e arrasta-se com o rato", lambda: size(0xe1a27d) == 90 * 40)
         vm.keys("spc")
@@ -576,7 +588,7 @@ def run(qemu: str, image: str, folder: str) -> None:
         eventually("e das letras", told("letra=ola"))
         vm.keys("ret")
         eventually("e do Enter", told("enter="))
-        vm.click(x + 20, y + 20)
+        vm.click(x + 20, y + 53)
         eventually("andar para trás fica na mesma página", told("voltou=/programa"))
         check("sem ir a lado nenhum", "/nunca" not in asked and asked.count("/programa") == 1, str(asked))
         went("outra página", "/eterno", lambda: address(f"{home}/eterno"))

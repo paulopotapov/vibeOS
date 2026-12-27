@@ -171,6 +171,10 @@ pub fn open_editor(path: &str) {
     start(EDITOR, Some(path));
 }
 
+pub fn open_pdf(path: &str, page: usize) {
+    start(READER, Some(&alloc::format!("{path}\n{page}")));
+}
+
 /// Mostra uma pasta nos Ficheiros.
 pub fn open_folder(path: &str) {
     start(FILES, Some(path));
@@ -179,6 +183,13 @@ pub fn open_folder(path: &str) {
 /// Abre uma página local numa janela de pré-visualização.
 pub fn preview_html(path: &str) {
     start(INTERNET, Some(&alloc::format!("--preview\n{path}")));
+}
+
+pub(crate) const TERMINAL_DIRECTORY: &str = "\u{001e}diretorio:";
+
+/// Abre o Terminal já dentro desta pasta.
+pub fn open_terminal_folder(path: &str) {
+    start(TERMINAL, Some(&alloc::format!("{TERMINAL_DIRECTORY}{path}")));
 }
 
 /// Abre um endereço no navegador.

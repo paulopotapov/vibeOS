@@ -31,6 +31,9 @@ fn size(window: &Window) -> (usize, usize) {
 extern "C" fn command_line(request: usize) {
     let (number, program) = *unsafe { Box::from_raw(request as *mut (Number, Option<String>)) };
     scheduler::set_terminal(number);
+    if let Some(directory) = program.as_deref().and_then(|argument| argument.strip_prefix(super::TERMINAL_DIRECTORY)) {
+        shell::run_directory(String::from(directory));
+    }
     shell::run(program);
 }
 
@@ -38,7 +41,8 @@ extern "C" fn command_line(request: usize) {
 pub extern "C" fn run(argument: usize) {
     let program = super::take_path(argument);
     // Um programa costuma abrir a janela dele: esta não precisa de ocupar tanto.
-    let (columns, rows) = if program.is_some() { (60, 12) } else { (90, 27) };
+    let runs_program = program.as_deref().is_some_and(|argument| !argument.starts_with(super::TERMINAL_DIRECTORY));
+    let (columns, rows) = if runs_program { (60, 12) } else { (90, 27) };
     let Some(mut window) = Window::open("Terminal", columns * WIDTH + 2 * MARGIN, rows * HEIGHT + 2 * MARGIN) else { return };
     let (columns, rows) = size(&window);
     let Some(number) = terminal::open(columns, rows, window.id()) else { return };

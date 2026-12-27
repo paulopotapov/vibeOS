@@ -256,6 +256,18 @@ fn wait_address() -> Result<(), Error> {
     wait(5_000, |network, _| network.net.address.map(|_| Ok(()))).map_err(|_| Error::NotReady)
 }
 
+/// Volta a pedir o endereço ao DHCP e espera pela resposta nova.
+pub fn renew() -> Result<Address, Error> {
+    with(|network, now| {
+        network.net.renew(now);
+        Ok(())
+    })?;
+    wait(CONNECT_MS, |network, _| match network.net.address {
+        Some(address) if !network.net.renewing() => Some(Ok(address)),
+        _ => None,
+    })
+}
+
 pub fn resolve(name: &str) -> Result<Ip, Error> {
     if let Some(ip) = net::parse_ip(name) {
         return Ok(ip);
@@ -688,19 +700,28 @@ impl Drop for Line {
     }
 }
 
+fn http_error(error: http::Error<Error>) -> String {
+    String::from(match error {
+        http::Error::BadUrl => "esse endereco nao esta bem escrito",
+        http::Error::BadAnswer => "o servidor respondeu algo que nao se percebe",
+        http::Error::Timeout => "O servidor demorou demasiado.",
+        http::Error::UnsafeRedirect => "O redirecionamento foi bloqueado por segurança.",
+        http::Error::TooBig => "a pagina e grande demais",
+        http::Error::Lost => "a pagina anda as voltas de um sitio para outro",
+        http::Error::Network(error) => explain(error),
+    })
+}
+
 /// Vai buscar uma página. Se correr mal, diz porquê.
 pub fn fetch(url: &str) -> Result<(Url, Response), String> {
-    http::get(url, |url| Line::open(&url.host, url.port, url.secure)).map_err(|error| {
-        String::from(match error {
-            http::Error::BadUrl => "esse endereco nao esta bem escrito",
-            http::Error::BadAnswer => "o servidor respondeu algo que nao se percebe",
-            http::Error::Timeout => "O servidor demorou demasiado.",
-            http::Error::UnsafeRedirect => "O redirecionamento foi bloqueado por segurança.",
-            http::Error::TooBig => "a pagina e grande demais",
-            http::Error::Lost => "a pagina anda as voltas de um sitio para outro",
-            http::Error::Network(error) => explain(error),
-        })
-    })
+    http::get(url, |url| Line::open(&url.host, url.port, url.secure)).map_err(http_error)
+}
+
+/// Faz um pedido HTTP já montado (método, cabeçalhos e corpo), sem guardar sessão.
+pub fn fetch_request(request: http::Request<'_>, url: &str) -> Result<(Url, Response), String> {
+    let url = Url::parse(url).ok_or_else(|| String::from("esse endereco nao esta bem escrito"))?;
+    let mut session = http::Session::<Line>::new(0);
+    request.send(url, &mut session, |url, _| Line::open(&url.host, url.port, url.secure)).map_err(http_error)
 }
 
 pub fn explain(error: Error) -> &'static str {

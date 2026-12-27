@@ -164,6 +164,8 @@ def main(qemu: str, image: str) -> None:
         check("encontra a placa", "\nREDE OK\n" in vm.boot())
         check("ping", vm.run("ping 10.0.2.2").count("respondeu em") == 4)
         check("recebe um endereço", "endereco 10.0.2.15\nsaida    10.0.2.2\n" in vm.run("net"))
+        renewed = vm.run("net renew", timeout=30)
+        check("renova o endereço", "DHCP renovado." in renewed and "endereco 10.0.2.15\nsaida    10.0.2.2\n" in renewed, renewed)
         check("uma página", vm.run(f"fetch http://{home}/ola") == "Olá da rede!\n")
         check("uma página aos bocados", vm.run(f"fetch {home}/aos-bocados") == "um dois três\n")
         check("segue para onde a mandam", vm.run(f"fetch {home}/vai") == "cheguei\n")

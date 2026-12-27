@@ -54,6 +54,7 @@ pub enum Target {
     Note(String),
     Address(String),
     File(String),
+    Pdf(String, usize),
 }
 
 #[derive(Debug, PartialEq)]
@@ -175,6 +176,28 @@ fn picture(source: &[char]) -> Option<String> {
     (!path.is_empty() && !path.contains(')')).then(|| path.to_string())
 }
 
+fn pdf_reference(source: &[char], at: usize) -> Option<(Range<usize>, Target, usize)> {
+    let words = |range: Range<usize>| source[range].iter().collect::<String>();
+    for separator in [" — página ", " - página ", "#page="] {
+        let Some(middle) = find(source, at, separator).filter(|middle| *middle > at) else { continue };
+        let path_end = middle;
+        let page_from = middle + separator.chars().count();
+        let mut page_end = page_from;
+        while source.get(page_end).is_some_and(|letter| letter.is_ascii_digit()) {
+            page_end += 1;
+        }
+        if page_end == page_from {
+            continue;
+        }
+        let path = words(at..path_end).trim().trim_end_matches('#').to_string();
+        let page = words(page_from..page_end).parse::<usize>().ok().filter(|page| *page > 0)?;
+        if path.to_lowercase().ends_with(".pdf") {
+            return Some((at..page_end, Target::Pdf(path, page), page_end));
+        }
+    }
+    None
+}
+
 fn find(source: &[char], from: usize, wanted: &str) -> Option<usize> {
     let wanted: Vec<char> = wanted.chars().collect();
     (from..source.len()).find(|at| source[*at..].starts_with(&wanted))
@@ -219,7 +242,9 @@ fn spans(source: &[char], from: usize, bold: bool, raw: bool, line: &mut Line) {
         }
         // Onde está o texto da ligação, para onde ela vai e onde acaba tudo.
         let words = |range: Range<usize>| source[range].iter().collect::<String>();
-        let link = if begins(at, "[[") {
+        let link = if let Some(reference) = pdf_reference(source, at) {
+            Some(reference)
+        } else if begins(at, "[[") {
             find(source, at + 2, "]]").filter(|end| *end > at + 2).map(|end| (at + 2..end, Target::Note(words(at + 2..end).trim().to_string()), end + 2))
         } else if source[at] == '[' {
             find(source, at + 1, "](").filter(|end| *end > at + 1 && !source[at + 1..*end].contains(&'[')).and_then(|middle| {

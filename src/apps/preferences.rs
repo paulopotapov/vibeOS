@@ -12,12 +12,15 @@ use crate::desktop::{self, theme, Event, ThemeMode, Window};
 use crate::keyboard::Layout;
 use crate::keys::Key;
 use crate::wallpaper::{self, SCENES};
-use crate::{clock, files, network, permissions, settings, sound};
+use crate::{clock, files, memory, network, permissions, scheduler, settings, sound};
 
 const LEFT: i32 = 150;
 const ROW: i32 = 26;
 const LIST: i32 = 354;
 const THEME_ROW_H: i32 = 40;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab { Geral, Sistema }
 
 enum Asking {
     Picture,
@@ -41,6 +44,7 @@ enum Part {
 }
 
 struct State {
+    tab: Tab,
     /// Os fundos em ponto pequeno.
     scenes: Vec<Canvas>,
     wallpaper: String,
@@ -96,7 +100,42 @@ impl State {
             let canvas = &mut window.canvas;
             canvas.fill(bounds, theme::WINDOW);
             let dim = Style::new(16, theme::DIM);
-            for (y, name) in [(14, "Fundo"), (174, "Som"), (214, "Teclado"), (254, "Hora"), (294, "Nomes da rede"), (Self::theme_y(bounds) + 6, "Tema")] {
+            let geral = Rect::new(16, 8, 90, 26);
+            let sistema = Rect::new(112, 8, 90, 26);
+            draw_button(canvas, &mut glyphs, geral, "Geral", if self.tab == Tab::Geral { theme::ACCENT } else { theme::BUTTON }, false, 16);
+            draw_button(canvas, &mut glyphs, sistema, "Sistema", if self.tab == Tab::Sistema { theme::ACCENT } else { theme::BUTTON }, false, 16);
+            if self.tab == Tab::Sistema {
+                let ram = memory::usage();
+                let disk = files::with(|fs| Ok(fs.usage())).unwrap_or((0, 0));
+                let active = scheduler::list().filter(|task| !task.is_idle).count();
+                let network_status = network::status();
+                let network_text = match network_status {
+                    Some(status) if status.address.is_some() => "rede ligada".to_string(),
+                    Some(_) => "rede sem endereço".to_string(),
+                    None => "rede indisponível".to_string(),
+                };
+                let used_disk = (disk.0 >> 20).to_string();
+                let total_disk = (disk.1 >> 20).to_string();
+                let used_ram = (ram.used >> 20).to_string();
+                let free_ram = (ram.capacity.saturating_sub(ram.used) >> 20).to_string();
+                let total_ram = (ram.capacity >> 20).to_string();
+                let rows = [("Disco", alloc::format!("{used_disk} MiB usados de {total_disk} MiB")), ("RAM", alloc::format!("{used_ram} MiB usados · {free_ram} MiB livres de {total_ram} MiB")), ("Tarefas", alloc::format!("{active} tarefas ativas")), ("Rede", network_text)];
+                for (index, (label, value)) in rows.into_iter().enumerate() {
+                    let y = 72 + index as i32 * 58;
+                    canvas.text(&mut glyphs, 16, y, label, Style::new(16, theme::TEXT).bold());
+                    canvas.text(&mut glyphs, 16, y + 26, &value, dim);
+                }
+                draw_button(canvas, &mut glyphs, Rect::new(16, 326, 120, 28), "Atualizar", theme::BUTTON, false, 16);
+                match (&self.asking, &self.message) {
+                    (Some((_, field)), _) => field.draw(canvas, &mut glyphs),
+                    (None, Some((text, bad))) => draw_status(canvas, &mut glyphs, text, "", if *bad { theme::WARNING } else { theme::GOOD }),
+                    (None, None) => draw_status(canvas, &mut glyphs, "Informação do sistema atualizada", "", theme::DIM),
+                }
+                window.show();
+                return;
+            }
+            canvas.text(&mut glyphs, 218, 14, "Fundo", Style::new(16, theme::TEXT).bold());
+            for (y, name) in [(174, "Som"), (214, "Teclado"), (254, "Hora"), (294, "Nomes da rede"), (Self::theme_y(bounds) + 6, "Tema")] {
                 canvas.text(&mut glyphs, 16, y, name, Style::new(16, theme::TEXT).bold());
             }
             canvas.text(&mut glyphs, 16, LIST - 24, "O que cada programa pode fazer sem perguntar", Style::new(16, theme::TEXT).bold());
@@ -239,7 +278,7 @@ pub extern "C" fn run(_: usize) {
         scene.paint(&mut canvas, Rect::new(0, 0, 80, 50));
         canvas
     };
-    let mut state = State { scenes: SCENES.iter().map(small).collect(), wallpaper: wallpaper::chosen(), asking: None, message: None, rights: Vec::new(), top: 0 };
+    let mut state = State { tab: Tab::Geral, scenes: SCENES.iter().map(small).collect(), wallpaper: wallpaper::chosen(), asking: None, message: None, rights: Vec::new(), top: 0 };
     let mut sliding = None;
     loop {
         // Podem mudar enquanto isto está aberto.
@@ -251,6 +290,14 @@ pub extern "C" fn run(_: usize) {
             Some(Event::Close) => return,
             Some(Event::Key(key, _)) => state.key(key),
             Some(Event::Press(x, y)) if y < bounds.h - STATUS => {
+                if Rect::new(16, 8, 90, 26).contains(x, y) { state.tab = Tab::Geral; continue; }
+                if Rect::new(112, 8, 90, 26).contains(x, y) { state.tab = Tab::Sistema; continue; }
+                if state.tab == Tab::Sistema {
+                    if Rect::new(16, 326, 120, 28).contains(x, y) {
+                        state.message = Some(("Informação do sistema atualizada.".to_string(), false));
+                    }
+                    continue;
+                }
                 (state.message, state.asking) = (None, None);
                 if let Some((area, part)) = state.parts(bounds).into_iter().find(|(area, _)| area.contains(x, y)) {
                     state.press(part, area, x);

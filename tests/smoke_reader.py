@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from smoke_desktop import FILES, close, eventually, open_app, opening
+from smoke_desktop import FILES, NOTES, close, eventually, open_app, opening
 from vm import Desktop, Picture, check
 
 # A janela, a barra de cima, e a largura de uma página que a enche.
@@ -132,7 +132,29 @@ def guide(vm: Desktop, pages: Pages) -> None:
     time.sleep(0.5)
     text = clipboard(vm)
     check("copia-se o texto da página", "Guia" in text or "vibeOS" in text, text)
+
+    button(NUMBER)
+    vm.type("2\n")
+    time.sleep(0.5)
+    vm.keys("ctrl-d")
+    time.sleep(0.5)
+    bookmarks = vm.run("cat /exemplos/guia.pdf.bookmarks")
+    check("Ctrl+D marca e guarda a página atual", "2" in bookmarks, bookmarks)
+    vm.keys("esc")
+    vm.right(x + 200, y + 300)
+    vm.keys("up", "up", "up", "up", "up", "up", "up", "up", "up", "up", "ret")
+    time.sleep(0.5)
+    vm.run("mkdir notas")
+    vm.save("/notas/Bem-vindo.md", "/exemplos/guia.pdf — página 2\n")
+    written = vm.run('cat "/notas/Bem-vindo.md"')
+    check("a referência colada nas Notas tem o PDF e a página", "/exemplos/guia.pdf — página 2" in written, written)
     close(vm, "leitor")
+
+    nx, ny = open_app(vm, NOTES, "Notas")
+    reader_at = opening(vm, "leitor", lambda: vm.click(nx + 246 + 120, ny + 70))
+    check("a referência das Notas abre o Leitor", "leitor" in vm.run("tasks"), vm.run("tasks"))
+    close(vm, "leitor")
+    close(vm, "Notas")
 
 
 def links(vm: Desktop, pages: Pages) -> None:

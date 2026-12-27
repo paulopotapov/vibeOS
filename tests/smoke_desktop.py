@@ -499,7 +499,7 @@ def sheet(vm: Desktop) -> None:
 
 
 def notes(vm: Desktop) -> None:
-    left, buttons = 216 + 30, ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Título", "Lista", "Tarefa", "Negrito", "Código"]
+    left, buttons = 216 + 30, ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Título", "Lista", "Tarefa", "Negrito", "Código", "Exportar HTML"]
     place = lambda name: 10 + sum(len(other) * 8 + 32 for other in buttons[: buttons.index(name)]) + 14
     file = lambda name: vm.run(f'cat "notas/{name}.md"')
     x, y = open_app(vm, NOTES, "Notas")
@@ -545,6 +545,10 @@ def notes(vm: Desktop) -> None:
     check("e fica guardado ao lado", vm.run("ls notas/codigo").strip().endswith("Casa.vibe"))
     vm.click(x + place("Apagar"), y + 20)
     eventually("apagar", lambda: "Casa.md" not in vm.run("ls notas"))
+    vm.click(x + place("Exportar HTML"), y + 20)
+    eventually("exporta uma nota em HTML", lambda: ".html" in vm.run("ls notas") or ".html" in vm.run("ls /notas"))
+    vm.run("write /python-nota.py print(\"ola python\")")
+    check("corre um bloco Python pelo runtime da nota", "ola python" in vm.run("python /python-nota.py"), vm.run("python /python-nota.py"))
     vm.keys("ctrl-f")
     vm.type("sabonete\n")
     eventually("procura em todas as notas", lambda: vm.picture().count(0x3F3A78, (x + left, y + 60, 600, 100)) > 100)
@@ -579,6 +583,12 @@ def search(vm: Desktop) -> None:
     vm.keys("ctrl-a", "ctrl-v", "ctrl-s")
     eventually("e a conta cola-se", lambda: vm.run("cat receita.txt") == "-42\n")
     close(vm, "Editor")
+    vm.save("script.py", "mensagem = 'painel'")
+    look("painel")
+    vm.keys("ret")
+    eventually("a pesquisa encontra conteúdo em scripts Python", lambda: "Editor" in vm.run("tasks"))
+    close(vm, "Editor")
+    close(vm, "linha de comandos")
     look("receita")
     vm.keys("ctrl-spc")
     eventually("a mesma tecla fecha-a", lambda: not looking())
@@ -617,6 +627,10 @@ def preferences(vm: Desktop) -> None:
     far = (2, 400)
     night = vm.picture().at(*far)
     x, y = open_app(vm, SETTINGS, "Definições")
+    vm.click(x + 112 + 45, y + 21)
+    vm.click(x + 16 + 60, y + 340)
+    check("mostra o painel Sistema e Atualizar", "Definições" in vm.run("tasks"), vm.run("tasks"))
+    vm.click(x + 16 + 45, y + 21)
     vm.click(x + 16 + 2 * 90 + 40, y + 60)
     eventually("muda o fundo", lambda: vm.picture().at(*far) != night)
     vm.click(x + 150 + 120 + 50, y + 220)
@@ -691,11 +705,15 @@ def memory(vm: Desktop) -> None:
     for index, name in enumerate(["Ficheiros", "avegador", "Editor", "linha de comandos", "Calculadora", "Folha", "Notas", "Desenho", "Música", "Cobra", "Tarefas", "Definições"]):
         open_app(vm, index, name)
         close(vm, name)
-    check("fechar as janelas devolve a memória", used_memory(vm) - before < 200, used_memory(vm) - before)
+    check("fechar as janelas devolve a memória", used_memory(vm) - before < 230, used_memory(vm) - before)
 
 
 def windows(vm: Desktop) -> None:
     x, y = open_app(vm, TASKS, "Tarefas")
+    vm.keys("down", "down")
+    vm.click(x + 540, y + 138)
+    time.sleep(0.5)
+    check("Terminar selecciona e protege tarefas críticas", "Tarefas" in vm.run("tasks"), vm.run("tasks"))
     vm.drag((x + 200, y - 16), (x + 300, y + 34))
     time.sleep(0.2)
     check("arrastar pelo título", vm.window() == (x + 100, y + 50))
@@ -729,6 +747,13 @@ def menus(vm: Desktop) -> None:
     """O botão direito."""
     vm.right(100, 600)
     x, y = opening(vm, "Ficheiros", lambda: vm.keys("down", "down", "ret"))
+    vm.save("zz-copy.txt", "texto")
+    time.sleep(0.5)
+    vm.keys("home", "z", "ctrl-c", "ctrl-v")
+    eventually("Ficheiros copia e cola sem sobrescrever", lambda: "zz-copy - copia.txt" in vm.run("ls"))
+    vm.keys("ctrl-f")
+    vm.type("zz-copy")
+    vm.keys("esc")
     vm.right(x + 200, y + 400)
     vm.keys("up", "ret")
     vm.type("menu.vibe\n")

@@ -72,11 +72,16 @@ mod choice {
     pub const OPEN: &str = "Abrir a ligação";
     pub const COPY_LINK: &str = "Copiar a ligação";
     pub const COPY: &str = "Copiar";
+    pub const COPY_REFERENCE: &str = "Copiar referência da página";
     pub const ALL: &str = "Selecionar a página";
     pub const FIND: &str = "Procurar";
     pub const WIDTH: &str = "Ajustar à largura";
     pub const PAGE: &str = "Página inteira";
     pub const TURN: &str = "Rodar";
+    pub const BOOKMARK: &str = "Marcar página";
+    pub const UNBOOKMARK: &str = "Desmarcar página";
+    pub const PREVIOUS_BOOKMARK: &str = "Marcador anterior";
+    pub const NEXT_BOOKMARK: &str = "Marcador seguinte";
 }
 
 /// Uma página e um lugar entre as letras dela.
@@ -109,6 +114,8 @@ struct Reader {
     stained: Option<core::ops::Range<usize>>,
     menu: Vec<&'static str>,
     pointed: Option<Aim>,
+    start_page: Option<usize>,
+    bookmarks: BTreeSet<usize>,
     closed: bool,
 }
 
@@ -133,7 +140,58 @@ impl Reader {
             stained: None,
             menu: Vec::new(),
             pointed: None,
+            start_page: None,
+            bookmarks: BTreeSet::new(),
             closed: false,
+        }
+    }
+
+    fn set_start_page(&mut self, page: usize) {
+        self.start_page = (page > 0).then_some(page);
+    }
+
+    fn bookmark_path(&self) -> String {
+        format!("{}.bookmarks", self.path)
+    }
+
+    fn load_bookmarks(&mut self) {
+        self.bookmarks.clear();
+        if let Ok(data) = system::read_file(&self.bookmark_path()) {
+            if let Ok(text) = String::from_utf8(data) {
+                for page in text.split_whitespace().filter_map(|page| page.parse::<usize>().ok()) {
+                    self.bookmarks.insert(page.saturating_sub(1));
+                }
+            }
+        }
+    }
+
+    fn save_bookmarks(&mut self) {
+        let text = self.bookmarks.iter().map(|page| format!("{}", page + 1)).collect::<Vec<_>>().join("\n");
+        let _ = system::write_file(&self.bookmark_path(), text.as_bytes());
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let page = self.view.page();
+        if self.bookmarks.remove(&page) {
+        } else {
+            self.bookmarks.insert(page);
+        }
+        self.save_bookmarks();
+        self.view.status = if self.bookmarks.contains(&page) { String::from("Página marcada") } else { String::from("Marcador removido") };
+        self.view.is_old = true;
+    }
+
+    fn jump_bookmark(&mut self, forward: bool) {
+        let now = self.view.page();
+        let next = if forward {
+            self.bookmarks.range((now + 1)..).next().copied().or_else(|| self.bookmarks.first().copied())
+        } else {
+            self.bookmarks.range(..now).next_back().copied().or_else(|| self.bookmarks.last().copied())
+        };
+        if let Some(page) = next {
+            self.view.go(page, None);
+            self.view.status = format!("Marcador: página {}", page + 1);
+            self.view.is_old = true;
         }
     }
 
@@ -165,6 +223,10 @@ impl Reader {
                 }
                 self.plain.resize(book.pages.len(), None);
                 self.view.set_pages(book.pages.iter().map(press::size).collect());
+                self.load_bookmarks();
+                if let Some(page) = self.start_page.take() {
+                    self.view.go(page.saturating_sub(1).min(book.pages.len().saturating_sub(1)), None);
+                }
                 self.book = Some(book);
             }
             Err(Failure::Password) => {
@@ -272,6 +334,26 @@ impl Reader {
     fn chosen_on(&self, page: usize) -> Option<(usize, usize)> {
         let (from, to) = self.sorted()?;
         (from.0..=to.0).contains(&page).then(|| (if page == from.0 { from.1 } else { 0 }, if page == to.0 { to.1 } else { usize::MAX }))
+    }
+
+    fn copy_reference(&mut self) {
+        let page = self.view.page() + 1;
+        let source = if self.path.starts_with("http://") || self.path.starts_with("https://") {
+            self.path.clone()
+        } else {
+            self.path.clone()
+        };
+        let reference = if source.is_empty() {
+            format!("página {page}")
+        } else if source.contains('#') {
+            format!("{source}&page={page}")
+        } else if source.starts_with("http://") || source.starts_with("https://") {
+            format!("{source}#page={page}")
+        } else {
+            format!("{source} — página {page}")
+        };
+        self.view.status = String::from(if system::copy(&reference).is_ok() { "Referência copiada" } else { "Isso é grande demais para copiar." });
+        self.view.is_old = true;
     }
 
     fn copy(&mut self) {
@@ -533,7 +615,8 @@ impl Reader {
             None => {}
         }
         names.extend(self.sorted().map(|_| COPY));
-        names.extend([ALL, FIND, "", WIDTH, PAGE, TURN]);
+        names.push(COPY_REFERENCE);
+        names.extend([ALL, FIND, "", WIDTH, PAGE, TURN, "", if self.bookmarks.contains(&self.view.page()) { UNBOOKMARK } else { BOOKMARK }, PREVIOUS_BOOKMARK, NEXT_BOOKMARK]);
         self.view.window.menu(x, y, &names);
         self.menu = names;
     }
@@ -552,11 +635,15 @@ impl Reader {
                 }
             }
             COPY => self.copy(),
+            COPY_REFERENCE => self.copy_reference(),
             ALL => self.choose_page(),
             FIND => self.focus_on(Focus::Find),
             WIDTH => self.view.set_fit(Fit::Width),
             PAGE => self.view.set_fit(Fit::Page),
             TURN => self.turn(),
+            BOOKMARK | UNBOOKMARK => self.toggle_bookmark(),
+            PREVIOUS_BOOKMARK => self.jump_bookmark(false),
+            NEXT_BOOKMARK => self.jump_bookmark(true),
             _ => {}
         }
     }
@@ -582,6 +669,7 @@ impl Reader {
             Key::Ctrl('f') => return self.focus_on(Focus::Find),
             Key::Ctrl('g') => return self.focus_on(Focus::Number),
             Key::Ctrl('c') => return self.copy(),
+            Key::Ctrl('d') => return self.toggle_bookmark(),
             Key::Escape if self.view.focus != Focus::Pages => return self.focus_on(Focus::Pages),
             Key::Escape => return self.choose(None),
             _ => {}
@@ -684,7 +772,18 @@ fn main() {
         return;
     };
     window.point(abi::POINTER_ARROW);
-    let mut reader = Reader::new(window, system::arguments().trim().to_string());
+    let argument = system::arguments().trim().to_string();
+    let (path, start_page) = if let Some((path, page)) = argument.split_once("#page=") {
+        (path.to_string(), page.parse::<usize>().ok())
+    } else if let Some((path, page)) = argument.split_once('\n') {
+        (path.to_string(), page.trim().parse::<usize>().ok())
+    } else {
+        (argument, None)
+    };
+    let mut reader = Reader::new(window, path);
+    if let Some(page) = start_page {
+        reader.set_start_page(page);
+    }
     reader.open("");
     reader.run();
 }

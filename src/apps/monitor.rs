@@ -2,18 +2,20 @@
 //! quanta memória está ocupada.
 
 use alloc::collections::VecDeque;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::draw_button;
+use super::{draw_button, draw_status};
 use crate::canvas::{Canvas, Color, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
+use crate::keys::Key;
 use crate::scheduler::{self, Info};
 use crate::{clock, memory};
 
 const PERIOD_MS: u64 = 1_000;
 const GRAPH: i32 = 120;
 const ROW: i32 = 24;
-const HEADER: i32 = 200;
+const HEADER: i32 = 230;
 const SAMPLES: usize = 60;
 /// Uma por CPU.
 const CPU_COLORS: [Color; 4] = [theme::GOOD, 0x5fd0d8, theme::WARNING, 0xff7eb6];
@@ -38,6 +40,7 @@ struct State {
     /// Tarefa, e quantos por cento do CPU gastou no último segundo.
     tasks: Vec<(Info, i32)>,
     selected: Option<scheduler::Id>,
+    message: Option<(String, bool)>,
 }
 
 impl State {
@@ -105,9 +108,10 @@ impl State {
                 canvas.text(&mut glyphs, half - 24 - index as i32 * 32, 18, &alloc::format!("{busy:>3}"), Style::new(16, color));
             }
             let usage = memory::usage();
+            let active = self.tasks.iter().filter(|(task, _)| !task.is_idle).count();
             let summary = alloc::format!(
-                "{} tarefas · {} CPUs · {} de {} MiB · ligado há {} s",
-                self.tasks.len(),
+                "{} tarefas ativas · {} CPUs · {} de {} MiB · ligado há {} s",
+                active,
                 cpus.len(),
                 usage.used >> 20,
                 usage.capacity >> 20,
@@ -129,8 +133,18 @@ impl State {
                 canvas.text(&mut glyphs, bounds.w - 218, y, task.state, Style::new(16, theme::DIM));
                 canvas.text(&mut glyphs, bounds.w - 90, y, &alloc::format!("{share:>3}%"), style);
             }
+            let ram_free = usage.capacity.saturating_sub(usage.used);
+            let ram_bar = Rect::new(14, GRAPH + 46, bounds.w - 28, 8);
+            canvas.rounded(ram_bar, 4, theme::PAPER, 255);
+            let ram_used = ((usage.used as u64 * ram_bar.w as u64) / usage.capacity.max(1) as u64) as i32;
+            canvas.rounded(Rect::new(ram_bar.x, ram_bar.y, ram_used, ram_bar.h), 4, theme::ACCENT, 255);
+            canvas.text(&mut glyphs, 14, GRAPH + 58, &alloc::format!("RAM usada {} MiB · livre {} MiB", usage.used >> 20, ram_free >> 20), Style::new(16, theme::DIM));
             if self.selected.is_some() {
-                draw_button(canvas, &mut glyphs, end_button(bounds), "Acabar", 0x8c3b46, false, 16);
+                draw_button(canvas, &mut glyphs, end_button(bounds), "Terminar", 0x8c3b46, false, 16);
+            }
+            match &self.message {
+                Some((text, bad)) => draw_status(canvas, &mut glyphs, text, "", if *bad { theme::BAD } else { theme::GOOD }),
+                None => draw_status(canvas, &mut glyphs, "Selecione uma tarefa", "↑/↓ seleciona", theme::DIM),
             }
         }
         window.show();
@@ -144,7 +158,7 @@ fn end_button(bounds: Rect) -> Rect {
 pub extern "C" fn run(_: usize) {
     let Some(mut window) = Window::open("Tarefas", 640, 500) else { return };
     let mut state =
-        State { history: VecDeque::new(), before: scheduler::list().collect(), time: clock::milliseconds(), tasks: Vec::new(), selected: None };
+        State { history: VecDeque::new(), before: scheduler::list().collect(), time: clock::milliseconds(), tasks: Vec::new(), selected: None, message: None };
     scheduler::sleep_ms(100);
     state.measure();
     loop {
@@ -154,14 +168,39 @@ pub extern "C" fn run(_: usize) {
             Some(Event::Close) => return,
             Some(Event::Press(x, y)) => match state.selected {
                 Some(id) if end_button(window.canvas.bounds()).contains(x, y) => {
-                    scheduler::kill(id);
-                    state.selected = None;
+                    if scheduler::kill(id) {
+                        state.message = Some(("Tarefa terminada.".to_string(), false));
+                        state.selected = None;
+                    } else {
+                        state.message = Some(("Não pode terminar esta tarefa crítica.".to_string(), true));
+                    }
                 }
                 _ => {
-                    let row = usize::try_from((y - HEADER + 3).div_euclid(ROW)).ok();
+                    let row = (y >= HEADER).then(|| usize::try_from((y - HEADER + 3).div_euclid(ROW)).ok()).flatten();
                     state.selected = row.and_then(|row| state.tasks.get(row)).map(|(task, _)| task.id);
                 }
             },
+            Some(Event::Key(Key::Up, _)) if !state.tasks.is_empty() => {
+                let index = state.selected.and_then(|id| state.tasks.iter().position(|(task, _)| task.id == id)).unwrap_or(0);
+                let index = if index == 0 { state.tasks.len() - 1 } else { index - 1 };
+                state.selected = state.tasks.get(index).map(|(task, _)| task.id);
+            }
+            Some(Event::Key(Key::Down, _)) if !state.tasks.is_empty() => {
+                let index = state.selected.and_then(|id| state.tasks.iter().position(|(task, _)| task.id == id)).map_or(0, |index| (index + 1) % state.tasks.len());
+                state.selected = state.tasks.get(index).map(|(task, _)| task.id);
+            }
+            Some(Event::Key(Key::Enter | Key::Delete, _)) => {
+                if let Some(id) = state.selected {
+                    if scheduler::kill(id) {
+                        state.message = Some(("Tarefa terminada.".to_string(), false));
+                        state.selected = None;
+                    } else {
+                        state.message = Some(("Não pode terminar esta tarefa crítica.".to_string(), true));
+                    }
+                } else {
+                    state.message = Some(("Selecione uma tarefa primeiro.".to_string(), true));
+                }
+            }
             None => state.measure(),
             _ => {}
         }

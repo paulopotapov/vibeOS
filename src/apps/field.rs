@@ -23,6 +23,10 @@ impl Field {
         Self { question, line: Line::with_text(text) }
     }
 
+    pub fn text(&self) -> &str {
+        self.line.text()
+    }
+
     pub fn press(&mut self, key: Key) -> Answer {
         match key {
             Key::Escape => Answer::GivenUp,

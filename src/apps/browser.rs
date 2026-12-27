@@ -11,7 +11,7 @@ use super::{draw_status, draw_toolbar, open_file, pinned, toolbar_hit, Clicks, S
 use crate::calendar::Date;
 use crate::canvas::{Canvas, Glyphs, Rect, Style};
 use crate::desktop::{self, theme, Event, Window};
-use crate::{archives, files, rights};
+use crate::{archives, clipboard, files, rights, search};
 use crate::fs::{self, Entry, Error, Kind, Version};
 use crate::keys::Key;
 use crate::share::{self, Item};
@@ -39,7 +39,9 @@ enum Place {
     Trash,
 }
 
+#[derive(PartialEq)]
 enum Asking {
+    Filter,
     NewDirectory,
     NewFile,
     Rename(String),
@@ -60,6 +62,8 @@ struct State {
     far: String,
     to_send: Option<String>,
     selected: Option<usize>,
+    sort_by_size: bool,
+    filter: String,
     top: usize,
     /// O que se escolheu é novo: tem de ficar à vista.
     reveal: bool,
@@ -102,6 +106,25 @@ fn size(bytes: u64) -> String {
     }
 }
 
+fn copy_entry<D: fs::Disk>(disk: &mut fs::Fs<D>, from: &str, to: &str) -> Result<(), Error> {
+    let node = disk.stat(from)?;
+    match node.kind {
+        Kind::File => {
+            let data = disk.read(from)?;
+            disk.write(to, &data)
+        }
+        Kind::Directory => {
+            disk.make_directory(to)?;
+            for entry in disk.list(from)? {
+                let source = alloc::format!("{}/{}", from.trim_end_matches('/'), entry.name);
+                let destination = alloc::format!("{}/{}", to.trim_end_matches('/'), entry.name);
+                copy_entry(disk, &source, &destination)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn rows(bounds: Rect) -> usize {
     ((bounds.h - TOOLBAR - STATUS - 8) / ROW).max(1) as usize
 }
@@ -140,10 +163,15 @@ impl State {
         } else if self.name().is_some() {
             names.push("Abrir");
         }
-        if self.name().is_some() {
-            names.extend([PEEK, "", "Mudar nome", ZIP, "Apagar", ""]);
+        if let Some(index) = self.selected.filter(|_| self.place == Place::Files) {
+            if let Some(entry) = self.entries.get(index) {
+                match entry.node.kind {
+                    Kind::Directory => names.extend(["Abrir no Terminal", PEEK, "Copiar", "", "Mudar nome", ZIP, "Apagar", ""]),
+                    Kind::File => names.extend([PEEK, "Duplicar", "Copiar", "", "Mudar nome", ZIP, "Apagar", ""]),
+                }
+            }
         }
-        names.extend(["Nova pasta", "Novo ficheiro"]);
+        names.extend(["Copiar", "Colar", "", if self.sort_by_size { "Ordenar por Nome" } else { "Ordenar por Tamanho" }, "", "Nova pasta", "Novo ficheiro"]);
         names.into_iter().map(|name| (name, Event::Chosen(name))).collect()
     }
 
@@ -192,7 +220,25 @@ impl State {
         self.generation = files::generation();
         let read = files::with(|fs| Ok((fs.list(&self.directory)?, fs.versions().cloned().collect::<Vec<_>>())));
         match read {
-            Ok((entries, versions)) => (self.entries, self.versions) = (entries, versions),
+            Ok((mut entries, versions)) => {
+                if self.directory == "/" {
+                    entries.retain(|entry| entry.name != ".lixeira" && entry.name != crate::shell::HISTORY_NAME && entry.name != crate::shell::ALIASES_NAME && entry.name != crate::shell::ENV_NAME);
+                }
+                entries.sort_by(|a, b| {
+                    match (a.node.kind, b.node.kind) {
+                        (Kind::Directory, Kind::Directory) => a.name.cmp(&b.name),
+                        (Kind::Directory, Kind::File) => core::cmp::Ordering::Less,
+                        (Kind::File, Kind::Directory) => core::cmp::Ordering::Greater,
+                        (Kind::File, Kind::File) if self.sort_by_size => b.node.size.cmp(&a.node.size).then_with(|| a.name.cmp(&b.name)),
+                        (Kind::File, Kind::File) => a.name.cmp(&b.name),
+                    }
+                });
+                let filter = search::plain_string(&self.filter);
+                if !filter.is_empty() {
+                    entries.retain(|entry| search::plain_string(&entry.name).contains(&filter));
+                }
+                (self.entries, self.versions) = (entries, versions);
+            }
             Err(error) => {
                 self.entries.clear();
                 self.message = Some((files::explain(error).to_string(), true));
@@ -326,10 +372,126 @@ impl State {
         }
     }
 
+    fn copy_selected(&mut self) {
+        let Some(path) = self.name().map(|name| self.path(&name)) else {
+            return self.say("Escolhe primeiro o ficheiro ou pasta.");
+        };
+        clipboard::open().clone_from(&path);
+        self.say("Copiado. Usa Colar noutra pasta.");
+    }
+
+    fn paste(&mut self) {
+        let source = clipboard::get();
+        if source.is_empty() {
+            return self.say("Copiar primeiro guarda aqui o caminho a colar.");
+        }
+        let result = files::with(|fs| {
+            let node = fs.stat(&source)?;
+            let name = share::last_name(&source);
+            let (base, extension) = match name.rsplit_once('.') {
+                Some((base, extension)) if node.kind == Kind::File => (base, alloc::format!(".{extension}")),
+                _ => (name.as_str(), String::new()),
+            };
+            let first = alloc::format!("{base}{extension}");
+            let candidate = if fs.stat(&self.path(&first)).is_err() {
+                first
+            } else {
+                let mut found = None;
+                for number in 1..1_000 {
+                    let candidate = if number == 1 {
+                        alloc::format!("{base} - copia{extension}")
+                    } else {
+                        alloc::format!("{base} - copia {number}{extension}")
+                    };
+                    if fs.stat(&self.path(&candidate)).is_err() {
+                        found = Some(candidate);
+                        break;
+                    }
+                }
+                found.ok_or(Error::AlreadyExists)?
+            };
+            let destination = self.path(&candidate);
+            copy_entry(fs, &source, &destination)?;
+            Ok(candidate)
+        });
+        match result {
+            Ok(candidate) => {
+                self.reload();
+                self.select_name(&candidate);
+                self.reveal = true;
+                self.say(&alloc::format!("Colado como {candidate}."));
+            }
+            Err(error) => self.message = Some((files::explain(error).to_string(), true)),
+        }
+    }
+
+    fn duplicate(&mut self) {
+        let Some(name) = self.name() else { return self.say("Escolhe primeiro o ficheiro que queres duplicar.") };
+        let source = self.path(&name);
+        let (base, extension) = match name.rsplit_once('.') {
+            Some((base, extension)) => (base, alloc::format!(".{extension}")),
+            None => (name.as_str(), String::new()),
+        };
+        let result = files::with(|fs| {
+            if fs.stat(&source)?.kind != Kind::File {
+                return Err(Error::IsDirectory);
+            }
+            let data = fs.read(&source)?;
+            let first = alloc::format!("{base} - cópia{extension}");
+            match fs.stat(&self.path(&first)) {
+                Err(Error::NotFound) => {
+                    fs.write(&self.path(&first), &data)?;
+                    return Ok(first);
+                }
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+            for number in 2..usize::MAX {
+                let candidate = alloc::format!("{base} - cópia {number}{extension}");
+                match fs.stat(&self.path(&candidate)) {
+                    Err(Error::NotFound) => {
+                        let destination = self.path(&candidate);
+                        fs.write(&destination, &data)?;
+                        return Ok(candidate);
+                    }
+                    Ok(_) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            unreachable!()
+        });
+        match result {
+            Ok(candidate) => {
+                self.reload();
+                self.select_name(&candidate);
+                self.reveal = true;
+                self.say(&alloc::format!("Duplicado como {candidate}."));
+            }
+            Err(error) => self.message = Some((files::explain(error).to_string(), true)),
+        }
+    }
+
     fn button(&mut self, label: &str) {
         (self.asking, self.message, self.peeking) = (None, None, label == PEEK);
         match label {
             "↑" => self.go_up(),
+            "Copiar" => self.copy_selected(),
+            "Colar" => self.paste(),
+            "Duplicar" => self.duplicate(),
+            "Abrir no Terminal" => {
+                if let Some(name) = self.name() {
+                    let path = self.path(&name);
+                    super::open_terminal_folder(&path);
+                }
+            }
+            "Ordenar por Tamanho" => {
+                self.sort_by_size = true;
+                self.reload();
+            }
+            "Ordenar por Nome" => {
+                self.sort_by_size = false;
+                self.reload();
+            }
             "Nova pasta" => self.asking = Some((Asking::NewDirectory, Field::new("Nome da pasta", ""))),
             "Novo ficheiro" => self.asking = Some((Asking::NewFile, Field::new("Nome do ficheiro", ""))),
             "Mudar nome" => match self.name() {
@@ -439,7 +601,7 @@ impl State {
                 }
                 done
             }
-            Asking::SaveVersion => true,
+            Asking::SaveVersion | Asking::Filter => true,
         };
         if done {
             self.select_name(text);
@@ -449,6 +611,26 @@ impl State {
 
     fn key(&mut self, key: Key, page: usize) {
         if let Some((asking, mut field)) = self.asking.take() {
+            if asking == Asking::Filter {
+                match field.press(key) {
+                    Answer::Waiting => {
+                        self.filter = field.text().trim().to_string();
+                        self.reload();
+                        self.asking = Some((asking, field));
+                    }
+                    Answer::Done(text) => {
+                        self.filter = text.trim().to_string();
+                        self.reload();
+                        self.asking = None;
+                    }
+                    Answer::GivenUp => {
+                        self.filter.clear();
+                        self.reload();
+                        self.asking = None;
+                    }
+                }
+                return;
+            }
             match field.press(key) {
                 Answer::Waiting => self.asking = Some((asking, field)),
                 Answer::Done(text) => self.answered(asking, &text),
@@ -474,6 +656,15 @@ impl State {
             Key::Enter if matches!(self.place, Place::Files | Place::Computer) => self.open(),
             Key::Backspace | Key::Left if matches!(self.place, Place::Files | Place::Computer) => self.go_up(),
             Key::Delete if self.place == Place::Files => self.button("Apagar"),
+            Key::Ctrl('c') if self.place == Place::Files => self.copy_selected(),
+            Key::Ctrl('v') if self.place == Place::Files => self.paste(),
+            Key::Ctrl('f') if self.place == Place::Files => {
+                self.asking = Some((Asking::Filter, Field::new("Filtrar", &self.filter)));
+            }
+            Key::Escape if self.place == Place::Files && !self.filter.is_empty() => {
+                self.filter.clear();
+                self.reload();
+            }
             // Uma letra salta para o próximo nome que comece por ela.
             Key::Char(letter) if self.place == Place::Files => {
                 let starts = |entry: &Entry| entry.name.chars().next().is_some_and(|first| first.to_lowercase().eq(letter.to_lowercase()));
@@ -554,6 +745,9 @@ impl State {
                     draw_status(canvas, &mut glyphs, &alloc::format!("{name}   {details}"), "Espaço fecha, Enter abre", theme::TEXT);
                 }
                 (None, None) => {
+                    let bytes: u64 = if self.place == Place::Files {
+                        self.entries.iter().filter(|entry| entry.node.kind == Kind::File).map(|entry| entry.node.size).sum()
+                    } else { 0 };
                     let what = match (self.place, self.count()) {
                         (Place::Versions, 1) => "versão guardada",
                         (Place::Versions, _) => "versões guardadas",
@@ -562,7 +756,8 @@ impl State {
                         (_, 1) => "coisa aqui",
                         _ => "coisas aqui",
                     };
-                    draw_status(canvas, &mut glyphs, &alloc::format!("{} {what}", self.count()), &space, theme::DIM);
+                    let total = if self.place == Place::Files { alloc::format!("{} {what} · {}", self.count(), size(bytes)) } else { alloc::format!("{} {what}", self.count()) };
+                    draw_status(canvas, &mut glyphs, &total, &space, theme::DIM);
                 }
             }
         }
@@ -622,6 +817,8 @@ pub extern "C" fn run(argument: usize) {
         far: String::new(),
         to_send: None,
         selected: None,
+        sort_by_size: false,
+        filter: String::new(),
         top: 0,
         reveal: false,
         peeking: false,

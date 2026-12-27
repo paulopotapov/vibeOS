@@ -24,7 +24,7 @@ const MAX_FILES: usize = 5_000;
 /// O maior ficheiro onde se procura, e quanto se guarda ao todo.
 const MAX_TEXT: u64 = 64 << 10;
 const MAX_TEXTS: usize = 4 << 20;
-const TEXTS: [&str; 7] = [".md", ".txt", ".vibe", ".csv", ".html", ".rs", ".s"];
+const TEXTS: [&str; 8] = [".md", ".txt", ".vibe", ".py", ".csv", ".html", ".rs", ".s"];
 
 #[derive(Clone)]
 enum Action {
@@ -98,6 +98,19 @@ fn parts(path: &str) -> (&str, &str) {
 }
 
 impl State {
+    fn content_detail(path: &str, text: &str, wanted: &str) -> Option<String> {
+        let wanted: String = wanted.trim().chars().map(crate::search::plain).collect();
+        for (index, line) in text.lines().enumerate() {
+            let plain: String = line.chars().map(crate::search::plain).collect();
+            if plain.contains(&wanted) {
+                let (_, name) = parts(path);
+                let excerpt = line.trim();
+                return Some(alloc::format!("{name}:{}, {}", index + 1, excerpt));
+            }
+        }
+        None
+    }
+
     fn file(path: &str, score: u32, detail: Option<&str>) -> Found {
         let (folder, name) = parts(path);
         let program = path.ends_with(".vibe");
@@ -115,6 +128,20 @@ impl State {
         self.found.clear();
         self.chosen = 0;
         if wanted.is_empty() {
+            return;
+        }
+        if wanted.starts_with('>') {
+            let query = wanted.trim_start_matches('>').trim();
+            for (index, app) in APPS.iter().enumerate() {
+                if query.is_empty() || search::score(app.name, query).is_some() {
+                    let score = query.is_empty().then_some(500).or_else(|| search::score(app.name, query));
+                    if let Some(score) = score {
+                        self.found.push(Found { score: score + 1_000, title: app.name.to_string(), detail: "ação rápida · Enter abre".to_string(), app: index, action: Action::App(index) });
+                    }
+                }
+            }
+            self.found.sort_by(|a, b| b.score.cmp(&a.score));
+            self.found.truncate(MAX_ROWS);
             return;
         }
         // Só um número não é uma conta.
@@ -144,8 +171,8 @@ impl State {
         if let Some(texts) = self.texts.as_ref().filter(|_| wanted.chars().count() > 2) {
             for (path, text) in texts {
                 let known = self.found.iter().any(|found| matches!(&found.action, Action::File(other) | Action::Run(other) if other == path));
-                if let Some(line) = search::line(text, wanted).filter(|_| !known) {
-                    self.found.push(Self::file(path, 50, Some(line)));
+                if let Some(detail) = Self::content_detail(path, text, wanted).filter(|_| !known) {
+                    self.found.push(Self::file(path, 50, Some(&detail)));
                 }
             }
         }

@@ -23,7 +23,7 @@ use crate::sync::Mutex;
 use crate::terminal::{self, Number};
 use crate::{clipboard, clock, files, font, picture, rights, scheduler, share, shell};
 
-const BUTTONS: [&str; 10] = ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Título", "Lista", "Tarefa", "Negrito", "Código"];
+const BUTTONS: [&str; 11] = ["←", "Nova", "Hoje", "Mudar nome", "Apagar", "Título", "Lista", "Tarefa", "Negrito", "Código", "Exportar HTML"];
 /// A pasta das notas, e onde ficam os programas que se correm a partir delas.
 const HOME: &str = "/notas";
 const PROGRAMS: &str = "codigo";
@@ -729,6 +729,7 @@ impl State {
         let path = match target {
             Target::Note(name) => return self.create(name, &alloc::format!("# {name}\n\n")),
             Target::Address(address) => return super::open_address(address),
+            Target::Pdf(path, page) => return super::open_pdf(&self.resolve(&path), *page),
             Target::File(path) => self.resolve(path),
         };
         // Outra nota desta pasta abre-se aqui.
@@ -749,7 +750,7 @@ impl State {
             return self.complain("Põe o cursor num bocado de código. O botão Código escreve um.");
         };
         let Some(ending) = ending(&language) else {
-            return self.complain("Só corro código marcado com ```vibe ou ```asm.");
+            return self.complain("Só corro código marcado com ```vibe, ```asm, ```python ou ```py.");
         };
         let code = self.code(&range);
         if let Some(run) = self.runs.iter().find(|run| run.code == code && run.live.is_some()) {
@@ -800,6 +801,17 @@ impl State {
         self.touched = clock::milliseconds();
     }
 
+    fn export_html(&mut self) {
+        let Some(name) = self.name.clone() else { return self.complain("Primeiro cria uma nota."); };
+        if !self.save() { return; }
+        let html = html_note(&name, &self.editor.text());
+        let path = alloc::format!("{}.html", self.path(&name));
+        match files::with(|fs| fs.write(&path, html.as_bytes())) {
+            Ok(()) => self.say(&alloc::format!("HTML exportado como {}.", share::last_name(&path))),
+            Err(error) => self.complain(&alloc::format!("Não exportei: {}", files::explain(error))),
+        }
+    }
+
     fn button(&mut self, label: &str) {
         self.asking = None;
         self.message = None;
@@ -814,6 +826,7 @@ impl State {
             _ if self.name.is_none() => self.complain("Primeiro cria uma nota."),
             "Mudar nome" => self.asking = Some((Asking::Rename, Field::new("Nome novo", self.name.as_deref().unwrap_or_default()))),
             "Apagar" => self.delete(),
+            "Exportar HTML" => self.export_html(),
             label => {
                 self.reading = false;
                 self.touched = clock::milliseconds();
@@ -1034,8 +1047,81 @@ fn ending(language: &str) -> Option<&'static str> {
     match language {
         "vibe" => Some(".vibe"),
         "asm" => Some(".s"),
+        "python" | "py" => Some(".py"),
         _ => None,
     }
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn html_inline(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        out.push_str(&escape_html(&rest[..start]));
+        let Some(middle) = rest[start + 1..].find("](") else { out.push_str(&escape_html(&rest[start..])); break };
+        let middle = start + 1 + middle;
+        let Some(close) = rest[middle + 2..].find(')').map(|at| middle + 2 + at) else { out.push_str(&escape_html(&rest[start..])); break };
+        let label = escape_html(&rest[start + 1..middle]);
+        let target = escape_html(&rest[middle + 2..close]);
+        out.push_str(&alloc::format!("<a href=\"{target}\">{label}</a>"));
+        rest = &rest[close + 1..];
+    }
+    if !rest.is_empty() { out.push_str(&escape_html(rest)); }
+    out
+}
+
+fn html_note(title: &str, text: &str) -> String {
+    let mut html = alloc::format!("<!doctype html><html><meta charset=\"utf-8\"><title>{}</title><body>", escape_html(title));
+    let lines = text.lines().collect::<Vec<_>>();
+    let mut index = 0;
+    let mut in_list = false;
+    let mut in_code = false;
+    while index < lines.len() {
+        let line = lines[index];
+        let trim = line.trim();
+        if trim.starts_with("```") {
+            if in_code {
+                html.push_str("</code></pre>");
+                in_code = false;
+            } else {
+                if in_list { html.push_str("</ul>"); in_list = false; }
+                html.push_str("<pre><code>");
+                in_code = true;
+            }
+            index += 1;
+            continue;
+        }
+        if in_code {
+            html.push_str(&escape_html(line));
+            html.push('\n');
+            index += 1;
+            continue;
+        }
+        if let Some(text) = trim.strip_prefix("# ").or_else(|| trim.strip_prefix("## ")) {
+            if in_list { html.push_str("</ul>"); in_list = false; }
+            html.push_str(&alloc::format!("<h1>{}</h1>", html_inline(text)));
+        } else if let Some(text) = trim.strip_prefix("### ") {
+            if in_list { html.push_str("</ul>"); in_list = false; }
+            html.push_str(&alloc::format!("<h3>{}</h3>", html_inline(text)));
+        } else if let Some(text) = trim.strip_prefix("- [ ] ").or_else(|| trim.strip_prefix("- [x] ")) {
+            if !in_list { html.push_str("<ul>"); in_list = true; }
+            html.push_str(&alloc::format!("<li>{}</li>", html_inline(text)));
+        } else if let Some(text) = trim.strip_prefix("- ") {
+            if !in_list { html.push_str("<ul>"); in_list = true; }
+            html.push_str(&alloc::format!("<li>{}</li>", html_inline(text)));
+        } else if !trim.is_empty() {
+            if in_list { html.push_str("</ul>"); in_list = false; }
+            html.push_str(&alloc::format!("<p>{}</p>", html_inline(trim)));
+        }
+        index += 1;
+    }
+    if in_list { html.push_str("</ul>"); }
+    if in_code { html.push_str("</code></pre>"); }
+    html.push_str("</body></html>");
+    html
 }
 
 fn run_button(y: i32, width: i32) -> Rect {

@@ -169,7 +169,8 @@ use system::{abi, Connection, Window};
 use typed::{draw_line, key_of};
 
 const TITLE: &str = "Navegador";
-const BAR: i32 = 46;
+const TABS: i32 = 30;
+const BAR: i32 = 76;
 const SCROLL: i32 = 12;
 const STEP: i32 = 60;
 /// Os milésimos entre dois desenhos da janela.
@@ -257,6 +258,7 @@ enum Place {
     /// O que vem escrito no próprio endereço. Serve para imagens e folhas de estilo, e não para
     /// abrir páginas.
     Data(String),
+    Vibe(String),
 }
 
 impl Place {
@@ -267,6 +269,7 @@ impl Place {
             Place::File(path) => path.clone(),
             Place::Web(url) => url.show(),
             Place::Data(link) => link.clone(),
+            Place::Vibe(name) => alloc::format!("vibe://{name}"),
         }
     }
 
@@ -283,7 +286,7 @@ impl Place {
                 let url = Url { secure: false, host: "disco".into(), port: 80, path: path.clone() };
                 url.join(link).filter(|url| url.host == "disco").map(|url| Place::File(url.path))
             }
-            Place::Home | Place::Internal(_) | Place::Data(_) => None,
+            Place::Home | Place::Internal(_) | Place::Data(_) | Place::Vibe(_) => None,
         }
     }
 }
@@ -504,8 +507,18 @@ impl Preview {
     }
 }
 
+struct Tab {
+    address: String,
+    title: String,
+    scroll: i32,
+    back: Vec<Page>,
+    forward: Vec<Page>,
+}
+
 struct Browser {
     window: Window,
+    tabs: Vec<Tab>,
+    active_tab: usize,
     page: Page,
     back: Vec<Page>,
     forward: Vec<Page>,
@@ -729,10 +742,30 @@ fn draw_status(window: &Window, text: &str) {
 }
 
 /// O que a pessoa quis dizer com o que escreveu na barra.
+fn transfers_page() -> String {
+    let folder = "/transferencias";
+    match system::list_files(folder) {
+        Ok(files) if !files.is_empty() => {
+            let mut html = String::from("<title>Transferências</title><h1>Transferências</h1><ul>");
+            for name in files {
+                let path = format!("{folder}/{}", name);
+                html.push_str(&format!("<li><a href='{}'>{}</a>", escape(&path), escape(&name)));
+            }
+            html.push_str("</ul>");
+            html
+        }
+        Ok(_) => String::from("<title>Transferências</title><h1>Transferências</h1><p>Não há transferências.</p>"),
+        Err(_) => String::from("<title>Transferências</title><h1>Transferências</h1><p>Não há transferências.</p>"),
+    }
+}
+
 fn understand(text: &str) -> Option<Place> {
     let text = text.trim();
     if text.is_empty() {
         return Some(Place::Home);
+    }
+    if text == "vibe://transferencias" {
+        return Some(Place::Vibe(String::from("transferencias")));
     }
     if text.starts_with('/') {
         return Some(Place::File(text.to_string()));
@@ -772,9 +805,63 @@ fn button_x(index: usize) -> i32 {
 const FIELD_X: i32 = 8 + 4 * 36 + 4;
 
 impl Browser {
+    fn sync_tab(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.back = core::mem::take(&mut self.back);
+            tab.forward = core::mem::take(&mut self.forward);
+            tab.address = self.page.trail.get(self.page.step).cloned().unwrap_or_default();
+            tab.title = if self.page.title.is_empty() { String::from("Início") } else { self.page.title.chars().take(16).collect() };
+            tab.scroll = self.page.scroll;
+        }
+    }
+
+    fn new_tab(&mut self) -> Next {
+        if self.tabs.len() >= 8 { return Next::Nothing; }
+        self.sync_tab();
+        self.tabs.push(Tab { address: String::new(), title: String::from("Início"), scroll: 0, back: Vec::new(), forward: Vec::new() });
+        self.active_tab = self.tabs.len() - 1;
+        self.focus_on(Focus::Address);
+        self.line = Line::with_text("");
+        Next::Go(Place::Home, None)
+    }
+
+    fn close_tab(&mut self) -> Next {
+        if self.tabs.len() == 1 {
+            self.closed = true;
+            return Next::Nothing;
+        }
+        self.sync_tab();
+        self.tabs.remove(self.active_tab);
+        if self.active_tab >= self.tabs.len() { self.active_tab = self.tabs.len().saturating_sub(1); }
+        let tab_address = self.tabs[self.active_tab].address.clone();
+        self.back = core::mem::take(&mut self.tabs[self.active_tab].back);
+        self.forward = core::mem::take(&mut self.tabs[self.active_tab].forward);
+        if tab_address.is_empty() {
+            Next::Go(Place::Home, None)
+        } else {
+            understand(&tab_address).map_or(Next::Go(Place::Home, None), |place| Next::Go(place, None))
+        }
+    }
+
+    fn choose_tab(&mut self, index: usize) -> Next {
+        if index >= self.tabs.len() { return Next::Nothing; }
+        self.sync_tab();
+        self.active_tab = index;
+        let tab_address = self.tabs[index].address.clone();
+        self.back = core::mem::take(&mut self.tabs[index].back);
+        self.forward = core::mem::take(&mut self.tabs[index].forward);
+        if tab_address.is_empty() {
+            Next::Go(Place::Home, None)
+        } else {
+            understand(&tab_address).map_or(Next::Go(Place::Home, None), |place| Next::Go(place, None))
+        }
+    }
+
     fn new(window: Window) -> Self {
         let mut browser = Self {
             window,
+            tabs: Vec::from([Tab { address: String::new(), title: String::from("Início"), scroll: 0, back: Vec::new(), forward: Vec::new() }]),
+            active_tab: 0,
             page: Page::new(Place::Home, Document::parse("")),
             back: Vec::new(),
             forward: Vec::new(),
@@ -886,7 +973,7 @@ impl Browser {
             Place::File(path) => system::read_file(path).map_err(http::Error::Network),
             Place::Web(url) => self.ask(url.clone(), None, Errand::Shy).map(|(_, response)| response.body),
             Place::Data(link) => page::unpack(link).ok_or(http::Error::Network(GAVE_UP - 1)),
-            Place::Home | Place::Internal(_) => return,
+            Place::Home | Place::Internal(_) | Place::Vibe(_) => return,
         };
         if matches!(data, Err(http::Error::Network(GAVE_UP))) {
             return self.page.waiting.push_front((place, nodes));
@@ -1227,22 +1314,33 @@ impl Browser {
         self.painter().page();
         let window = &self.window;
         window.fill(0, 0, window.width, BAR, PANEL);
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let x = index as i32 * 160;
+            if x >= window.width - 180 { break; }
+            window.rounded(x + 4, 4, 152, TABS - 8, if index == self.active_tab { ACCENT } else { BUTTON });
+            let title: String = tab.title.chars().take(14).collect();
+            window.text(x + 12, 12, 14, LIGHT, &title);
+            window.text(x + 136, 12, 14, LIGHT, "×");
+        }
+        let plus_x = ((self.tabs.len() as i32 * 160).min(window.width - 180)).max(4);
+        window.rounded(plus_x + 4, 4, 28, TABS - 8, BUTTON);
+        window.text(plus_x + 13, 12, 16, LIGHT, "+");
         for (index, label) in BUTTONS.iter().enumerate() {
             let usable = match index {
                 0 | 1 => self.can_travel(index == 0),
                 _ => true,
             };
-            window.rounded(button_x(index), 8, 30, 30, BUTTON);
-            window.text(button_x(index) + 11, 15, 16, if usable { LIGHT } else { 0x5a6078 }, label);
+            window.rounded(button_x(index), TABS + 8, 30, 30, BUTTON);
+            window.text(button_x(index) + 11, TABS + 15, 16, if usable { LIGHT } else { 0x5a6078 }, label);
         }
         let width = window.width - FIELD_X - 8;
-        window.rounded(FIELD_X, 8, width, 30, DARK);
+        window.rounded(FIELD_X, TABS + 8, width, 30, DARK);
         let room = ((width - if self.has_sound { 60 } else { 32 }) / 8).max(1) as usize;
         if self.has_sound {
-            speakers::draw_speaker(window, window.width - 34, 15, self.is_muted);
+            speakers::draw_speaker(window, window.width - 34, TABS + 15, self.is_muted);
         }
         if self.focus == Focus::Address {
-            draw_line(window, (FIELD_X + 12, 15), room, 16, LIGHT, self.line.text(), Some(self.line.after_cursor()));
+            draw_line(window, (FIELD_X + 12, TABS + 15), room, 16, LIGHT, self.line.text(), Some(self.line.after_cursor()));
         } else {
             let text = &self.page.trail[self.page.step];
             let color = match &self.page.place {
@@ -1253,10 +1351,10 @@ impl Browser {
             // O "https" vai a verde e o "http" a amarelo, para se reparar.
             let scheme = text.find("://").unwrap_or(0);
             let shown: String = text.chars().take(room).collect();
-            window.text(FIELD_X + 12, 15, 16, LIGHT, &shown);
+            window.text(FIELD_X + 12, TABS + 15, 16, LIGHT, &shown);
             if scheme > 0 && scheme <= shown.len() {
-                window.fill(FIELD_X + 12, 15, scheme as i32 * 8, 17, DARK);
-                window.text(FIELD_X + 12, 15, 16, color, &text[..scheme]);
+                window.fill(FIELD_X + 12, TABS + 15, scheme as i32 * 8, 17, DARK);
+                window.text(FIELD_X + 12, TABS + 15, 16, color, &text[..scheme]);
             }
         }
         if self.focus == Focus::Find {
@@ -1413,6 +1511,10 @@ impl Browser {
         let page = match place {
             Place::Home => self.build(Place::Home, HOME),
             Place::Internal(internal) => self.build(Place::Internal(internal), &self.internal_page(internal)),
+            Place::Vibe(_) => {
+                let source = transfers_page();
+                self.build(Place::Vibe(String::from("transferencias")), &source)
+            }
             Place::Data(_) => {
                 self.status = String::from("O navegador não abre páginas escritas no endereço.");
                 return None;
@@ -1727,6 +1829,19 @@ impl Browser {
                 return Next::Draw;
             }
         }
+        if y < TABS {
+            let plus_x = ((self.tabs.len() as i32 * 160).min(self.window.width - 180)).max(4);
+            if x >= plus_x + 4 && x <= plus_x + 32 { return self.new_tab(); }
+            for index in 0..self.tabs.len() {
+                let x0 = index as i32 * 160;
+                if x0 >= self.window.width - 180 { break; }
+                if (x0 + 4..x0 + 156).contains(&x) {
+                    if x >= x0 + 132 && x <= x0 + 156 { return self.close_tab(); }
+                    return self.choose_tab(index);
+                }
+            }
+            return Next::Draw;
+        }
         if y < BAR {
             match (0..BUTTONS.len()).find(|index| (button_x(*index)..button_x(*index) + 32).contains(&x)) {
                 Some(0) => self.travel(true),
@@ -1941,11 +2056,22 @@ impl Browser {
             return Next::Draw;
         }
         // Estas são do navegador, e as outras são primeiro dos programas da página.
-        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n' | 'd' | 'b' | 'h')) && !self.offer(key) {
+        if !matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'c' | 'v' | 'n' | 'd' | 'b' | 'h' | 't' | 'w' | 'j' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8')) && !self.offer(key) {
             return Next::Draw;
         }
         match key {
+            Key::Ctrl('t') => return self.new_tab(),
+            Key::Ctrl('w') => return self.close_tab(),
+            Key::Ctrl('1') => return self.choose_tab(0),
+            Key::Ctrl('2') => return self.choose_tab(1),
+            Key::Ctrl('3') => return self.choose_tab(2),
+            Key::Ctrl('4') => return self.choose_tab(3),
+            Key::Ctrl('5') => return self.choose_tab(4),
+            Key::Ctrl('6') => return self.choose_tab(5),
+            Key::Ctrl('7') => return self.choose_tab(6),
+            Key::Ctrl('8') => return self.choose_tab(7),
             Key::Ctrl('l') => self.focus_on(Focus::Address),
+            Key::Ctrl('j') => return Next::Go(Place::Vibe(String::from("transferencias")), None),
             Key::Ctrl('r') => return self.reload(),
             Key::Ctrl('f') => self.focus_on(Focus::Find),
             Key::Ctrl('g') | Key::Down | Key::Enter if self.focus == Focus::Find => self.next_found(true),

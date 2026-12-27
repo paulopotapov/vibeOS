@@ -13,8 +13,8 @@ use tcp::{State, Tcp};
 use wire::{Arp, Ip, Mac, Packet, Segment, EVERYONE, EVERYWHERE};
 
 /// Quantas coisas de cada tipo pode haver ao mesmo tempo.
-pub const MAX_CONNECTIONS: usize = 32;
-const MAX_WAITING: usize = 32;
+pub const MAX_CONNECTIONS: usize = 64;
+const MAX_WAITING: usize = 64;
 const MAX_KNOWN: usize = 64;
 const RETRY: u64 = 1_000;
 const MAX_RETRIES: u32 = 4;
@@ -98,6 +98,8 @@ struct Dhcp {
     next: u64,
     /// Quando deixa de valer o que se tem.
     expires: Option<u64>,
+    /// Um `net renew` está à espera de uma resposta nova.
+    renewing: bool,
 }
 
 /// Uma ligação, e até quando se espera que acabe sozinha se já ninguém a usa.
@@ -136,7 +138,7 @@ impl Net {
             address: None,
             chosen_dns: None,
             random: random | 1,
-            dhcp: Dhcp { code: 0, offer: None, tries: 0, next: now, expires: None },
+            dhcp: Dhcp { code: 0, offer: None, tries: 0, next: now, expires: None, renewing: false },
             neighbours: Vec::new(),
             waiting: Vec::new(),
             lookups: Vec::new(),
@@ -400,11 +402,23 @@ impl Net {
 
     fn lose_address(&mut self) {
         self.address = None;
-        self.dhcp = Dhcp { code: self.random() as u32, offer: None, tries: 0, next: 0, expires: None };
+        self.dhcp = Dhcp { code: self.random() as u32, offer: None, tries: 0, next: 0, expires: None, renewing: false };
         for slot in self.connections.iter_mut().flatten() {
             let _ = slot.tcp.abort();
             slot.tcp.error.get_or_insert(tcp::Error::Reset);
         }
+    }
+
+    /// Pede um endereço novo a quem o dá na rede, mesmo que já se tenha um.
+    pub fn renew(&mut self, now: u64) {
+        let expires = self.dhcp.expires;
+        self.dhcp = Dhcp { code: self.random() as u32, offer: None, tries: 0, next: now, expires, renewing: true };
+        self.tick_dhcp(now);
+    }
+
+    /// Ainda se está à espera da resposta a um `renew`?
+    pub fn renewing(&self) -> bool {
+        self.dhcp.renewing
     }
 
     fn send_dhcp(&mut self, kind: u8) {
@@ -477,6 +491,7 @@ impl Net {
                 self.dhcp.next = now + life / 2;
                 self.dhcp.expires = Some(now + life);
                 self.dhcp.tries = 0;
+                self.dhcp.renewing = false;
             }
             (&REFUSED, Some(_)) => {
                 self.lose_address();

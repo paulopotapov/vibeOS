@@ -17,6 +17,10 @@ pub fn plain(letter: char) -> char {
     }
 }
 
+pub fn plain_string(text: &str) -> String {
+    text.chars().map(plain).collect()
+}
+
 /// Quanto um nome tem a ver com o que se escreveu; mais é melhor. `None` se não tiver nada.
 pub fn score(name: &str, wanted: &str) -> Option<u32> {
     let name: Vec<char> = name.chars().map(plain).collect();
@@ -51,6 +55,7 @@ fn place(name: &[char], at: usize) -> u32 {
 }
 
 /// A primeira linha de um texto onde está tudo o que se escreveu.
+#[allow(dead_code)]
 pub fn line<'a>(text: &'a str, wanted: &str) -> Option<&'a str> {
     let wanted: String = wanted.trim().chars().map(plain).collect();
     text.lines().find(|line| line.chars().map(plain).collect::<String>().contains(&wanted)).map(str::trim)

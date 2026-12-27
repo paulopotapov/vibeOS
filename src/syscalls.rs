@@ -126,11 +126,37 @@ pub fn answer(frame: &mut Frame) -> i64 {
             program.readings.push((path, node));
             program.give(&data, c, d)
         }),
+        FILE_READ_AT => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Read(&path))?;
+            let offset = usize::try_from(c).map_err(|_| BAD_ARGUMENT)?;
+            let len = usize::try_from(d).map_err(|_| BAD_ARGUMENT)?;
+            if len > MAX_FILE {
+                return Err(BAD_ARGUMENT);
+            }
+            let data = files::with(|fs| fs.read_at(&path, offset, len)).map_err(code)?;
+            let room = usize::try_from(f).map_err(|_| BAD_ARGUMENT)?;
+            if e > 0 && room > MAX_FILE {
+                return Err(BAD_ARGUMENT);
+            }
+            program.give(&data, e, room as u64)
+        }),
         FILE_WRITE => program.path(a, b).and_then(|path| {
             permissions::check(program, Wish::Write(&path))?;
             let data = program.copy(c, d, MAX_FILE)?;
             files::with(|fs| fs.write(&path, &data)).map_err(code)?;
             Ok(0)
+        }),
+        FILE_APPEND => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Write(&path))?;
+            let data = program.copy(c, d, MAX_FILE)?;
+            files::with(|fs| fs.append(&path, &data)).map_err(code)?;
+            Ok(0)
+        }),
+        FILE_LIST => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Read(&path))?;
+            let entries = files::with(|fs| fs.list(&path)).map_err(code)?;
+            let text = entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>().join("\n");
+            program.give(text.as_bytes(), c, d)
         }),
         WINDOW_OPEN => window_open(program, a, b, c, d),
         WINDOW_EVENT => window_event(program, a),
@@ -376,7 +402,7 @@ fn read_line(program: &mut Program, address: u64, room: u64, prompt: (u64, u64))
         return program.give(line.as_bytes(), address, room);
     }
     let prompt = program.text(prompt.0, prompt.1)?;
-    let line = Keyboard::default().read_line(&prompt, &program.history);
+    let line = Keyboard::default().read_line(&prompt, &program.history, None);
     if let Some(line) = &line {
         program.history.add(line);
     }

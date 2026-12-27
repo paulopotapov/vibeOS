@@ -143,7 +143,11 @@ impl Rights {
         let allow = |yes: bool| if yes { Verdict::Yes } else { Verdict::No };
         match self.kind {
             Kind::User => return Verdict::Yes,
-            Kind::Reader => return allow(matches!(wish, Wish::Read(_))),
+            Kind::Reader => return allow(match wish {
+                Wish::Read(_) => true,
+                Wish::Write(path) => self.named.iter().any(|named| named == path),
+                _ => false,
+            }),
             Kind::Browser => {
                 return allow(match wish {
                     Wish::Read(_) | Wish::Connect(_) => true,

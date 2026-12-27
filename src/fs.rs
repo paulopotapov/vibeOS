@@ -673,7 +673,89 @@ impl<D: Disk> Fs<D> {
         self.read_all(&node)
     }
 
+    pub fn read_at(&mut self, path: &str, offset: usize, len: usize) -> Result<Vec<u8>> {
+        let node = self.stat(path)?;
+        if node.kind == Kind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        let size = usize::try_from(node.size).map_err(|_| Error::Damaged)?;
+        if len == 0 || offset >= size {
+            return Ok(Vec::new());
+        }
+        let end = offset.saturating_add(len).min(size);
+        let mut all = Vec::new();
+        all.try_reserve_exact(end - offset).map_err(|_| Error::TooBig)?;
+        if node.top != NOWHERE {
+            self.read_at_tree(node.top, node.height, size, offset, end, &mut all)?;
+        }
+        Ok(all)
+    }
+
+    fn read_at_tree(&mut self, pointer: Pointer, height: u8, size: usize, offset: usize, end: usize, data: &mut Vec<u8>) -> Result<()> {
+        self.read_at_at(pointer, height, size, 0, offset, end, data)
+    }
+
+    fn read_at_at(&mut self, pointer: Pointer, height: u8, size: usize, block_start: usize, offset: usize, end: usize, data: &mut Vec<u8>) -> Result<()> {
+        if height > 0 {
+            let fan_bytes = BLOCK.checked_mul(FAN.checked_pow(height.saturating_sub(1) as u32).unwrap_or(usize::MAX)).unwrap_or(usize::MAX);
+            let mut child_start = block_start;
+            for child in self.pointers(pointer)? {
+                let child_end = child_start.saturating_add(fan_bytes).min(size);
+                if child_end > offset && child_start < end {
+                    self.read_at_at(child, height - 1, size, child_start, offset, end, data)?;
+                }
+                child_start = child_end;
+            }
+        } else {
+            let block_end = block_start.saturating_add(BLOCK).min(size);
+            if block_end <= offset || block_start >= end {
+                return Ok(());
+            }
+            let block = self.load_block(pointer)?;
+            let from = offset.saturating_sub(block_start).max(0);
+            let to = end.saturating_sub(block_start).min(BLOCK);
+            if from < to {
+                data.extend_from_slice(&block[from..to]);
+            }
+        }
+        Ok(())
+    }
+
     /// Cria o ficheiro ou troca-lhe o conteúdo todo.
+    pub fn append(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return match self.stat(path) {
+                Ok(node) if node.kind == Kind::Directory => Err(Error::IsDirectory),
+                Ok(_) => Ok(()),
+                Err(Error::NotFound) => self.write(path, data),
+                Err(error) => Err(error),
+            };
+        }
+        let parts = split(path);
+        let (name, parent) = parts.split_last().ok_or(Error::IsDirectory)?;
+        check_new(name, parent)?;
+        self.change(|fs| {
+            fs.edit_directory(fs.root, parent, &mut |fs, entries| {
+                match position(entries, name) {
+                    Ok(index) if entries[index].node.kind == Kind::Directory => Err(Error::IsDirectory),
+                    Ok(index) => {
+                        let mut old = fs.read_all(&entries[index].node)?;
+                        old.try_reserve(data.len()).map_err(|_| Error::TooBig)?;
+                        old.extend_from_slice(data);
+                        let node = fs.store(Kind::File, &old)?;
+                        let previous = core::mem::replace(&mut entries[index].node, node);
+                        fs.discard(&previous)
+                    }
+                    Err(index) => {
+                        let node = fs.store(Kind::File, data)?;
+                        entries.insert(index, Entry { name: name.to_string(), node });
+                        Ok(())
+                    }
+                }
+            })
+        })
+    }
+
     pub fn write(&mut self, path: &str, data: &[u8]) -> Result<()> {
         let parts = split(path);
         let (name, parent) = parts.split_last().ok_or(Error::IsDirectory)?;

@@ -9,8 +9,11 @@ use crate::rights::Rights;
 use crate::{built_in, desktop, scheduler};
 
 pub extern "C" fn run(argument: usize) {
-    let path = super::take_path(argument).unwrap_or_default();
-    let started = built_in::find("leitor").map(|image| program::start("leitor", image, &path, "/", Rights::built_in("leitor", &path, false, Vec::new())));
+    let argument = super::take_path(argument).unwrap_or_default();
+    let path = argument.split_once('\n').map_or_else(|| argument.split_once("#page=").map_or(argument.as_str(), |(path, _)| path), |(path, _)| path);
+    let bookmarks = alloc::format!("{path}.bookmarks");
+    let named = Vec::from([bookmarks]);
+    let started = built_in::find("leitor").map(|image| program::start("leitor", image, &argument, "/", Rights::built_in("leitor", &argument, false, named)));
     let Some(Ok((id, outcome))) = started else {
         return desktop::notify(format_args!("O Leitor nao cabe na memoria"));
     };

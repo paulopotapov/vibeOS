@@ -39,6 +39,12 @@ pub const DRAW: u64 = 12;
 pub const RANDOM: u64 = 13;
 /// 32 bits criptográficos ou erro se não houver entropia.
 pub const SECURE_RANDOM: u64 = 44;
+/// file_read_at(nome, tamanho, offset, tamanho, destino, espaço): lê só este intervalo.
+pub const FILE_READ_AT: u64 = 46;
+/// file_append(nome, tamanho, dados, tamanho): acrescenta dados ao fim do ficheiro.
+pub const FILE_APPEND: u64 = 47;
+/// file_list(pasta, tamanho, destino, espaço): devolve um nome por linha.
+pub const FILE_LIST: u64 = 48;
 /// date(segundos): segundos desde 1970. Com um número que não seja zero, passa essa hora
 /// para a do sítio de quem está a usar isto.
 pub const DATE: u64 = 14;

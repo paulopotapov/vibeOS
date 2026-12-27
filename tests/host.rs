@@ -726,6 +726,34 @@ fn fs_basic_use() {
 }
 
 #[test]
+fn fs_read_at_and_append() {
+    let mut fs = Fs::format(FakeDisk::new(4096), now).unwrap();
+    fs.write("/intervalo", b"0123456789").unwrap();
+    assert_eq!(fs.read_at("/intervalo", 0, 4), Ok(b"0123".to_vec()));
+    assert_eq!(fs.read_at("/intervalo", 4, 3), Ok(b"456".to_vec()));
+    assert_eq!(fs.read_at("/intervalo", 7, 20), Ok(b"789".to_vec()));
+    assert_eq!(fs.read_at("/intervalo", 10, 20), Ok(Vec::new()));
+    assert_eq!(fs.read_at("/intervalo", 99, 20), Ok(Vec::new()));
+
+    let data: Vec<u8> = (0..12_345).map(|n| (n % 251) as u8).collect();
+    fs.write("/multibloco", &data).unwrap();
+    assert_eq!(fs.read_at("/multibloco", 0, 20), Ok(data[..20].to_vec()));
+    assert_eq!(fs.read_at("/multibloco", 4090, 20), Ok(data[4090..4110].to_vec()));
+    assert_eq!(fs.read_at("/multibloco", 8192, 100), Ok(data[8192..8292].to_vec()));
+    assert_eq!(fs.read_at("/multibloco", 12_300, 100), Ok(data[12_300..].to_vec()));
+
+    fs.append("/novo", b"abc").unwrap();
+    fs.append("/novo", b"def").unwrap();
+    assert_eq!(fs.read("/novo"), Ok(b"abcdef".to_vec()));
+    fs.append("/intervalo", b"!@").unwrap();
+    assert_eq!(fs.read("/intervalo"), Ok(b"0123456789!@".to_vec()));
+    assert_eq!(fs.append("/ausente/x", b"x"), Err(Error::NotFound));
+    fs.make_directory("/pasta").unwrap();
+    assert_eq!(fs.append("/pasta", b"x"), Err(Error::IsDirectory));
+    fs.check();
+}
+
+#[test]
 fn fs_versions_go_back() {
     let mut fs = Fs::format(FakeDisk::new(512), now).unwrap();
     fs.write("/codigo", b"funciona").unwrap();
@@ -1183,6 +1211,124 @@ fn pipes_split_and_filter() {
     assert_eq!(pipes::sort("10 a\n9 b\n-1.5"), ["-1.5", "9 b", "10 a"]);
     assert_eq!(pipes::sort("b\nA\nc\n10"), ["10", "A", "b", "c"]);
     assert_eq!(pipes::count("um dois\ntrês"), (2, 3, 12));
+}
+
+#[test]
+fn scripts_parse_and_expand() {
+    use pipes::{arithmetic, arithmetic_with, expand_arithmetic, expand_arithmetic_with, expand_commands, parse_script, Node, ScriptError};
+    let nodes = parse_script(
+        "echo um\n# comentario\nif test -f a; then\n  echo sim\nelse\n  echo nao\nfi\nfor x in a $(echo b); do\n  echo $((x + 1))\ndone",
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes[0], Node::Command { line: 1, text: String::from("echo um") });
+    match &nodes[1] {
+        Node::If { line, condition, then_body, else_body } => {
+            assert_eq!(line, &3);
+            assert_eq!(condition, "test -f a");
+            assert_eq!(then_body, &[Node::Command { line: 4, text: String::from("echo sim") }]);
+            assert_eq!(else_body, &[Node::Command { line: 6, text: String::from("echo nao") }]);
+        }
+        other => panic!("{other:?}"),
+    }
+    match &nodes[2] {
+        Node::For { line, variable, list, body } => {
+            assert_eq!(line, &8);
+            assert_eq!(variable, "x");
+            assert_eq!(list, "a $(echo b)");
+            assert_eq!(body, &[Node::Command { line: 9, text: String::from("echo $((x + 1))") }]);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let inline = parse_script("if test \"a\" = \"b\"; then echo sim; else echo nao; fi").unwrap();
+    assert_eq!(
+        inline,
+        vec![Node::If {
+            line: 1,
+            condition: String::from("test \"a\" = \"b\""),
+            then_body: vec![Node::Command { line: 1, text: String::from("echo sim") }],
+            else_body: vec![Node::Command { line: 1, text: String::from("echo nao") }],
+        }]
+    );
+    let nested = parse_script("for x in a b\ndo\n  if test -d $x; then\n    echo $x\n  fi\ndone").unwrap();
+    assert!(matches!(&nested[..], [Node::For { body, .. }] if matches!(&body[..], [Node::If { .. }])));
+    assert_eq!(parse_script("if test -f a; then echo a"), Err(ScriptError { line: 1, reason: "if sem fi" }));
+    assert_eq!(parse_script("done"), Err(ScriptError { line: 1, reason: "palavra reservada fora do sitio" }));
+    assert!(parse_script("for 1 in a; do echo x; done").is_err());
+    assert!(parse_script("for x in a; echo x; done").is_err());
+
+    assert_eq!(arithmetic("2 + 3 * 4"), Ok(14));
+    assert_eq!(arithmetic("(10 - 4) / 2"), Ok(3));
+    assert_eq!(arithmetic("-3 + +5"), Ok(2));
+    assert_eq!(arithmetic("10 / 0"), Err("nao se divide por zero"));
+    assert_eq!(arithmetic(""), Err("conta vazia"));
+    assert_eq!(arithmetic("1 +"), Err("nome invalido na conta"));
+    let mut lookup = |name: &str| match name {
+        "a" => Some(3),
+        "b" => Some(4),
+        _ => None,
+    };
+    assert_eq!(arithmetic_with("a + 2 * b", &mut lookup), Ok(11));
+    assert_eq!(expand_arithmetic("total $((2 + 3 * 4)); fim $(( (7 - 2) * 2 ))").as_deref(), Ok("total 14; fim 10"));
+    assert_eq!(expand_arithmetic_with("$((x * 3))", |name| (name == "x").then_some(4)).as_deref(), Ok("12"));
+    assert_eq!(expand_arithmetic("'$((2+2))'").as_deref(), Ok("'$((2+2))'"));
+    assert!(expand_arithmetic("$((1 + ))").is_err());
+
+    let mut seen = Vec::new();
+    let expanded = expand_commands("echo \"Hoje: $(uptime)\" e $(x y) '$(no)' \\$(no)", |inner| {
+        seen.push(inner.to_string());
+        format!("<{inner}>")
+    })
+    .unwrap();
+    assert_eq!(expanded, "echo \"Hoje: <uptime>\" e <x y> '$(no)' \\$(no)");
+    assert_eq!(seen, ["uptime", "x y"]);
+    assert_eq!(expand_commands("$(echo \"a)b\")", |inner| format!("[{inner}]")).unwrap(), "[echo \"a)b\"]");
+    assert_eq!(expand_commands("$(echo", |_| String::new()), Err("falta fechar $( com )"));
+    assert_eq!(expand_commands("$((1+2))", |_| panic!("nao devia correr")).unwrap(), "$((1+2))");
+}
+
+#[test]
+fn scripts_parse_while_functions_and_control() {
+    use pipes::{parse_script, Node, ScriptError};
+    let source = "i=0\nwhile test $i -lt 5; do\n  i=$((i + 1))\n  if test $i -eq 2; then continue; fi\n  if test $i -eq 4; then break; fi\n  echo $i\ndone\nsoma() {\n  echo $(( $1 + $2 ))\n  return 0\n}\nfn ola {\n  echo \"ola $1 $@\"\n}\nola mundo\n";
+    let nodes = parse_script(source).unwrap();
+    assert_eq!(nodes.len(), 5);
+    assert!(matches!(&nodes[1], Node::While { condition, body, .. } if condition == "test $i -lt 5" && body.len() == 4));
+    match &nodes[1] {
+        Node::While { body, .. } => {
+            assert!(matches!(&body[1], Node::If { then_body, .. } if matches!(&then_body[..], [Node::Continue { .. }])));
+            assert!(matches!(&body[2], Node::If { then_body, .. } if matches!(&then_body[..], [Node::Break { .. }])));
+        }
+        other => panic!("{other:?}"),
+    }
+    match &nodes[2] {
+        Node::Function { name, body, .. } => {
+            assert_eq!(name, "soma");
+            assert!(matches!(&body[..], [Node::Command { .. }, Node::Return { value: Some(value), .. }] if value == "0"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match &nodes[3] {
+        Node::Function { name, body, .. } => {
+            assert_eq!(name, "ola");
+            assert!(matches!(&body[..], [Node::Command { text, .. }] if text.contains("$1") && text.contains("$@")));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(nodes[4], Node::Command { line: 15, text: String::from("ola mundo") });
+    assert_eq!(parse_script("while test 1 -eq 1; do echo x"), Err(ScriptError { line: 1, reason: "while sem done" }));
+    assert_eq!(parse_script("while test 1 -eq 1; echo x; done"), Err(ScriptError { line: 1, reason: "while sem do" }));
+    assert_eq!(parse_script("f() { echo x"), Err(ScriptError { line: 1, reason: "funcao sem }" }));
+    assert_eq!(parse_script("f() ; echo x"), Err(ScriptError { line: 1, reason: "funcao sem {" }));
+    assert_eq!(parse_script("fn f() { return 3; }").unwrap(), vec![Node::Function {
+        line: 1,
+        name: String::from("f"),
+        body: vec![Node::Return { line: 1, value: Some(String::from("3")) }],
+    }]);
+    assert_eq!(parse_script("break").unwrap(), vec![Node::Break { line: 1 }]);
+    assert_eq!(parse_script("continue").unwrap(), vec![Node::Continue { line: 1 }]);
+    assert_eq!(parse_script("return").unwrap(), vec![Node::Return { line: 1, value: None }]);
 }
 
 #[test]

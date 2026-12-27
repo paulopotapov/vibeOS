@@ -23,7 +23,7 @@ use crate::scheduler::{self, Id};
 use crate::sync::{Mutex, MutexGuard};
 use crate::text::Text;
 use crate::wallpaper::{self, SCENES};
-use crate::{clock, film, files, fs, memory, notifications, picture_writer, settings, sound, virtio};
+use crate::{clock, film, files, fs, memory, network, notifications, picture_writer, settings, sound, virtio};
 
 /// As cores de tudo o que o sistema desenha.
 pub mod theme {
@@ -1473,7 +1473,7 @@ impl Desktop {
             }
             return None;
         }
-        if self.logo().contains(x, y) {
+        if self.logo().contains(x, y) || self.search_button().contains(x, y) {
             return self.search();
         }
         if let Some(window) = self.bare().filter(|window| !window.area.contains(x, y)) {
@@ -1664,6 +1664,10 @@ impl Desktop {
     /// O nome do sistema na barra: carregar nele também procura.
     fn logo(&self) -> Rect {
         Rect::new(0, 0, 76, BAR)
+    }
+
+    fn search_button(&self) -> Rect {
+        Rect::new(82, 3, 86, BAR - 6)
     }
 
     /// O botão do centro de notificações na barra de cima.
@@ -1897,13 +1901,20 @@ impl Desktop {
                 front.circle(x + w / 2, BAR / 2, 2, colors.bar_text);
             }
         }
+        let _ = x;
+        let search = self.search_button();
+        front.rounded(search, 5, if mode == ThemeMode::Dark { theme::BUTTON } else { colors.frame }, 255);
+        front.text(glyphs, search.x + 12, 6, "Procurar", Style::new(16, colors.bar_text));
         if let Some(window) = self.windows.last().filter(|window| window.table == self.table && !window.minimized) {
-            let title: String = window.title.chars().take(54).collect();
-            front.text(glyphs, x + 18, 6, &title, Style::new(16, colors.dim));
+            let title: String = window.title.chars().take(36).collect();
+            front.text(glyphs, search.right() + 12, 6, &title, Style::new(16, colors.dim));
         }
         let usage = memory::usage();
-        let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::local()));
-        front.text(glyphs, self.bounds.w - style.width(&right) - 14, 6, &right, style);
+        let connected = network::status().and_then(|status| status.address).is_some();
+        let right = alloc::format!("{}  {} MiB  {}", if connected { "Ligada" } else { "Off" }, (usage.capacity - usage.used) >> 20, Date(clock::local()));
+        let right_x = self.bounds.w - style.width(&right) - 14;
+        front.circle(right_x - 10, BAR / 2, 4, if connected { theme::GOOD } else { colors.dim });
+        front.text(glyphs, right_x, 6, &right, style);
         self.draw_notices_pill(front, glyphs);
         self.draw_volume(front, glyphs);
     }

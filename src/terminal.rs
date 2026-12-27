@@ -159,6 +159,19 @@ pub fn join_up(given: Option<String>, capture: bool) {
     drop(old);
 }
 
+/// Esconde temporariamente o que estava a ser lido ou capturado, corre `action`, e
+/// volta a pôr como estava. Assim uma captura dentro de outra não estraga a de fora.
+pub fn preserving<T>(action: impl FnOnce() -> T) -> T {
+    let saved = with(scheduler::terminal(), |terminal| {
+        (core::mem::replace(&mut terminal.given, None), terminal.capture.take())
+    });
+    let result = action();
+    with(scheduler::terminal(), |terminal| {
+        (terminal.given, terminal.capture) = saved;
+    });
+    result
+}
+
 /// O que se mostrou desde `join_up`. `None` se foi demais, e ficou cortado.
 pub fn take_capture() -> Option<String> {
     let text = with(scheduler::terminal(), |terminal| terminal.capture.take()).unwrap_or_default();
@@ -298,15 +311,38 @@ impl Keyboard {
     }
 
     /// Mostra `prompt` e deixa escrever uma linha. `None` se for cancelada.
-    pub fn read_line(&mut self, prompt: &str, history: &History) -> Option<String> {
+    pub fn read_line(
+        &mut self,
+        prompt: &str,
+        history: &History,
+        complete: Option<&dyn Fn(&str, bool) -> Vec<String>>,
+    ) -> Option<String> {
         let mut line = Line::new(history);
         // Quantas letras cabem numa linha do ecrã; na porta série não se sabe.
         let columns = with_screen(scheduler::terminal(), |screen| screen.columns).unwrap_or(usize::MAX);
-        let start = prompt.chars().count();
         let mut row = 0;
         write_str(prompt);
         loop {
-            let change = line.press(self.read());
+            let key = self.read();
+            let change = if matches!(key, Key::Tab) && !line.searching() {
+                match complete {
+                    Some(complete) => {
+                        let candidates = {
+                            let (_, word, first) = line.word();
+                            complete(word, first)
+                        };
+                        line.complete(&candidates)
+                    }
+                    None => line.press(key),
+                }
+            } else {
+                line.press(key)
+            };
+            let prefix = match line.search_query() {
+                Some(query) => alloc::format!("(pesquisa '{query}') "),
+                None => String::from(prompt),
+            };
+            let start = prefix.chars().count();
             let total = start + line.text().chars().count();
             let last_row = total.max(1).div_ceil(columns) - 1;
             match change {
@@ -321,7 +357,7 @@ impl Keyboard {
                     if row > 0 {
                         show!("\x1b[{row}A");
                     }
-                    show!("\r{prompt}{}\x1b[J", line.text());
+                    show!("\r{prefix}{}\x1b[J", line.text());
                     row = last_row;
                     if line.after_cursor() > 0 {
                         let place = total - line.after_cursor();
