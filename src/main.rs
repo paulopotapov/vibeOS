@@ -82,6 +82,7 @@ mod terminal;
 mod text;
 mod tidy;
 mod tls;
+mod trash;
 mod uart;
 mod virtio;
 mod wallpaper;

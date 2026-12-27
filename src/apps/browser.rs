@@ -333,14 +333,23 @@ impl State {
             "Apagar" => match self.name() {
                 Some(name) => {
                     let path = self.path(&name);
-                    let done = self.change(|| {
-                        files::with(|fs| {
-                            fs.ensure_version(&alloc::format!("antes de apagar {name}"))?;
-                            fs.remove(&path, true)
-                        })
-                    });
-                    if done {
-                        self.say(&alloc::format!("Apaguei {name}. Em Versões podes voltar atrás."));
+                    if crate::trash::is_inside(&path) {
+                        let done = self.change(|| {
+                            files::with(|fs| {
+                                fs.ensure_version(&alloc::format!("antes de apagar {name}"))?;
+                                fs.remove(&path, true)
+                            })
+                        });
+                        if done {
+                            self.say(&alloc::format!("Apaguei {name}. Em Versões podes voltar atrás."));
+                        }
+                    } else {
+                        let result = crate::trash::put(&path);
+                        self.reload();
+                        match result {
+                            Ok(item) => self.say(&alloc::format!("Movido para a lixeira (#{}). Usa lixeira restaurar {} para recuperar.", item.id, item.id)),
+                            Err(reason) => self.message = Some((reason.to_string(), true)),
+                        }
                     }
                 }
                 None => self.say("Escolhe primeiro o que queres apagar."),

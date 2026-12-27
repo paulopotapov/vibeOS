@@ -19,7 +19,7 @@ use crate::log::{self, Error};
 use crate::program::{self, Ending, Refusal};
 use crate::rights::{self, Rights};
 use crate::terminal::{self, Keyboard};
-use crate::{apps, archives, built_in, clock, desktop, diff, edit, film, files, interrupts, memory, network, orders, permissions, pipes, profile, project, scheduler, settings, share, show, sound, wallpaper};
+use crate::{apps, archives, built_in, clock, desktop, diff, edit, film, files, interrupts, memory, network, orders, permissions, pipes, profile, project, scheduler, settings, share, show, sound, trash, wallpaper};
 
 const HELP: &str = "\
 Ficheiros
@@ -30,6 +30,7 @@ Ficheiros
   append <ficheiro> <texto>  acrescenta uma linha
   mkdir <pasta>          cria uma pasta
   rm <nome>              apaga; rm -r apaga uma pasta com tudo
+  lixeira [listar|apagar <nome>|restaurar <id>|esvaziar]  lixeira com recuperacao
   mv <de> <para>         muda o nome ou o sitio
   cp <de> <para>         copia
   zip <novo.zip> <nomes>     mete ficheiros e pastas num .zip
@@ -415,6 +416,7 @@ impl Shell {
             "permissions" => self.permissions(argument)?,
             "projeto" => self.project(argument)?,
             "diagnostico" => self.diagnostics(argument)?,
+            "lixeira" => self.trash(argument)?,
             "share" => self.share(argument)?,
             "profile" if argument.is_empty() => show_profile()?,
             "screenshot" => {
@@ -693,6 +695,39 @@ impl Shell {
                 failure(Error::Files, alloc::format!("diagnostico guardado em {local_path}, mas falhou o envio para a partilha: {e}"))
             })?;
             show!("Partilha Mac: {share_name}\n");
+        }
+        Ok(())
+    }
+
+    /// Gere a lixeira em `/.lixeira` (listar, apagar, restaurar e esvaziar).
+    fn trash(&self, argument: &str) -> Result<(), Failure> {
+        let args = words(argument);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match &args[..] {
+            [] | ["listar"] => {
+                let items = trash::list().map_err(invalid)?;
+                if items.is_empty() {
+                    show!("Lixeira vazia.\n");
+                } else {
+                    for item in items {
+                        show!("#{}  {}  (de {})\n", item.id, item.name, item.original);
+                    }
+                }
+            }
+            ["apagar", path] => {
+                let item = trash::put(&self.path(path)).map_err(invalid)?;
+                show!("OK movido para a lixeira (#{})\n", item.id);
+            }
+            ["restaurar", id] => {
+                let id = id.trim_start_matches('#').parse::<u32>().map_err(|_| invalid("usa lixeira restaurar <id>"))?;
+                let path = trash::restore(id).map_err(invalid)?;
+                show!("OK restaurado para {path}\n");
+            }
+            ["esvaziar"] => {
+                let count = trash::empty().map_err(invalid)?;
+                show!("OK lixeira esvaziada ({count} itens)\n");
+            }
+            _ => return Err(invalid("usa lixeira [listar|apagar <caminho>|restaurar <id>|esvaziar]")),
         }
         Ok(())
     }
@@ -1115,7 +1150,11 @@ fn show_text(text: &str) {
 }
 
 fn list(path: &str) -> Result<(), Failure> {
-    let entries = files::with(|fs| fs.list(path))?;
+    let is_root = fs::clean(path) == "/";
+    let entries: Vec<_> = files::with(|fs| fs.list(path))?
+        .into_iter()
+        .filter(|entry| !(is_root && entry.name == ".lixeira"))
+        .collect();
     if entries.is_empty() {
         show!("(vazia)\n");
     }
