@@ -41,6 +41,18 @@ pub enum StdlibFn {
     OsMkdir,
     OsPathJoin,
     OsPathExists,
+    OsPathBasename,
+    OsPathDirname,
+    OsPathSplitext,
+    // csv
+    CsvReader,
+    CsvFormatRow,
+    CsvDumps,
+    // re
+    ReSearch,
+    ReMatch,
+    ReFindall,
+    ReSub,
     // http
     HttpServe,
     HttpGet,
@@ -72,6 +84,16 @@ impl StdlibFn {
             StdlibFn::OsMkdir => "mkdir",
             StdlibFn::OsPathJoin => "join",
             StdlibFn::OsPathExists => "exists",
+            StdlibFn::OsPathBasename => "basename",
+            StdlibFn::OsPathDirname => "dirname",
+            StdlibFn::OsPathSplitext => "splitext",
+            StdlibFn::CsvReader => "reader",
+            StdlibFn::CsvFormatRow => "format_row",
+            StdlibFn::CsvDumps => "dumps",
+            StdlibFn::ReSearch => "search",
+            StdlibFn::ReMatch => "match",
+            StdlibFn::ReFindall => "findall",
+            StdlibFn::ReSub => "sub",
             StdlibFn::HttpServe => "serve",
             StdlibFn::HttpGet => "get",
             StdlibFn::HttpPost => "post",
@@ -116,6 +138,20 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
             "os.path" => {
                 s.set_local("join", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::OsPathJoin)));
                 s.set_local("exists", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::OsPathExists)));
+                s.set_local("basename", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::OsPathBasename)));
+                s.set_local("dirname", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::OsPathDirname)));
+                s.set_local("splitext", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::OsPathSplitext)));
+            }
+            "csv" => {
+                s.set_local("reader", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::CsvReader)));
+                s.set_local("format_row", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::CsvFormatRow)));
+                s.set_local("dumps", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::CsvDumps)));
+            }
+            "re" => {
+                s.set_local("search", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ReSearch)));
+                s.set_local("match", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ReMatch)));
+                s.set_local("findall", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ReFindall)));
+                s.set_local("sub", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ReSub)));
             }
             "os" => {
                 let path_mod = build_builtin_module("os.path", argv).expect("os.path builtin");
@@ -288,6 +324,169 @@ pub fn call_stdlib(
             expect_arity("exists", &args, 1, 1, path, line)?;
             let target = need_str("exists", &args[0], path, line)?;
             Ok(Value::Bool(host.file_exists(target)))
+        }
+        StdlibFn::OsPathBasename => {
+            no_kwargs("basename", &kwargs, path, line)?;
+            expect_arity("basename", &args, 1, 1, path, line)?;
+            let p = need_str("basename", &args[0], path, line)?;
+            let base = match p.rfind('/') {
+                Some(i) => &p[i + 1..],
+                None => p,
+            };
+            Ok(Value::Str(base.to_string()))
+        }
+        StdlibFn::OsPathDirname => {
+            no_kwargs("dirname", &kwargs, path, line)?;
+            expect_arity("dirname", &args, 1, 1, path, line)?;
+            let p = need_str("dirname", &args[0], path, line)?;
+            let dir = match p.rfind('/') {
+                None => "",
+                Some(i) => {
+                    let trimmed = p[..i].trim_end_matches('/');
+                    if trimmed.is_empty() { "/" } else { trimmed }
+                }
+            };
+            Ok(Value::Str(dir.to_string()))
+        }
+        StdlibFn::OsPathSplitext => {
+            no_kwargs("splitext", &kwargs, path, line)?;
+            expect_arity("splitext", &args, 1, 1, path, line)?;
+            let p = need_str("splitext", &args[0], path, line)?;
+            let base = match p.rfind('/') {
+                Some(i) => i + 1,
+                None => 0,
+            };
+            let filename = &p[base..];
+            let (root, ext) = match filename.rfind('.') {
+                Some(dot_rel) if filename[..dot_rel].chars().any(|c| c != '.') => {
+                    (&p[..base + dot_rel], &p[base + dot_rel..])
+                }
+                _ => (p, ""),
+            };
+            Ok(Value::Tuple(vec![
+                Value::Str(root.to_string()),
+                Value::Str(ext.to_string()),
+            ]))
+        }
+        StdlibFn::CsvReader => {
+            no_kwargs("reader", &kwargs, path, line)?;
+            expect_arity("reader", &args, 1, 1, path, line)?;
+            let lines = interp.to_iter_vec(&args[0], host, line)?;
+            let mut rows = Vec::with_capacity(lines.len());
+            for item in lines {
+                let s = need_str("reader", &item, path, line)?;
+                let trimmed = s.trim_end_matches(|c| c == '\r' || c == '\n');
+                let fields = parse_csv_line(trimmed)
+                    .into_iter()
+                    .map(Value::Str)
+                    .collect();
+                rows.push(Value::List(Rc::new(RefCell::new(fields))));
+            }
+            Ok(Value::List(Rc::new(RefCell::new(rows))))
+        }
+        StdlibFn::CsvFormatRow => {
+            no_kwargs("format_row", &kwargs, path, line)?;
+            expect_arity("format_row", &args, 1, 1, path, line)?;
+            let row = interp.to_iter_vec(&args[0], host, line)?;
+            let formatted = format_csv_row(interp, &row, host, line)?;
+            Ok(Value::Str(formatted))
+        }
+        StdlibFn::CsvDumps => {
+            no_kwargs("dumps", &kwargs, path, line)?;
+            expect_arity("dumps", &args, 1, 1, path, line)?;
+            let rows = interp.to_iter_vec(&args[0], host, line)?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row_val in rows {
+                let row = interp.to_iter_vec(&row_val, host, line)?;
+                out.push(format_csv_row(interp, &row, host, line)?);
+            }
+            Ok(Value::Str(out.join("\n")))
+        }
+        StdlibFn::ReSearch => {
+            no_kwargs("search", &kwargs, path, line)?;
+            expect_arity("search", &args, 2, 2, path, line)?;
+            let pat = need_str("search", &args[0], path, line)?;
+            let text = need_str("search", &args[1], path, line)?;
+            let re = Regex::compile(pat).map_err(|m| err(path, line, "ValueError", m))?;
+            let chars: Vec<char> = text.chars().collect();
+            for start in 0..=chars.len() {
+                if let Some(end) = re.match_at(&chars, start) {
+                    let s: String = chars[start..end].iter().collect();
+                    return Ok(Value::Str(s));
+                }
+            }
+            Ok(Value::None)
+        }
+        StdlibFn::ReMatch => {
+            no_kwargs("match", &kwargs, path, line)?;
+            expect_arity("match", &args, 2, 2, path, line)?;
+            let pat = need_str("match", &args[0], path, line)?;
+            let text = need_str("match", &args[1], path, line)?;
+            let re = Regex::compile(pat).map_err(|m| err(path, line, "ValueError", m))?;
+            let chars: Vec<char> = text.chars().collect();
+            match re.match_at(&chars, 0) {
+                Some(end) => {
+                    let s: String = chars[..end].iter().collect();
+                    Ok(Value::Str(s))
+                }
+                None => Ok(Value::None),
+            }
+        }
+        StdlibFn::ReFindall => {
+            no_kwargs("findall", &kwargs, path, line)?;
+            expect_arity("findall", &args, 2, 2, path, line)?;
+            let pat = need_str("findall", &args[0], path, line)?;
+            let text = need_str("findall", &args[1], path, line)?;
+            let re = Regex::compile(pat).map_err(|m| err(path, line, "ValueError", m))?;
+            let chars: Vec<char> = text.chars().collect();
+            let mut out = Vec::new();
+            let mut pos = 0usize;
+            while pos <= chars.len() {
+                if let Some(end) = re.match_at(&chars, pos) {
+                    let s: String = chars[pos..end].iter().collect();
+                    out.push(Value::Str(s));
+                    if end > pos {
+                        pos = end;
+                    } else if pos == chars.len() {
+                        break;
+                    } else {
+                        pos += 1;
+                    }
+                } else {
+                    pos += 1;
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        StdlibFn::ReSub => {
+            no_kwargs("sub", &kwargs, path, line)?;
+            expect_arity("sub", &args, 3, 3, path, line)?;
+            let pat = need_str("sub", &args[0], path, line)?;
+            let repl = need_str("sub", &args[1], path, line)?;
+            let text = need_str("sub", &args[2], path, line)?;
+            let re = Regex::compile(pat).map_err(|m| err(path, line, "ValueError", m))?;
+            let chars: Vec<char> = text.chars().collect();
+            let mut out = String::new();
+            let mut pos = 0usize;
+            while pos <= chars.len() {
+                if let Some(end) = re.match_at(&chars, pos) {
+                    out.push_str(repl);
+                    if end > pos {
+                        pos = end;
+                    } else if pos == chars.len() {
+                        break;
+                    } else {
+                        out.push(chars[pos]);
+                        pos += 1;
+                    }
+                } else if pos < chars.len() {
+                    out.push(chars[pos]);
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            Ok(Value::Str(out))
         }
         StdlibFn::HttpServe => http_serve(interp, args, kwargs, host, line),
         StdlibFn::HttpGet => http_get(interp, args, kwargs, host, line),
@@ -629,6 +828,527 @@ fn float_to_int(x: f64, path: &str, line: usize) -> EvalResult<Value> {
         return Err(err(path, line, "OverflowError", "float value out of int range"));
     }
     Ok(Value::Int(x as i64))
+}
+
+// ---------------------------------------------------------------------------
+// CSV parser and formatter
+// ---------------------------------------------------------------------------
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else if ch == ',' {
+            fields.push(core::mem::take(&mut field));
+        } else if ch == '"' && field.is_empty() {
+            in_quotes = true;
+        } else {
+            field.push(ch);
+        }
+    }
+    fields.push(field);
+    fields
+}
+
+fn format_csv_row(
+    interp: &mut Interpreter,
+    row: &[Value],
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<String> {
+    let mut parts = Vec::with_capacity(row.len());
+    for item in row {
+        let s = interp.value_to_str_eval(item, host, line)?;
+        if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+            let mut quoted = String::with_capacity(s.len() + 2);
+            quoted.push('"');
+            for ch in s.chars() {
+                if ch == '"' {
+                    quoted.push('"');
+                }
+                quoted.push(ch);
+            }
+            quoted.push('"');
+            parts.push(quoted);
+        } else {
+            parts.push(s);
+        }
+    }
+    Ok(parts.join(","))
+}
+
+// ---------------------------------------------------------------------------
+// Regex engine (`no_std` backtracking matcher)
+// ---------------------------------------------------------------------------
+
+const MAX_REGEX_STEPS: usize = 200_000;
+
+enum ClassItem {
+    Single(char),
+    Range(char, char),
+    Digit,
+    NonDigit,
+    Word,
+    NonWord,
+    Space,
+    NonSpace,
+}
+
+impl ClassItem {
+    fn matches(&self, ch: char) -> bool {
+        match *self {
+            ClassItem::Single(c) => ch == c,
+            ClassItem::Range(lo, hi) => ch >= lo && ch <= hi,
+            ClassItem::Digit => ch.is_ascii_digit(),
+            ClassItem::NonDigit => !ch.is_ascii_digit(),
+            ClassItem::Word => is_word_char(ch),
+            ClassItem::NonWord => !is_word_char(ch),
+            ClassItem::Space => ch.is_whitespace(),
+            ClassItem::NonSpace => !ch.is_whitespace(),
+        }
+    }
+}
+
+enum RegexAtom {
+    Any,
+    Literal(char),
+    Digit,
+    NonDigit,
+    Word,
+    NonWord,
+    Space,
+    NonSpace,
+    Class { negated: bool, items: Vec<ClassItem> },
+    Start,
+    End,
+    Group(Vec<RegexSeq>),
+}
+
+#[derive(Clone, Copy)]
+enum Quant {
+    One,
+    ZeroOrMore,
+    OneOrMore,
+    ZeroOrOne,
+}
+
+struct RegexPiece {
+    atom: RegexAtom,
+    quant: Quant,
+}
+
+type RegexSeq = Vec<RegexPiece>;
+
+struct Regex {
+    alts: Vec<RegexSeq>,
+}
+
+#[derive(Clone, Copy)]
+enum RegexCont<'a> {
+    Seq(&'a [RegexPiece], usize),
+    Repeat {
+        alts: &'a [RegexSeq],
+        after_seq: &'a [RegexPiece],
+        after_idx: usize,
+        prev_pos: usize,
+    },
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn atom_matches_char(atom: &RegexAtom, ch: char) -> bool {
+    match atom {
+        RegexAtom::Any => ch != '\n',
+        RegexAtom::Literal(c) => ch == *c,
+        RegexAtom::Digit => ch.is_ascii_digit(),
+        RegexAtom::NonDigit => !ch.is_ascii_digit(),
+        RegexAtom::Word => is_word_char(ch),
+        RegexAtom::NonWord => !is_word_char(ch),
+        RegexAtom::Space => ch.is_whitespace(),
+        RegexAtom::NonSpace => !ch.is_whitespace(),
+        RegexAtom::Class { negated, items } => {
+            let hit = items.iter().any(|it| it.matches(ch));
+            if *negated { !hit } else { hit }
+        }
+        RegexAtom::Start | RegexAtom::End | RegexAtom::Group(_) => false,
+    }
+}
+
+fn anchor_matches(atom: &RegexAtom, chars: &[char], pos: usize) -> bool {
+    match atom {
+        RegexAtom::Start => pos == 0,
+        RegexAtom::End => pos == chars.len(),
+        _ => false,
+    }
+}
+
+impl Regex {
+    fn compile(pattern: &str) -> Result<Self, String> {
+        let chars: Vec<char> = pattern.chars().collect();
+        let mut pos = 0usize;
+        let alts = parse_regex_alts(&chars, &mut pos, false)?;
+        if pos != chars.len() {
+            return Err("unbalanced ')' in regex".to_string());
+        }
+        Ok(Self { alts })
+    }
+
+    fn match_at(&self, chars: &[char], start: usize) -> Option<usize> {
+        let mut steps = 0usize;
+        let cont = Vec::new();
+        match_alts(&self.alts, &cont, chars, start, &mut steps)
+    }
+}
+
+fn parse_regex_alts(chars: &[char], pos: &mut usize, in_group: bool) -> Result<Vec<RegexSeq>, String> {
+    let mut alts = Vec::new();
+    let mut seq = Vec::new();
+    while *pos < chars.len() {
+        let ch = chars[*pos];
+        match ch {
+            '|' => {
+                *pos += 1;
+                alts.push(core::mem::take(&mut seq));
+            }
+            ')' => {
+                if in_group {
+                    *pos += 1;
+                    alts.push(seq);
+                    return Ok(alts);
+                }
+                return Err("unmatched ')' in regex".to_string());
+            }
+            '*' | '+' | '?' => {
+                return Err("nothing to repeat in regex".to_string());
+            }
+            _ => {
+                let atom = parse_regex_atom(chars, pos)?;
+                let quant = match chars.get(*pos) {
+                    Some('*') => {
+                        *pos += 1;
+                        Quant::ZeroOrMore
+                    }
+                    Some('+') => {
+                        *pos += 1;
+                        Quant::OneOrMore
+                    }
+                    Some('?') => {
+                        *pos += 1;
+                        Quant::ZeroOrOne
+                    }
+                    _ => Quant::One,
+                };
+                seq.push(RegexPiece { atom, quant });
+            }
+        }
+    }
+    if in_group {
+        return Err("missing ')', unterminated subpattern in regex".to_string());
+    }
+    alts.push(seq);
+    Ok(alts)
+}
+
+fn parse_regex_atom(chars: &[char], pos: &mut usize) -> Result<RegexAtom, String> {
+    let ch = chars[*pos];
+    *pos += 1;
+    match ch {
+        '.' => Ok(RegexAtom::Any),
+        '^' => Ok(RegexAtom::Start),
+        '$' => Ok(RegexAtom::End),
+        '(' => {
+            let inner = parse_regex_alts(chars, pos, true)?;
+            Ok(RegexAtom::Group(inner))
+        }
+        '[' => parse_regex_class(chars, pos),
+        '\\' => {
+            let Some(&esc) = chars.get(*pos) else {
+                return Err("bad escape (end of pattern)".to_string());
+            };
+            *pos += 1;
+            Ok(match esc {
+                'd' => RegexAtom::Digit,
+                'D' => RegexAtom::NonDigit,
+                'w' => RegexAtom::Word,
+                'W' => RegexAtom::NonWord,
+                's' => RegexAtom::Space,
+                'S' => RegexAtom::NonSpace,
+                'n' => RegexAtom::Literal('\n'),
+                'r' => RegexAtom::Literal('\r'),
+                't' => RegexAtom::Literal('\t'),
+                other => RegexAtom::Literal(other),
+            })
+        }
+        other => Ok(RegexAtom::Literal(other)),
+    }
+}
+
+fn parse_class_escape(chars: &[char], pos: &mut usize) -> Result<ClassItem, String> {
+    let Some(&esc) = chars.get(*pos) else {
+        return Err("bad escape in character class".to_string());
+    };
+    *pos += 1;
+    Ok(match esc {
+        'd' => ClassItem::Digit,
+        'D' => ClassItem::NonDigit,
+        'w' => ClassItem::Word,
+        'W' => ClassItem::NonWord,
+        's' => ClassItem::Space,
+        'S' => ClassItem::NonSpace,
+        'n' => ClassItem::Single('\n'),
+        'r' => ClassItem::Single('\r'),
+        't' => ClassItem::Single('\t'),
+        other => ClassItem::Single(other),
+    })
+}
+
+fn parse_regex_class(chars: &[char], pos: &mut usize) -> Result<RegexAtom, String> {
+    let negated = if chars.get(*pos) == Some(&'^') {
+        *pos += 1;
+        true
+    } else {
+        false
+    };
+    let mut items = Vec::new();
+    let mut first = true;
+    while *pos < chars.len() {
+        let ch = chars[*pos];
+        if ch == ']' && !first {
+            *pos += 1;
+            return Ok(RegexAtom::Class { negated, items });
+        }
+        first = false;
+        let item = if ch == '\\' {
+            *pos += 1;
+            parse_class_escape(chars, pos)?
+        } else {
+            *pos += 1;
+            ClassItem::Single(ch)
+        };
+        if let ClassItem::Single(lo) = item {
+            if chars.get(*pos) == Some(&'-')
+                && chars.get(*pos + 1).is_some_and(|&c| c != ']')
+            {
+                *pos += 1; // '-'
+                let end_item = if chars[*pos] == '\\' {
+                    *pos += 1;
+                    parse_class_escape(chars, pos)?
+                } else {
+                    let c = chars[*pos];
+                    *pos += 1;
+                    ClassItem::Single(c)
+                };
+                if let ClassItem::Single(hi) = end_item {
+                    if lo > hi {
+                        return Err(format!("bad character range {lo}-{hi}"));
+                    }
+                    items.push(ClassItem::Range(lo, hi));
+                    continue;
+                }
+                items.push(ClassItem::Single(lo));
+                items.push(ClassItem::Single('-'));
+                items.push(end_item);
+                continue;
+            }
+        }
+        items.push(item);
+    }
+    Err("unterminated character set in regex".to_string())
+}
+
+fn match_alts<'a>(
+    alts: &'a [RegexSeq],
+    cont: &[RegexCont<'a>],
+    chars: &[char],
+    pos: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    for alt in alts {
+        if let Some(end) = match_seq(alt, 0, cont, chars, pos, steps) {
+            return Some(end);
+        }
+        if *steps > MAX_REGEX_STEPS {
+            return None;
+        }
+    }
+    None
+}
+
+fn match_cont<'a>(
+    cont: &[RegexCont<'a>],
+    chars: &[char],
+    pos: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    let Some((top, rest)) = cont.split_last() else {
+        return Some(pos);
+    };
+    match *top {
+        RegexCont::Seq(seq, idx) => match_seq(seq, idx, rest, chars, pos, steps),
+        RegexCont::Repeat {
+            alts,
+            after_seq,
+            after_idx,
+            prev_pos,
+        } => {
+            if pos > prev_pos {
+                let mut next_cont = Vec::with_capacity(rest.len() + 1);
+                next_cont.extend_from_slice(rest);
+                next_cont.push(RegexCont::Repeat {
+                    alts,
+                    after_seq,
+                    after_idx,
+                    prev_pos: pos,
+                });
+                if let Some(end) = match_alts(alts, &next_cont, chars, pos, steps) {
+                    return Some(end);
+                }
+                if *steps > MAX_REGEX_STEPS {
+                    return None;
+                }
+            }
+            match_seq(after_seq, after_idx, rest, chars, pos, steps)
+        }
+    }
+}
+
+fn match_seq<'a>(
+    seq: &'a [RegexPiece],
+    idx: usize,
+    cont: &[RegexCont<'a>],
+    chars: &[char],
+    pos: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    *steps += 1;
+    if *steps > MAX_REGEX_STEPS {
+        return None;
+    }
+    let Some(piece) = seq.get(idx) else {
+        return match_cont(cont, chars, pos, steps);
+    };
+    match &piece.atom {
+        RegexAtom::Start | RegexAtom::End => match piece.quant {
+            Quant::One | Quant::OneOrMore => {
+                if anchor_matches(&piece.atom, chars, pos) {
+                    match_seq(seq, idx + 1, cont, chars, pos, steps)
+                } else {
+                    None
+                }
+            }
+            Quant::ZeroOrOne | Quant::ZeroOrMore => {
+                match_seq(seq, idx + 1, cont, chars, pos, steps)
+            }
+        },
+        RegexAtom::Group(alts) => match piece.quant {
+            Quant::One => {
+                let mut next_cont = Vec::with_capacity(cont.len() + 1);
+                next_cont.extend_from_slice(cont);
+                next_cont.push(RegexCont::Seq(seq, idx + 1));
+                match_alts(alts, &next_cont, chars, pos, steps)
+            }
+            Quant::ZeroOrOne => {
+                let mut next_cont = Vec::with_capacity(cont.len() + 1);
+                next_cont.extend_from_slice(cont);
+                next_cont.push(RegexCont::Seq(seq, idx + 1));
+                if let Some(end) = match_alts(alts, &next_cont, chars, pos, steps) {
+                    return Some(end);
+                }
+                match_seq(seq, idx + 1, cont, chars, pos, steps)
+            }
+            Quant::OneOrMore => {
+                let mut next_cont = Vec::with_capacity(cont.len() + 1);
+                next_cont.extend_from_slice(cont);
+                next_cont.push(RegexCont::Repeat {
+                    alts,
+                    after_seq: seq,
+                    after_idx: idx + 1,
+                    prev_pos: pos,
+                });
+                match_alts(alts, &next_cont, chars, pos, steps)
+            }
+            Quant::ZeroOrMore => {
+                let mut next_cont = Vec::with_capacity(cont.len() + 1);
+                next_cont.extend_from_slice(cont);
+                next_cont.push(RegexCont::Repeat {
+                    alts,
+                    after_seq: seq,
+                    after_idx: idx + 1,
+                    prev_pos: pos,
+                });
+                if let Some(end) = match_alts(alts, &next_cont, chars, pos, steps) {
+                    return Some(end);
+                }
+                match_seq(seq, idx + 1, cont, chars, pos, steps)
+            }
+        },
+        atom => match piece.quant {
+            Quant::One => {
+                if let Some(&ch) = chars.get(pos) {
+                    if atom_matches_char(atom, ch) {
+                        return match_seq(seq, idx + 1, cont, chars, pos + 1, steps);
+                    }
+                }
+                None
+            }
+            Quant::ZeroOrOne => {
+                if let Some(&ch) = chars.get(pos) {
+                    if atom_matches_char(atom, ch) {
+                        if let Some(end) = match_seq(seq, idx + 1, cont, chars, pos + 1, steps) {
+                            return Some(end);
+                        }
+                    }
+                }
+                match_seq(seq, idx + 1, cont, chars, pos, steps)
+            }
+            Quant::ZeroOrMore | Quant::OneOrMore => {
+                let mut max_pos = pos;
+                while let Some(&ch) = chars.get(max_pos) {
+                    if atom_matches_char(atom, ch) {
+                        max_pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let min_pos = if matches!(piece.quant, Quant::OneOrMore) {
+                    pos + 1
+                } else {
+                    pos
+                };
+                if max_pos < min_pos {
+                    return None;
+                }
+                let mut cur = max_pos;
+                loop {
+                    if let Some(end) = match_seq(seq, idx + 1, cont, chars, cur, steps) {
+                        return Some(end);
+                    }
+                    if *steps > MAX_REGEX_STEPS || cur == min_pos {
+                        return None;
+                    }
+                    cur -= 1;
+                }
+            }
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------

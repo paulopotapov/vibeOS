@@ -187,6 +187,15 @@ pub enum ExprKind {
         elt: Box<Expr>,
         clauses: Vec<CompClause>,
     },
+    DictComp {
+        key: Box<Expr>,
+        value: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
+    Lambda {
+        params: Vec<Param>,
+        body: Box<Expr>,
+    },
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,
@@ -870,6 +879,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, SyntaxError> {
+        if self.check(&TokenKind::Lambda) {
+            return self.parse_lambda();
+        }
         let line = self.line();
         let expr = self.parse_or()?;
         if self.eat(&TokenKind::If) {
@@ -886,6 +898,40 @@ impl<'a> Parser<'a> {
             });
         }
         Ok(expr)
+    }
+
+    fn parse_lambda(&mut self) -> Result<Expr, SyntaxError> {
+        let line = self.bump().line; // 'lambda'
+        let mut params = Vec::new();
+        let mut seen_default = false;
+        while !self.check(&TokenKind::Colon) {
+            let (pname, pline) = self.expect_name("parameter name")?;
+            let default = if self.eat(&TokenKind::Eq) {
+                seen_default = true;
+                Some(self.parse_expr()?)
+            } else {
+                if seen_default {
+                    return Err(SyntaxError::new(
+                        pline,
+                        "non-default argument follows default argument",
+                    ));
+                }
+                None
+            };
+            params.push(Param { name: pname, default });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::Colon, "':'")?;
+        let body = self.parse_expr()?;
+        Ok(Expr {
+            kind: ExprKind::Lambda {
+                params,
+                body: Box::new(body),
+            },
+            line,
+        })
     }
 
     fn parse_or(&mut self) -> Result<Expr, SyntaxError> {
@@ -1240,7 +1286,7 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::LBracket => self.parse_list_or_comp(),
-            TokenKind::LBrace => self.parse_dict(),
+            TokenKind::LBrace => self.parse_dict_or_set(),
             _ => Err(SyntaxError::new(tok.line, "invalid syntax")),
         }
     }
@@ -1303,6 +1349,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_comp_clauses(&mut self) -> Result<Vec<CompClause>, SyntaxError> {
+        let mut clauses = Vec::new();
+        while self.eat(&TokenKind::For) {
+            let target = self.parse_target_list()?;
+            self.expect(&TokenKind::In, "'in'")?;
+            let iter = self.parse_or()?;
+            let mut ifs = Vec::new();
+            while self.eat(&TokenKind::If) {
+                ifs.push(self.parse_or()?);
+            }
+            clauses.push(CompClause { target, iter, ifs });
+        }
+        Ok(clauses)
+    }
+
     fn parse_list_or_comp(&mut self) -> Result<Expr, SyntaxError> {
         let line = self.bump().line; // '['
         if self.eat(&TokenKind::RBracket) {
@@ -1310,17 +1371,7 @@ impl<'a> Parser<'a> {
         }
         let first = self.parse_expr()?;
         if self.check(&TokenKind::For) {
-            let mut clauses = Vec::new();
-            while self.eat(&TokenKind::For) {
-                let target = self.parse_target_list()?;
-                self.expect(&TokenKind::In, "'in'")?;
-                let iter = self.parse_or()?;
-                let mut ifs = Vec::new();
-                while self.eat(&TokenKind::If) {
-                    ifs.push(self.parse_or()?);
-                }
-                clauses.push(CompClause { target, iter, ifs });
-            }
+            let clauses = self.parse_comp_clauses()?;
             self.expect(&TokenKind::RBracket, "']'")?;
             return Ok(Expr {
                 kind: ExprKind::ListComp {
@@ -1341,17 +1392,35 @@ impl<'a> Parser<'a> {
         Ok(Expr { kind: ExprKind::List(items), line })
     }
 
-    fn parse_dict(&mut self) -> Result<Expr, SyntaxError> {
+    fn parse_dict_or_set(&mut self) -> Result<Expr, SyntaxError> {
         let line = self.bump().line; // '{'
-        let mut entries = Vec::new();
-        while !self.check(&TokenKind::RBrace) {
+        if self.eat(&TokenKind::RBrace) {
+            return Ok(Expr { kind: ExprKind::Dict(Vec::new()), line });
+        }
+        let first_key = self.parse_expr()?;
+        self.expect(&TokenKind::Colon, "':'")?;
+        let first_val = self.parse_expr()?;
+        if self.check(&TokenKind::For) {
+            let clauses = self.parse_comp_clauses()?;
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            return Ok(Expr {
+                kind: ExprKind::DictComp {
+                    key: Box::new(first_key),
+                    value: Box::new(first_val),
+                    clauses,
+                },
+                line,
+            });
+        }
+        let mut entries = vec![(first_key, first_val)];
+        while self.eat(&TokenKind::Comma) {
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
             let key = self.parse_expr()?;
             self.expect(&TokenKind::Colon, "':'")?;
             let val = self.parse_expr()?;
             entries.push((key, val));
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
         }
         self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(Expr { kind: ExprKind::Dict(entries), line })

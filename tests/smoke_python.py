@@ -325,6 +325,145 @@ def terminal(qemu: str, image: str) -> None:
             out,
         )
 
+        # 10. CLI flags (-V, --version, -c, -)
+        out = vm.run("python -V", timeout=15)
+        check("python -V imprime versao", out == "Python 3.12.0 (vibeOS native)\n", out)
+        out = vm.run("python --version", timeout=15)
+        check("python --version imprime versao", out == "Python 3.12.0 (vibeOS native)\n", out)
+        out = vm.run('python -c "print(sum([x*x for x in range(5)]))"', timeout=20)
+        check("python -c soma quadrados -> 30", out == "30\n", out)
+        out = vm.run('python -c "import sys; print(sys.argv)" foo bar', timeout=20)
+        check("python -c passa sys.argv corretamente", out == "['-c', 'foo', 'bar']\n", out)
+        out = vm.run("python -c 'print(\"HI\")'", timeout=20)
+        check("python -c com aspas simples", out == "HI\n", out)
+        out = vm.run("echo print(6 * 7) | python -", timeout=20)
+        check("echo print(6 * 7) | python - -> 42", out == "42\n", out)
+
+        # 11. lambda, dict comp, super(), sorted key/reverse, builtins, os.path, csv, re
+        write_py(
+            vm,
+            "/proj/power.py",
+            "import os\n"
+            "import os.path\n"
+            "import csv\n"
+            "import re\n"
+            "\n"
+            "# lambda\n"
+            "add = lambda x, y=1: x + y\n"
+            "assert add(4) == 5 and add(4, 3) == 7\n"
+            "assert (lambda: 99)() == 99\n"
+            "def make_mul(n):\n"
+            "    return lambda x: x * n\n"
+            "assert make_mul(3)(7) == 21\n"
+            "\n"
+            "# sorted with key=lambda and reverse=True\n"
+            "pairs = [('a', 3), ('b', 1), ('c', 2)]\n"
+            "assert sorted(pairs, key=lambda x: x[1]) == [('b', 1), ('c', 2), ('a', 3)]\n"
+            "assert sorted(pairs, key=lambda x: x[1], reverse=True) == [('a', 3), ('c', 2), ('b', 1)]\n"
+            "\n"
+            "# map, filter, any, all\n"
+            "assert map(lambda x: x * 2, [1, 2, 3]) == [2, 4, 6]\n"
+            "assert map(lambda a, b: a + b, [1, 2], [10, 20, 30]) == [11, 22]\n"
+            "assert filter(lambda x: x % 2 == 0, range(6)) == [0, 2, 4]\n"
+            "assert filter(None, [0, 1, '', 'ok', False, True]) == [1, 'ok', True]\n"
+            "assert any([0, False, 3]) is True and any([0, '']) is False\n"
+            "assert all([1, True, 'x']) is True and all([1, 0, True]) is False\n"
+            "\n"
+            "# chr, ord, hex, bin, oct, divmod, pow\n"
+            "assert chr(65) == 'A' and ord('A') == 65\n"
+            "assert hex(255) == '0xff' and hex(-16) == '-0x10'\n"
+            "assert bin(10) == '0b1010' and bin(-5) == '-0b101'\n"
+            "assert oct(8) == '0o10' and oct(-8) == '-0o10'\n"
+            "assert divmod(17, 5) == (3, 2) and divmod(-7, 4) == (-2, 1)\n"
+            "assert pow(2, 10) == 1024\n"
+            "assert pow(2, 10, 1000) == 24\n"
+            "assert pow(2, 10, mod=1000) == 24\n"
+            "assert pow(3, -1, 11) == 4\n"
+            "\n"
+            "# dict comprehension\n"
+            "sq = {k: k * k for k in range(5) if k % 2 == 0}\n"
+            "assert sq == {0: 0, 2: 4, 4: 16}\n"
+            "grid = {f'{i},{j}': i + j for i in range(2) for j in range(2)}\n"
+            "assert grid == {'0,0': 0, '0,1': 1, '1,0': 1, '1,1': 2}\n"
+            "\n"
+            "# super() across 3-level inheritance\n"
+            "class A:\n"
+            "    tag = 'A'\n"
+            "    def __init__(self, x):\n"
+            "        self.x = x\n"
+            "    def greet(self):\n"
+            "        return f'A({self.x})'\n"
+            "\n"
+            "class B(A):\n"
+            "    def __init__(self, x):\n"
+            "        super().__init__(x + 1)\n"
+            "    def greet(self):\n"
+            "        return 'B>' + super().greet()\n"
+            "\n"
+            "class C(B):\n"
+            "    def __init__(self, x):\n"
+            "        super().__init__(x * 2)\n"
+            "    def greet(self):\n"
+            "        return 'C>' + super().greet()\n"
+            "    def base_tag(self):\n"
+            "        return super().tag\n"
+            "\n"
+            "c = C(5)\n"
+            "assert c.x == 11\n"
+            "assert c.greet() == 'C>B>A(11)'\n"
+            "assert c.base_tag() == 'A'\n"
+            "\n"
+            "# os.path\n"
+            "assert os.path.basename('/a/b/c.txt') == 'c.txt'\n"
+            "assert os.path.basename('/a/b/') == ''\n"
+            "assert os.path.basename('solo.py') == 'solo.py'\n"
+            "assert os.path.dirname('/a/b/c.txt') == '/a/b'\n"
+            "assert os.path.dirname('/a') == '/'\n"
+            "assert os.path.dirname('/') == '/'\n"
+            "assert os.path.dirname('solo.py') == ''\n"
+            "assert os.path.splitext('a/b.tar.gz') == ('a/b.tar', '.gz')\n"
+            "assert os.path.splitext('a.b/c') == ('a.b/c', '')\n"
+            "assert os.path.splitext('.bashrc') == ('.bashrc', '')\n"
+            "\n"
+            "# csv\n"
+            "lines = ['name,note,val', '\"Ana, M.\",\"hi \"\"there\"\"\",42', 'Bob,,7\\r\\n']\n"
+            "rows = csv.reader(lines)\n"
+            "assert rows == [['name', 'note', 'val'], ['Ana, M.', 'hi \"there\"', '42'], ['Bob', '', '7']]\n"
+            "assert csv.format_row(rows[1]) == '\"Ana, M.\",\"hi \"\"there\"\"\",42'\n"
+            "dumped = csv.dumps(rows)\n"
+            "assert csv.reader(dumped.splitlines()) == rows\n"
+            "\n"
+            "# re\n"
+            "assert re.search(r'\\d+', 'abc123def') == '123'\n"
+            "assert re.search(r'cat|dog', 'my dog runs') == 'dog'\n"
+            "assert re.search(r'xyz', 'abc') is None\n"
+            "assert re.search(r'^hello', 'hello world') == 'hello'\n"
+            "assert re.search(r'^world', 'hello world') is None\n"
+            "assert re.search(r'end$', 'the end') == 'end'\n"
+            "assert re.match(r'\\d+', '123abc') == '123'\n"
+            "assert re.match(r'\\d+', 'abc123') is None\n"
+            "assert re.findall(r'\\d+', 'a12b345c6') == ['12', '345', '6']\n"
+            "assert re.findall(r'[a-z]+', '12foo34BAR56baz') == ['foo', 'baz']\n"
+            "assert re.findall(r'[^0-9\\s]+', 'a1 b22 c') == ['a', 'b', 'c']\n"
+            "assert re.findall(r'\\w+', 'hi_1, ok!') == ['hi_1', 'ok']\n"
+            "assert re.findall(r'\\D+', '1ab23cd4') == ['ab', 'cd']\n"
+            "assert re.findall(r'\\W+', 'a!@b#c') == ['!@', '#']\n"
+            "assert re.findall(r'\\S+', '  x  yz\\t!') == ['x', 'yz', '!']\n"
+            "assert re.findall(r'a.c', 'abc a\\nc axc') == ['abc', 'axc']\n"
+            "assert re.findall(r'colou?r', 'color colour') == ['color', 'colour']\n"
+            "assert re.findall(r'a\\.', 'a. ax a.') == ['a.', 'a.']\n"
+            "assert re.findall(r'(a|ab)c', 'abc ac') == ['abc', 'ac']\n"
+            "assert re.sub(r'\\d+', '#', 'a12b34') == 'a#b#'\n"
+            "assert re.sub(r'a*', '-', 'b') == '-b-'\n"
+            "print('POWER_OK')\n",
+        )
+        out = vm.run("python /proj/power.py", timeout=30)
+        check(
+            "power.py testa lambda, dict comp, super(), sorted key, builtins, os.path, csv e re",
+            "POWER_OK\n" == out,
+            out,
+        )
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:

@@ -277,10 +277,21 @@ fn parse_args(arguments: &str) -> Vec<String> {
                     break;
                 }
                 if ch == '\\' {
-                    if let Some(next) = chars.next() {
-                        arg.push(next);
-                        continue;
+                    if let Some(&next) = chars.peek() {
+                        if next == '"' || next == '\\' {
+                            arg.push(next);
+                            chars.next();
+                            continue;
+                        }
                     }
+                }
+                arg.push(ch);
+            }
+        } else if chars.peek() == Some(&'\'') {
+            chars.next();
+            while let Some(ch) = chars.next() {
+                if ch == '\'' {
+                    break;
                 }
                 arg.push(ch);
             }
@@ -396,6 +407,28 @@ fn fail_syntax(path: &str, line: usize, msg: &str) -> ! {
     system::exit(1)
 }
 
+fn run_source(path: &str, source: &str, argv: Vec<String>) -> ! {
+    let stmts = match parser::parse_source(source) {
+        Ok(s) => s,
+        Err(err) => fail_syntax(path, err.line, &err.msg),
+    };
+    let mut interp = Interpreter::new(path);
+    interp.set_argv(argv);
+    let mut host = VibeHost::new();
+    if let Err(err) = interp.eval_module(&stmts, &mut host) {
+        if let Some(code) = err.exit_code {
+            if !err.msg.is_empty() {
+                system::write(&format!("{}\n", err.msg));
+            }
+            system::exit(code);
+        }
+        system::write(&format!("{}\n", err.format()));
+        system::report(&format!("{}\n{}", err.line, err.short_msg()));
+        system::exit(1);
+    }
+    system::exit(0);
+}
+
 #[no_mangle]
 fn main() {
     let arguments = system::arguments();
@@ -403,12 +436,39 @@ fn main() {
         return check(request);
     }
     let args = parse_args(&arguments);
-    let Some(path) = args.first().map(String::as_str) else {
+    let Some(first) = args.first().map(String::as_str) else {
         return repl();
     };
-    if path.is_empty() {
+    if first.is_empty() {
         return repl();
     }
+    if first == "--version" || first == "-V" {
+        system::write("Python 3.12.0 (vibeOS native)\n");
+        system::exit(0);
+    }
+    if first == "-c" {
+        let Some(code) = args.get(1) else {
+            system::write("python: Argument expected for the -c option\n");
+            system::exit(1);
+        };
+        let mut py_argv = alloc::vec![String::from("-c")];
+        py_argv.extend_from_slice(&args[2..]);
+        run_source("<string>", code, py_argv);
+    }
+    if first == "-" {
+        let bytes = system::given();
+        let source = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                let msg = "stdin is not valid UTF-8";
+                system::write(&format!("python: {msg}\n"));
+                system::report(&format!("0\n{msg}"));
+                system::exit(1);
+            }
+        };
+        run_source("<stdin>", &source, args.clone());
+    }
+    let path = first;
     let bytes = match system::read_file(path) {
         Ok(data) => data,
         Err(code) => {
@@ -428,22 +488,5 @@ fn main() {
             system::exit(1);
         }
     };
-    let stmts = match parser::parse_source(&source) {
-        Ok(s) => s,
-        Err(err) => fail_syntax(path, err.line, &err.msg),
-    };
-    let mut interp = Interpreter::new(path);
-    interp.set_argv(args.clone());
-    let mut host = VibeHost::new();
-    if let Err(err) = interp.eval_module(&stmts, &mut host) {
-        if let Some(code) = err.exit_code {
-            if !err.msg.is_empty() {
-                system::write(&format!("{}\n", err.msg));
-            }
-            system::exit(code);
-        }
-        system::write(&format!("{}\n", err.format()));
-        system::report(&format!("{}\n{}", err.line, err.short_msg()));
-        system::exit(1);
-    }
+    run_source(path, &source, args.clone());
 }

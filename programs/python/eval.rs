@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -157,6 +157,7 @@ pub enum TypeKind {
     Dict,
     Range,
     Function,
+    Super,
     File,
     Window,
     Module,
@@ -178,6 +179,7 @@ impl TypeKind {
             TypeKind::Dict => "dict",
             TypeKind::Range => "range",
             TypeKind::Function => "function",
+            TypeKind::Super => "super",
             TypeKind::File => "TextIOWrapper",
             TypeKind::Window => "Window",
             TypeKind::Module => "module",
@@ -214,6 +216,18 @@ pub enum BuiltinFn {
     Input,
     Open,
     Repr,
+    Super,
+    Map,
+    Filter,
+    Any,
+    All,
+    Chr,
+    Ord,
+    Hex,
+    Bin,
+    Oct,
+    DivMod,
+    Pow,
     Stdlib(StdlibFn),
     Exc(&'static str),
 }
@@ -283,6 +297,7 @@ pub struct Function {
     pub body: Vec<Stmt>,
     pub closure: Rc<RefCell<Scope>>,
     pub globals: Rc<RefCell<Scope>>,
+    pub owner_class: Option<Weak<ClassObj>>,
 }
 
 #[derive(Clone)]
@@ -341,6 +356,7 @@ pub enum Value {
     Builtin(BuiltinFn),
     BuiltinMethod { receiver: Box<Value>, name: String },
     BoundMethod { self_val: Box<Value>, func: Rc<Function> },
+    Super { start_class: Option<Rc<ClassObj>>, self_val: Box<Value> },
     Class(Rc<ClassObj>),
     Instance(Rc<InstanceObj>),
     File(Rc<RefCell<FileObj>>),
@@ -366,6 +382,7 @@ impl Value {
             | Value::Builtin(_)
             | Value::BuiltinMethod { .. }
             | Value::BoundMethod { .. } => TypeKind::Function,
+            Value::Super { .. } => TypeKind::Super,
             Value::Class(_) => TypeKind::Type,
             Value::Instance(_) => TypeKind::Object,
             Value::File(_) => TypeKind::File,
@@ -463,6 +480,7 @@ pub struct Interpreter {
     path: String,
     call_depth: usize,
     active_exc: Option<RuntimeError>,
+    current_super: Option<(Rc<ClassObj>, Value)>,
 }
 
 const EXCEPTION_NAMES: &[&str] = &[
@@ -520,6 +538,18 @@ impl Interpreter {
             g.set_local("input", Value::Builtin(BuiltinFn::Input));
             g.set_local("open", Value::Builtin(BuiltinFn::Open));
             g.set_local("repr", Value::Builtin(BuiltinFn::Repr));
+            g.set_local("super", Value::Builtin(BuiltinFn::Super));
+            g.set_local("map", Value::Builtin(BuiltinFn::Map));
+            g.set_local("filter", Value::Builtin(BuiltinFn::Filter));
+            g.set_local("any", Value::Builtin(BuiltinFn::Any));
+            g.set_local("all", Value::Builtin(BuiltinFn::All));
+            g.set_local("chr", Value::Builtin(BuiltinFn::Chr));
+            g.set_local("ord", Value::Builtin(BuiltinFn::Ord));
+            g.set_local("hex", Value::Builtin(BuiltinFn::Hex));
+            g.set_local("bin", Value::Builtin(BuiltinFn::Bin));
+            g.set_local("oct", Value::Builtin(BuiltinFn::Oct));
+            g.set_local("divmod", Value::Builtin(BuiltinFn::DivMod));
+            g.set_local("pow", Value::Builtin(BuiltinFn::Pow));
             for &name in EXCEPTION_NAMES {
                 g.set_local(name, Value::Builtin(BuiltinFn::Exc(name)));
             }
@@ -535,6 +565,7 @@ impl Interpreter {
             path: path_str,
             call_depth: 0,
             active_exc: None,
+            current_super: None,
         }
     }
 
@@ -715,6 +746,7 @@ impl Interpreter {
                     body: body.clone(),
                     closure: env.clone(),
                     globals: self.globals.clone(),
+                    owner_class: None,
                 }));
                 self.assign_var(env, name, func);
                 Ok(Value::None)
@@ -752,9 +784,11 @@ impl Interpreter {
                     }
                 }
                 let mut methods = BTreeMap::new();
+                let mut own_methods = Vec::new();
                 for (k, v) in class_scope.borrow().vars.iter() {
                     let val = match v {
                         Value::Function(f) if Rc::ptr_eq(&f.closure, &class_scope) => {
+                            own_methods.push(k.clone());
                             Value::Function(Rc::new(Function {
                                 name: f.name.clone(),
                                 params: f.params.clone(),
@@ -762,6 +796,7 @@ impl Interpreter {
                                 body: f.body.clone(),
                                 closure: env.clone(),
                                 globals: f.globals.clone(),
+                                owner_class: None,
                             }))
                         }
                         other => other.clone(),
@@ -773,6 +808,25 @@ impl Interpreter {
                     base: base_cls,
                     methods: RefCell::new(methods),
                 });
+                {
+                    let mut mmap = cls.methods.borrow_mut();
+                    for key in own_methods {
+                        if let Some(Value::Function(f)) = mmap.get(&key).cloned() {
+                            mmap.insert(
+                                key,
+                                Value::Function(Rc::new(Function {
+                                    name: f.name.clone(),
+                                    params: f.params.clone(),
+                                    defaults: f.defaults.clone(),
+                                    body: f.body.clone(),
+                                    closure: f.closure.clone(),
+                                    globals: f.globals.clone(),
+                                    owner_class: Some(Rc::downgrade(&cls)),
+                                })),
+                            );
+                        }
+                    }
+                }
                 self.assign_var(env, name, Value::Class(cls));
                 Ok(Value::None)
             }
@@ -1400,6 +1454,36 @@ impl Interpreter {
                 self.eval_comp_clauses(elt, clauses, 0, &comp_env, &mut out, host, line)?;
                 Ok(Value::List(Rc::new(RefCell::new(out))))
             }
+            ExprKind::DictComp { key, value, clauses } => {
+                let comp_env = Scope::new(Some(env.clone()));
+                let mut map = Vec::new();
+                self.eval_dict_comp_clauses(key, value, clauses, 0, &comp_env, &mut map, host, line)?;
+                Ok(Value::Dict(Rc::new(RefCell::new(map))))
+            }
+            ExprKind::Lambda { params, body } => {
+                let mut pnames = Vec::with_capacity(params.len());
+                let mut defaults = Vec::with_capacity(params.len());
+                for p in params {
+                    pnames.push(p.name.clone());
+                    let def_val = match &p.default {
+                        Some(expr) => Some(self.eval_expr(expr, env, host)?),
+                        None => None,
+                    };
+                    defaults.push(def_val);
+                }
+                Ok(Value::Function(Rc::new(Function {
+                    name: "<lambda>".to_string(),
+                    params: pnames,
+                    defaults,
+                    body: vec![Stmt {
+                        kind: StmtKind::Return(Some((**body).clone())),
+                        line: body.line,
+                    }],
+                    closure: env.clone(),
+                    globals: self.globals.clone(),
+                    owner_class: None,
+                })))
+            }
             ExprKind::Unary { op, expr } => {
                 let val = self.eval_expr(expr, env, host)?;
                 match op {
@@ -1538,6 +1622,43 @@ impl Interpreter {
         Ok(())
     }
 
+    fn eval_dict_comp_clauses(
+        &mut self,
+        key: &Expr,
+        value: &Expr,
+        clauses: &[CompClause],
+        idx: usize,
+        env: &Rc<RefCell<Scope>>,
+        out: &mut Vec<(Value, Value)>,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<()> {
+        if idx >= clauses.len() {
+            let k = self.eval_expr(key, env, host)?;
+            ensure_hashable(&k, &self.path, key.line)?;
+            let v = self.eval_expr(value, env, host)?;
+            dict_set(out, k, v);
+            return Ok(());
+        }
+        let clause = &clauses[idx];
+        let iterable = self.eval_expr(&clause.iter, env, host)?;
+        let items = self.to_iter_vec(&iterable, host, clause.iter.line)?;
+        for item in items {
+            self.assign_target(&clause.target, item, env, host, line)?;
+            let mut keep = true;
+            for cond in &clause.ifs {
+                if !self.eval_expr(cond, env, host)?.truthy() {
+                    keep = false;
+                    break;
+                }
+            }
+            if keep {
+                self.eval_dict_comp_clauses(key, value, clauses, idx + 1, env, out, host, line)?;
+            }
+        }
+        Ok(())
+    }
+
     fn eval_attr(&self, receiver: Value, name: &str, line: usize) -> EvalResult<Value> {
         match (&receiver, name) {
             (
@@ -1604,6 +1725,24 @@ impl Interpreter {
                     line,
                     "AttributeError",
                     format!("'{}' object has no attribute '{attr}'", inst.class.name),
+                ))
+            }
+            (Value::Super { start_class, self_val }, attr) => {
+                if let Some(cls) = start_class {
+                    if let Some(val) = cls.lookup(attr) {
+                        return Ok(match val {
+                            Value::Function(func) => Value::BoundMethod {
+                                self_val: self_val.clone(),
+                                func,
+                            },
+                            other => other,
+                        });
+                    }
+                }
+                Err(self.err(
+                    line,
+                    "AttributeError",
+                    format!("'super' object has no attribute '{attr}'"),
                 ))
             }
             (Value::Class(cls), attr) => {
@@ -2023,7 +2162,7 @@ impl Interpreter {
         }
     }
 
-    fn to_iter_vec(&self, val: &Value, host: &mut dyn Host, line: usize) -> EvalResult<Vec<Value>> {
+    pub(crate) fn to_iter_vec(&self, val: &Value, host: &mut dyn Host, line: usize) -> EvalResult<Vec<Value>> {
         match val {
             Value::List(xs) => Ok(xs.borrow().clone()),
             Value::Tuple(xs) => Ok(xs.clone()),
@@ -2205,9 +2344,22 @@ impl Interpreter {
             scope.borrow_mut().set_local(&func.params[i], val);
         }
 
+        let next_super = func
+            .owner_class
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .and_then(|cls| {
+                func.params
+                    .first()
+                    .and_then(|p| scope.borrow().get_local(p))
+                    .map(|self_val| (cls, self_val))
+            });
+
         self.call_depth += 1;
         let prev_globals = core::mem::replace(&mut self.globals, func.globals.clone());
+        let prev_super = core::mem::replace(&mut self.current_super, next_super);
         let res = self.exec_block(&func.body, &scope, host);
+        self.current_super = prev_super;
         self.globals = prev_globals;
         self.call_depth -= 1;
         match res {
@@ -2357,6 +2509,209 @@ impl Interpreter {
                 no_kwargs("repr", &kwargs, &self.path, line)?;
                 expect_arity("repr", &args, 1, 1, &self.path, line)?;
                 Ok(Value::Str(self.value_repr_eval(&args[0], host, line)?))
+            }
+            BuiltinFn::Super => {
+                no_kwargs("super", &kwargs, &self.path, line)?;
+                match args.len() {
+                    0 => {
+                        let Some((owner_cls, self_val)) = self.current_super.clone() else {
+                            return Err(self.err(line, "RuntimeError", "super(): no arguments"));
+                        };
+                        Ok(Value::Super {
+                            start_class: owner_cls.base.clone(),
+                            self_val: Box::new(self_val),
+                        })
+                    }
+                    2 => {
+                        let Value::Class(cls) = &args[0] else {
+                            return Err(self.err(
+                                line,
+                                "TypeError",
+                                format!("super() argument 1 must be type, not {}", args[0].type_name()),
+                            ));
+                        };
+                        Ok(Value::Super {
+                            start_class: cls.base.clone(),
+                            self_val: Box::new(args[1].clone()),
+                        })
+                    }
+                    _ => Err(self.err(
+                        line,
+                        "TypeError",
+                        format!("super() expected 0 or 2 arguments, got {}", args.len()),
+                    )),
+                }
+            }
+            BuiltinFn::Map => {
+                no_kwargs("map", &kwargs, &self.path, line)?;
+                if args.len() < 2 {
+                    return Err(self.err(line, "TypeError", "map() must have at least two arguments."));
+                }
+                let func = args[0].clone();
+                let mut iters = Vec::with_capacity(args.len() - 1);
+                let mut min_len = usize::MAX;
+                for arg in &args[1..] {
+                    let v = self.to_iter_vec(arg, host, line)?;
+                    min_len = min_len.min(v.len());
+                    iters.push(v);
+                }
+                let mut out = Vec::with_capacity(min_len);
+                for i in 0..min_len {
+                    let call_args: Vec<Value> = iters.iter().map(|it| it[i].clone()).collect();
+                    out.push(self.call_value(func.clone(), call_args, Vec::new(), host, line)?);
+                }
+                Ok(Value::List(Rc::new(RefCell::new(out))))
+            }
+            BuiltinFn::Filter => {
+                no_kwargs("filter", &kwargs, &self.path, line)?;
+                expect_arity("filter", &args, 2, 2, &self.path, line)?;
+                let func = args[0].clone();
+                let items = self.to_iter_vec(&args[1], host, line)?;
+                let mut out = Vec::new();
+                if matches!(func, Value::None) {
+                    for item in items {
+                        if item.truthy() {
+                            out.push(item);
+                        }
+                    }
+                } else {
+                    for item in items {
+                        let keep = self.call_value(func.clone(), vec![item.clone()], Vec::new(), host, line)?;
+                        if keep.truthy() {
+                            out.push(item);
+                        }
+                    }
+                }
+                Ok(Value::List(Rc::new(RefCell::new(out))))
+            }
+            BuiltinFn::Any => {
+                no_kwargs("any", &kwargs, &self.path, line)?;
+                expect_arity("any", &args, 1, 1, &self.path, line)?;
+                let items = self.to_iter_vec(&args[0], host, line)?;
+                Ok(Value::Bool(items.iter().any(Value::truthy)))
+            }
+            BuiltinFn::All => {
+                no_kwargs("all", &kwargs, &self.path, line)?;
+                expect_arity("all", &args, 1, 1, &self.path, line)?;
+                let items = self.to_iter_vec(&args[0], host, line)?;
+                Ok(Value::Bool(items.iter().all(Value::truthy)))
+            }
+            BuiltinFn::Chr => {
+                no_kwargs("chr", &kwargs, &self.path, line)?;
+                expect_arity("chr", &args, 1, 1, &self.path, line)?;
+                let n = as_int_or_bool(&args[0]).ok_or_else(|| {
+                    self.err(line, "TypeError", format!("'{}' object cannot be interpreted as an integer", args[0].type_name()))
+                })?;
+                if !(0..=0x10_FFFF).contains(&n) {
+                    return Err(self.err(line, "ValueError", "chr() arg not in range(0x110000)"));
+                }
+                let ch = char::from_u32(n as u32)
+                    .ok_or_else(|| self.err(line, "ValueError", "chr() arg is a surrogate code point"))?;
+                Ok(Value::Str(ch.to_string()))
+            }
+            BuiltinFn::Ord => {
+                no_kwargs("ord", &kwargs, &self.path, line)?;
+                expect_arity("ord", &args, 1, 1, &self.path, line)?;
+                let Value::Str(s) = &args[0] else {
+                    return Err(self.err(line, "TypeError", format!("ord() expected string of length 1, but {} found", args[0].type_name())));
+                };
+                let count = s.chars().count();
+                if count != 1 {
+                    return Err(self.err(line, "TypeError", format!("ord() expected a character, but string of length {count} found")));
+                }
+                Ok(Value::Int(s.chars().next().unwrap() as u32 as i64))
+            }
+            BuiltinFn::Hex | BuiltinFn::Bin | BuiltinFn::Oct => {
+                let (name, prefix, fmt_fn): (&str, &str, fn(u64) -> String) = match b {
+                    BuiltinFn::Hex => ("hex", "0x", |n| format!("{n:x}")),
+                    BuiltinFn::Bin => ("bin", "0b", |n| format!("{n:b}")),
+                    _ => ("oct", "0o", |n| format!("{n:o}")),
+                };
+                no_kwargs(name, &kwargs, &self.path, line)?;
+                expect_arity(name, &args, 1, 1, &self.path, line)?;
+                let n = as_int_or_bool(&args[0]).ok_or_else(|| {
+                    self.err(line, "TypeError", format!("'{}' object cannot be interpreted as an integer", args[0].type_name()))
+                })?;
+                let digits = fmt_fn(n.unsigned_abs());
+                let out = if n < 0 {
+                    format!("-{prefix}{digits}")
+                } else {
+                    format!("{prefix}{digits}")
+                };
+                Ok(Value::Str(out))
+            }
+            BuiltinFn::DivMod => {
+                no_kwargs("divmod", &kwargs, &self.path, line)?;
+                expect_arity("divmod", &args, 2, 2, &self.path, line)?;
+                match (as_int_or_bool(&args[0]), as_int_or_bool(&args[1])) {
+                    (Some(x), Some(y)) => {
+                        if y == 0 {
+                            return Err(self.err(line, "ZeroDivisionError", "integer division or modulo by zero"));
+                        }
+                        let (q, r) = py_divmod_int(x, y)
+                            .ok_or_else(|| self.err(line, "OverflowError", "integer overflow"))?;
+                        Ok(Value::Tuple(vec![Value::Int(q), Value::Int(r)]))
+                    }
+                    _ => match (as_float(&args[0]), as_float(&args[1])) {
+                        (Some(x), Some(y)) => {
+                            if y == 0.0 {
+                                return Err(self.err(line, "ZeroDivisionError", "float divmod()"));
+                            }
+                            let q = maths::floor(x / y);
+                            let r = x - q * y;
+                            Ok(Value::Tuple(vec![Value::Float(q), Value::Float(r)]))
+                        }
+                        _ => Err(self.err(
+                            line,
+                            "TypeError",
+                            format!("unsupported operand type(s) for divmod(): '{}' and '{}'", args[0].type_name(), args[1].type_name()),
+                        )),
+                    },
+                }
+            }
+            BuiltinFn::Pow => {
+                let mut base_kw: Option<Value> = None;
+                let mut exp_kw: Option<Value> = None;
+                let mut mod_kw: Option<Value> = None;
+                for (k, v) in kwargs {
+                    match k.as_str() {
+                        "base" => base_kw = Some(v),
+                        "exp" => exp_kw = Some(v),
+                        "mod" => mod_kw = Some(v),
+                        _ => return Err(self.err(line, "TypeError", format!("'{k}' is an invalid keyword argument for pow()"))),
+                    }
+                }
+                if args.len() > 3 {
+                    return Err(self.err(line, "TypeError", format!("pow() expected at most 3 arguments, got {}", args.len())));
+                }
+                let base = match (args.first(), base_kw) {
+                    (Some(_), Some(_)) => return Err(self.err(line, "TypeError", "pow() got multiple values for argument 'base'")),
+                    (Some(v), None) => v.clone(),
+                    (None, Some(v)) => v,
+                    (None, None) => return Err(self.err(line, "TypeError", "pow() missing required argument 'base'")),
+                };
+                let exp = match (args.get(1), exp_kw) {
+                    (Some(_), Some(_)) => return Err(self.err(line, "TypeError", "pow() got multiple values for argument 'exp'")),
+                    (Some(v), None) => v.clone(),
+                    (None, Some(v)) => v,
+                    (None, None) => return Err(self.err(line, "TypeError", "pow() missing required argument 'exp'")),
+                };
+                let mod_val = match (args.get(2), mod_kw) {
+                    (Some(_), Some(_)) => return Err(self.err(line, "TypeError", "pow() got multiple values for argument 'mod'")),
+                    (Some(v), None) => v.clone(),
+                    (None, Some(v)) => v,
+                    (None, None) => Value::None,
+                };
+                if matches!(mod_val, Value::None) {
+                    self.eval_binop(base, BinOp::Pow, exp, line)
+                } else {
+                    let (Some(b), Some(e), Some(m)) = (as_int_or_bool(&base), as_int_or_bool(&exp), as_int_or_bool(&mod_val)) else {
+                        return Err(self.err(line, "TypeError", "pow() 3rd argument not allowed unless all arguments are integers"));
+                    };
+                    py_pow_mod(b, e, m)
+                        .map(Value::Int)
+                        .map_err(|msg| self.err(line, "ValueError", msg))
+                }
             }
             BuiltinFn::Bool => {
                 no_kwargs("bool", &kwargs, &self.path, line)?;
@@ -3380,6 +3735,58 @@ fn py_divmod_int(a: i64, b: i64) -> Option<(i64, i64)> {
     }
 }
 
+fn mod_inverse(a: i128, m: i128) -> Option<i128> {
+    let mut t = 0i128;
+    let mut new_t = 1i128;
+    let mut r = m;
+    let mut new_r = a.rem_euclid(m);
+    while new_r != 0 {
+        let q = r / new_r;
+        (t, new_t) = (new_t, t - q * new_t);
+        (r, new_r) = (new_r, r - q * new_r);
+    }
+    if r != 1 {
+        return None;
+    }
+    Some(t.rem_euclid(m))
+}
+
+fn py_pow_mod(base: i64, exp: i64, modulus: i64) -> Result<i64, &'static str> {
+    if modulus == 0 {
+        return Err("pow() 3rd argument cannot be 0");
+    }
+    let m_abs = (modulus as i128).abs();
+    if m_abs == 1 {
+        return Ok(0);
+    }
+    let mut b = (base as i128).rem_euclid(m_abs) as u128;
+    let mut e: u64 = if exp < 0 {
+        let inv = mod_inverse(base as i128, m_abs)
+            .ok_or("base is not invertible for the given modulus")?;
+        b = inv as u128;
+        exp.unsigned_abs()
+    } else {
+        exp as u64
+    };
+    let m = m_abs as u128;
+    let mut acc = 1u128;
+    while e > 0 {
+        if e & 1 == 1 {
+            acc = (acc * b) % m;
+        }
+        e >>= 1;
+        if e > 0 {
+            b = (b * b) % m;
+        }
+    }
+    let res = if modulus < 0 && acc > 0 {
+        acc as i128 - m_abs
+    } else {
+        acc as i128
+    };
+    Ok(res as i64)
+}
+
 fn round_half_even(x: f64) -> f64 {
     if !x.is_finite() {
         return x;
@@ -3863,6 +4270,10 @@ pub fn value_repr(val: &Value) -> String {
         Value::BuiltinMethod { name, .. } => format!("<built-in method {name}>"),
         Value::BoundMethod { self_val, func } => {
             format!("<bound method {} of {}>", func.name, value_repr(self_val))
+        }
+        Value::Super { start_class, self_val } => {
+            let cls_name = start_class.as_ref().map(|c| c.name.as_str()).unwrap_or("object");
+            format!("<super: <class '{cls_name}'>, {}>", value_repr(self_val))
         }
         Value::Class(cls) => format!("<class '{}'>", cls.name),
         Value::Instance(inst) => format!("<{} object>", inst.class.name),
