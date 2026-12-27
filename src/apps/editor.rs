@@ -21,6 +21,7 @@ use crate::profile::{self, Profile};
 use crate::{clipboard, clock, files, literal, registers, rights, scheduler, tidy};
 
 const BUTTONS: [&str; 6] = ["Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
+const HTML_BUTTONS: [&str; 7] = ["Pré-visualizar", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
 const PROGRAM_BUTTONS: [&str; 8] = ["Correr", "Uma linha", "Novo", "Guardar", "Guardar como", "Desfazer", "Refazer", "Procurar"];
 const LETTER: i32 = 8;
 const LINE: i32 = 19;
@@ -38,6 +39,10 @@ const HERE: Color = 0x1c3a2e;
 const STOP: Color = 0xc2413b;
 /// De quanto em quanto o programa a correr vê o número por que se puxa, em milissegundos.
 const PULL: u64 = 120;
+
+fn is_html(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
 
 enum Asking {
     SaveAs,
@@ -170,7 +175,13 @@ impl State {
     }
 
     fn buttons(&self) -> &'static [&'static str] {
-        if self.is_program() { &PROGRAM_BUTTONS } else { &BUTTONS }
+        if self.path.as_deref().is_some_and(is_html) {
+            &HTML_BUTTONS
+        } else if self.is_program() {
+            &PROGRAM_BUTTONS
+        } else {
+            &BUTTONS
+        }
     }
 
     /// O programa que está a correr, mesmo que entretanto se tenha mudado o texto.
@@ -533,6 +544,29 @@ impl State {
         }
     }
 
+    fn preview(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return self.complain("Guarda primeiro o ficheiro dentro do projeto.");
+        };
+        let page = if is_html(&path) {
+            path
+        } else {
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let page = alloc::format!("{folder}/index.html");
+            if !files::with(|fs| fs.stat(&page)).is_ok_and(|node| node.kind == crate::fs::Kind::File) {
+                return self.complain("Abre uma página HTML ou põe um index.html ao lado deste ficheiro.");
+            }
+            page
+        };
+        if self.editor.is_changed() {
+            self.save();
+            if self.editor.is_changed() {
+                return;
+            }
+        }
+        super::preview_html(&page);
+    }
+
     /// Guarda e corre, para se ver sempre o que está escrito. Com `hold`, para logo no princípio.
     fn run(&mut self, hold: bool) {
         if !self.is_program() {
@@ -656,6 +690,7 @@ impl State {
             Key::Ctrl('s') => self.save(),
             Key::Ctrl('f') => self.ask(Asking::Find),
             Key::Ctrl('g') => self.find(),
+            Key::Ctrl('r') if shift || self.path.as_deref().is_some_and(is_html) => self.preview(),
             Key::Ctrl('r') => self.run(false),
             Key::Ctrl('p') => self.step(if shift { Order::Over } else { Order::Step }),
             Key::Ctrl('l') if self.is_program() => self.toggle_stop(self.editor.cursor().line),
@@ -724,6 +759,7 @@ impl State {
         self.asking = None;
         self.suggestions.clear();
         match label {
+            "Pré-visualizar" => self.preview(),
             "Correr" => self.key(Key::Ctrl('r'), false, rows),
             "Novo" => self.key(Key::Ctrl('n'), false, rows),
             "Guardar" => self.key(Key::Ctrl('s'), false, rows),

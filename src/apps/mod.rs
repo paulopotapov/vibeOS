@@ -163,9 +163,19 @@ pub fn open_file(path: &str) {
     start(app_for(path), Some(path));
 }
 
+/// Abre no Editor mesmo quando a extensão costuma abrir noutra app.
+pub fn open_editor(path: &str) {
+    start(EDITOR, Some(path));
+}
+
 /// Mostra uma pasta nos Ficheiros.
 pub fn open_folder(path: &str) {
     start(FILES, Some(path));
+}
+
+/// Abre uma página local numa janela de pré-visualização.
+fn preview_html(path: &str) {
+    start(INTERNET, Some(&alloc::format!("--preview\n{path}")));
 }
 
 /// Abre um endereço no navegador.

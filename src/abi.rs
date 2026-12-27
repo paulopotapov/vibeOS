@@ -22,6 +22,8 @@ pub const ARGUMENTS: u64 = 6;
 pub const FILE_READ: u64 = 7;
 /// file_write(nome, tamanho, dados, tamanho)
 pub const FILE_WRITE: u64 = 8;
+/// file_revision(nome, tamanho): versão do conteúdo guardado, sem ler o ficheiro.
+pub const FILE_REVISION: u64 = 45;
 /// window_open(título, tamanho, largura, altura): só uma por programa.
 pub const WINDOW_OPEN: u64 = 9;
 /// window_event(espera em milissegundos): um acontecimento, ou zero se não houver.

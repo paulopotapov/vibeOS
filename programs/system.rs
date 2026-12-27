@@ -148,6 +148,11 @@ pub fn random(limit: u64) -> u64 {
     call(RANDOM, [0; 6]) as u64 % limit.max(1)
 }
 
+#[allow(dead_code)]
+pub fn file_revision(name: &str) -> Option<u64> {
+    check(call(FILE_REVISION, [name.as_ptr() as u64, name.len() as u64, 0, 0, 0, 0])).ok()
+}
+
 pub fn read_file(name: &str) -> Result<Vec<u8>, i64> {
     let read = |data: &mut Vec<u8>| {
         check(call(FILE_READ, [name.as_ptr() as u64, name.len() as u64, data.as_mut_ptr() as u64, data.len() as u64, 0, 0]))

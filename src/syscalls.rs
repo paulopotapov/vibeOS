@@ -106,6 +106,10 @@ pub fn answer(frame: &mut Frame) -> i64 {
         MEMORY if a == 0 => Ok(program.room() as i64),
         MEMORY => program.grow(a as usize).map(|address| address as i64).ok_or(NO_ROOM),
         ARGUMENTS => program.arguments.clone().pipe(|text| program.give(text.as_bytes(), a, b)),
+        FILE_REVISION => program.path(a, b).and_then(|path| {
+            permissions::check(program, Wish::Read(&path))?;
+            files::with(|fs| fs.stat(&path)).map(|node| i64::from(node.revision())).map_err(code)
+        }),
         FILE_READ => program.path(a, b).and_then(|path| {
             permissions::check(program, Wish::Read(&path))?;
             let data = files::with(|fs| {

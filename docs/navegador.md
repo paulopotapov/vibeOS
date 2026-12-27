@@ -18,6 +18,12 @@ clicar 3
 
 O navegador abre-se ao lado do terminal, e vês cada coisa a acontecer na página à medida que a pedes.
 
+## Pré-visualizar um projeto local
+
+No terminal do vibeOS, abre um ficheiro com `open editor /projeto/index.html`. No Editor, carrega em **Pré-visualizar** ou usa **Ctrl+R**. A janela do navegador mostra a página guardada e atualiza-a quando guardares novas alterações, incluindo o CSS e os scripts dentro da mesma pasta do projeto.
+
+Num ficheiro como `pagina.css`, **Ctrl+Shift+R** procura um `index.html` ao lado. Se estiveres a editar o HTML, também podes usar esse atalho. A página só acompanha a pasta enquanto estiveres a ver a página de entrada na janela de pré-visualização. Se guardaste o HTML diretamente na raiz do disco, só as alterações a esse ficheiro são acompanhadas.
+
 ## Ler a página em texto limpo
 
 `ler` mostra a página só com o que interessa: o título, os textos e as coisas que se podem usar. Fica de fora o que não se vê, como os programas da página.

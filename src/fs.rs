@@ -90,6 +90,13 @@ pub struct Node {
     top: Pointer,
 }
 
+impl Node {
+    /// Quando se escreveu a árvore do conteúdo. Numa pasta inclui as subpastas.
+    pub fn revision(&self) -> u32 {
+        self.top.born
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,

@@ -434,6 +434,43 @@ mod choice {
     pub const PRINT: &str = "Guardar em PDF";
 }
 
+const PREVIEW_INTERVAL: u64 = 300;
+
+struct Preview {
+    entry: Place,
+    watch: String,
+    revision: Option<u64>,
+    next: u64,
+}
+
+impl Preview {
+    fn new(path: &str) -> Self {
+        let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        // A raiz e as pastas onde o navegador escreve não são pastas de projeto.
+        let own = folder.split('/').nth(1).unwrap_or("");
+        let watch = if matches!(own, "" | "sites" | "transferencias") { path } else { folder };
+        Self {
+            entry: Place::File(path.to_string()),
+            watch: watch.to_string(),
+            revision: system::file_revision(watch),
+            next: system::time() + PREVIEW_INTERVAL,
+        }
+    }
+
+    fn delay(&self, place: &Place) -> u64 {
+        if place == &self.entry { self.next.saturating_sub(system::time()) } else { u64::MAX }
+    }
+
+    fn changed(&mut self, place: &Place) -> bool {
+        if self.delay(place) != 0 {
+            return false;
+        }
+        self.next = system::time() + PREVIEW_INTERVAL;
+        let revision = system::file_revision(&self.watch);
+        revision.is_some() && core::mem::replace(&mut self.revision, revision) != revision
+    }
+}
+
 struct Browser {
     window: Window,
     page: Page,
@@ -1924,7 +1961,7 @@ impl Browser {
         }
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, mut preview: Option<Preview>) {
         // Quando se desenhou, para uma página que não para de mudar não gastar o tempo todo.
         let mut drawn = 0;
         // Quantas vezes se pintou à frente do que ainda falta ir buscar.
@@ -1935,6 +1972,13 @@ impl Browser {
                 draws = 0;
                 self.go(trip);
                 continue;
+            }
+            if preview.as_mut().is_some_and(|preview| preview.changed(&self.page.place)) {
+                let fragment = self.page.trail[self.page.step].split_once('#').map_or("", |(_, fragment)| fragment).to_string();
+                self.sheets.clear();
+                self.faces.clear();
+                self.go(Trip { place: self.page.place.clone(), form: None, fragment, is_new: false });
+                draws = 0;
             }
             if core::mem::take(&mut self.wants_print) {
                 self.print_and_show();
@@ -1961,7 +2005,7 @@ impl Browser {
             let event = scripts::missed_event().inspect(|event| self.window.notice(*event));
             let repeat = self.repeat_entry();
             let blink = self.blink();
-            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat).min(blink).min(self.preload.nap()) })) else {
+            let Some((kind, a, b)) = event.or_else(|| self.window.wait(if self.is_old || self.wet.is_some() || is_loading || !self.is_felt { 0 } else { self.spare_time().min(self.nap()).min(self.rest()).min(self.stillness()).min(self.quiet_time()).min(self.page.next_reel()).min(repeat).min(blink).min(self.preload.nap()).min(preview.as_ref().map_or(u64::MAX, |preview| preview.delay(&self.page.place))) })) else {
                 if !self.is_felt {
                     self.feel();
                 }
@@ -2158,9 +2202,11 @@ fn main() {
     window.point(abi::POINTER_ARROW);
     let mut browser = Browser::new(window);
     let argument = system::arguments();
-    if let Some(place) = understand(&argument).filter(|place| *place != Place::Home) {
+    let preview = argument.strip_prefix("--preview\n").filter(|path| path.starts_with('/')).map(Preview::new);
+    let place = preview.as_ref().map(|preview| preview.entry.clone()).or_else(|| understand(&argument));
+    if let Some(place) = place.filter(|place| *place != Place::Home) {
         browser.open(place, None, "");
     }
-    browser.run();
+    browser.run(preview);
     browser.save(true);
 }

@@ -457,7 +457,13 @@ impl Shell {
         if name.is_empty() {
             return Err(invalid("falta dizer o que abrir"));
         }
-        if name.contains("://") {
+        if let Some(file) = name.strip_prefix("editor ") {
+            let path = self.path(&first_word(file.trim_start()).0);
+            if files::with(|fs| fs.stat(&path))?.kind != Kind::File {
+                return Err(invalid("o Editor precisa de um ficheiro"));
+            }
+            apps::open_editor(&path);
+        } else if name.contains("://") {
             apps::open_address(name);
         } else if !apps::launch_named(name) {
             let path = self.path(&first_word(name).0);
