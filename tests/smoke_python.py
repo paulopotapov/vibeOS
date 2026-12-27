@@ -604,6 +604,56 @@ def terminal(qemu: str, image: str) -> None:
         )
         shell_run(vm, "cd /", next_prompt=PROMPT)
 
+        # 14. Modulo db persistente e /exemplos/tarefas.py
+        write_py(
+            vm,
+            "/proj/db_test.py",
+            "import db\n"
+            "\n"
+            'path = "/proj/teste.db"\n'
+            "assert db.tables(path) == []\n"
+            'db.create_table(path, "notas")\n'
+            'db.create_table(path, "itens")\n'
+            'assert db.tables(path) == ["itens", "notas"]\n'
+            'id1 = db.insert(path, "itens", {"nome": "cafe", "ok": False})\n'
+            'id2 = db.insert(path, "itens", {"nome": "pao", "ok": True})\n'
+            'id3 = db.insert(path, "itens", {"nome": "leite", "ok": False})\n'
+            "assert (id1, id2, id3) == (1, 2, 3)\n"
+            'all_rows = db.select(path, "itens")\n'
+            "assert len(all_rows) == 3\n"
+            'assert all_rows[0]["nome"] == "cafe" and all_rows[0]["ok"] is False\n'
+            'done_rows = db.select(path, "itens", where={"ok": True})\n'
+            'assert len(done_rows) == 1 and done_rows[0]["id"] == 2 and done_rows[0]["nome"] == "pao"\n'
+            'todo_rows = db.select(path, "itens", {"ok": False})\n'
+            "assert len(todo_rows) == 2\n"
+            'assert db.update(path, "itens", 1, {"id": 99, "ok": True}) is True\n'
+            'assert db.update(path, "itens", 999, {"ok": True}) is False\n'
+            'updated = db.select(path, "itens", where={"id": 1})\n'
+            'assert len(updated) == 1 and updated[0]["ok"] is True and updated[0]["id"] == 1\n'
+            'assert db.delete(path, "itens", 2) is True\n'
+            'assert db.delete(path, "itens", 2) is False\n'
+            'remaining = db.select(path, "itens")\n'
+            'assert [r["id"] for r in remaining] == [1, 3]\n'
+            'print("DB_OK")\n',
+        )
+        out = vm.run("python /proj/db_test.py", timeout=30)
+        check(
+            "db_test.py testa create_table, insert, select (com/sem where), update, delete e tables",
+            "DB_OK\n" == out,
+            out,
+        )
+
+        shell_run(vm, "cd /exemplos", next_prompt="vibeOS /exemplos> ")
+        out = shell_run(vm, "python /exemplos/tarefas.py add comprar cafe", prompt="vibeOS /exemplos> ", timeout=30)
+        check("tarefas.py add cria #1 comprar cafe", "Criada #1: comprar cafe" in out, out)
+        out = shell_run(vm, "python /exemplos/tarefas.py list", prompt="vibeOS /exemplos> ", timeout=30)
+        check("tarefas.py list mostra [ ] #1 comprar cafe", "[ ] #1 comprar cafe" in out, out)
+        out = shell_run(vm, "python /exemplos/tarefas.py done 1", prompt="vibeOS /exemplos> ", timeout=30)
+        check("tarefas.py done 1 conclui #1", "Concluida #1" in out, out)
+        out = shell_run(vm, "python /exemplos/tarefas.py list", prompt="vibeOS /exemplos> ", timeout=30)
+        check("tarefas.py list mostra [x] #1 comprar cafe", "[x] #1 comprar cafe" in out, out)
+        shell_run(vm, "cd /", next_prompt=PROMPT)
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:
@@ -681,10 +731,26 @@ def server(qemu: str, image: str) -> None:
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
+                payload = json.loads(raw.decode())
+                if self.path == "/api/generate":
+                    received_generate.append(payload)
+                    prompt_text = str(payload.get("prompt", ""))
+                    model_name = str(payload.get("model", ""))
+                    tail = prompt_text.splitlines()[-1] if prompt_text else ""
+                    data = json.dumps({
+                        "response": f"Resumo recebido: {tail} ({model_name})",
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 data = json.dumps({
                     "path": self.path,
                     "content_type": self.headers.get("Content-Type"),
-                    "body": json.loads(raw.decode()),
+                    "body": payload,
                 }).encode()
                 self.send_response(201)
                 self.send_header("Content-Type", "application/json")
@@ -693,6 +759,7 @@ def server(qemu: str, image: str) -> None:
                 self.end_headers()
                 self.wfile.write(data)
 
+        received_generate: list[dict[str, object]] = []
         local = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalAPI)
         threading.Thread(target=local.serve_forever, daemon=True).start()
         try:
@@ -729,6 +796,42 @@ def server(qemu: str, image: str) -> None:
                 "POST 201 /eco application/json ola" in out,
                 out,
             )
+
+            # /exemplos/agente.py contra POST /api/generate com persistencia em agente.db
+            vm.run("examples")
+            shell_run(vm, "cd /exemplos", next_prompt="vibeOS /exemplos> ")
+            vm.send(
+                f"python /exemplos/agente.py --url http://10.0.2.2:{port}/api/generate "
+                "--file /exemplos/dados.txt resume as despesas\r"
+            )
+            question = vm.until("ao? ", timeout=20)
+            check(
+                "pergunta permissao para /exemplos/agente.py ligar a 10.0.2.2",
+                "/exemplos/agente.py quer ligar-se a 10.0.2.2" in question,
+                question,
+            )
+            vm.send("s")
+            out = vm.until("vibeOS /exemplos> ", timeout=30).removesuffix("vibeOS /exemplos> ")
+            check(
+                "agente.py imprime Resumo recebido:",
+                "Resumo recebido:" in out,
+                out,
+            )
+            check(
+                "servidor /api/generate recebeu model e conteudo de dados.txt",
+                len(received_generate) == 1
+                and bool(received_generate[0].get("model"))
+                and "Almoço;18.50" in str(received_generate[0].get("prompt", ""))
+                and "resume as despesas" in str(received_generate[0].get("prompt", "")),
+                received_generate,
+            )
+            hist = shell_run(vm, "python /exemplos/agente.py --history", prompt="vibeOS /exemplos> ", timeout=30)
+            check(
+                "agente.py --history mostra prompt e resposta persistidos",
+                "#1" in hist and "resume as despesas" in hist and "Resumo recebido:" in hist,
+                hist,
+            )
+            shell_run(vm, "cd /", next_prompt=PROMPT)
         finally:
             local.shutdown()
             local.server_close()
@@ -736,7 +839,6 @@ def server(qemu: str, image: str) -> None:
         # python -m http.server 8000 --once dentro de /exemplos
         with open("programs/exemplos/dados.txt", "rb") as f:
             expected_dados = f.read()
-        vm.run("examples")
         shell_run(vm, "cd /exemplos", next_prompt="vibeOS /exemplos> ")
         vm.send("python -m http.server 8000 --once\r")
         vm.until("Serving HTTP on 0.0.0.0 port 8000 ...\n", timeout=30)

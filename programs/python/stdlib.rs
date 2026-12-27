@@ -80,6 +80,13 @@ pub enum StdlibFn {
     ItertoolsIslice,
     ItertoolsRepeat,
     ItertoolsProduct,
+    // db
+    DbCreateTable,
+    DbInsert,
+    DbSelect,
+    DbUpdate,
+    DbDelete,
+    DbTables,
 }
 
 impl StdlibFn {
@@ -130,6 +137,12 @@ impl StdlibFn {
             StdlibFn::ItertoolsIslice => "islice",
             StdlibFn::ItertoolsRepeat => "repeat",
             StdlibFn::ItertoolsProduct => "product",
+            StdlibFn::DbCreateTable => "create_table",
+            StdlibFn::DbInsert => "insert",
+            StdlibFn::DbSelect => "select",
+            StdlibFn::DbUpdate => "update",
+            StdlibFn::DbDelete => "delete",
+            StdlibFn::DbTables => "tables",
         }
     }
 }
@@ -219,6 +232,14 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
                 s.set_local("islice", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsIslice)));
                 s.set_local("repeat", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsRepeat)));
                 s.set_local("product", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsProduct)));
+            }
+            "db" => {
+                s.set_local("create_table", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbCreateTable)));
+                s.set_local("insert", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbInsert)));
+                s.set_local("select", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbSelect)));
+                s.set_local("update", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbUpdate)));
+                s.set_local("delete", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbDelete)));
+                s.set_local("tables", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::DbTables)));
             }
             _ => return None,
         }
@@ -829,6 +850,12 @@ pub fn call_stdlib(
             let out = result.into_iter().map(Value::Tuple).collect();
             Ok(Value::List(Rc::new(RefCell::new(out))))
         }
+        StdlibFn::DbCreateTable => db_create_table(path, args, kwargs, host, line),
+        StdlibFn::DbInsert => db_insert(path, args, kwargs, host, line),
+        StdlibFn::DbSelect => db_select(path, args, kwargs, host, line),
+        StdlibFn::DbUpdate => db_update(path, args, kwargs, host, line),
+        StdlibFn::DbDelete => db_delete(path, args, kwargs, host, line),
+        StdlibFn::DbTables => db_tables(path, args, kwargs, host, line),
     }
 }
 
@@ -2744,4 +2771,402 @@ fn http_post(
         None => "application/json",
     };
     http_request(url, "POST", Some((body, content_type)), host, err_path, line)
+}
+
+// ---------------------------------------------------------------------------
+// Persistent JSON-backed database (`import db`)
+// ---------------------------------------------------------------------------
+
+fn db_load(
+    host: &mut dyn Host,
+    db_path: &str,
+    err_path: &str,
+    line: usize,
+) -> EvalResult<Vec<(Value, Value)>> {
+    if !host.file_exists(db_path) {
+        return Ok(Vec::new());
+    }
+    let bytes = host
+        .read_file(db_path)
+        .map_err(|e| err(err_path, line, "OSError", format!("{db_path}: {e}")))?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| {
+        err(
+            err_path,
+            line,
+            "ValueError",
+            format!("{db_path}: invalid UTF-8 in database file"),
+        )
+    })?;
+    let root = json_loads(text, err_path, line)?;
+    let Value::Dict(d) = root else {
+        return Err(err(
+            err_path,
+            line,
+            "ValueError",
+            format!("{db_path}: database root must be a JSON object"),
+        ));
+    };
+    let entries = d.borrow().clone();
+    Ok(entries)
+}
+
+fn db_save(
+    host: &mut dyn Host,
+    db_path: &str,
+    entries: Vec<(Value, Value)>,
+    err_path: &str,
+    line: usize,
+) -> EvalResult<()> {
+    let mut out = String::new();
+    let root = Value::Dict(Rc::new(RefCell::new(entries)));
+    json_dumps(&root, &mut out, 0, err_path, line)?;
+    host.write_file(db_path, out.as_bytes())
+        .map_err(|e| err(err_path, line, "OSError", format!("{db_path}: {e}")))
+}
+
+fn db_empty_table() -> Value {
+    Value::Dict(Rc::new(RefCell::new(vec![
+        (Value::Str("next_id".to_string()), Value::Int(1)),
+        (
+            Value::Str("rows".to_string()),
+            Value::List(Rc::new(RefCell::new(Vec::new()))),
+        ),
+    ])))
+}
+
+fn db_find_table(db: &[(Value, Value)], table: &str) -> Option<Value> {
+    db.iter()
+        .find(|(k, _)| matches!(k, Value::Str(s) if s == table))
+        .map(|(_, v)| v.clone())
+}
+
+fn db_extract_rows(
+    table_val: &Value,
+    table: &str,
+    err_path: &str,
+    line: usize,
+) -> EvalResult<Rc<RefCell<Vec<Value>>>> {
+    let Value::Dict(tbl_rc) = table_val else {
+        return Err(err(
+            err_path,
+            line,
+            "ValueError",
+            format!("invalid table '{table}': expected object"),
+        ));
+    };
+    let tbl = tbl_rc.borrow();
+    match tbl
+        .iter()
+        .find(|(k, _)| matches!(k, Value::Str(s) if s == "rows"))
+        .map(|(_, v)| v)
+    {
+        Some(Value::List(rows_rc)) => Ok(rows_rc.clone()),
+        _ => Err(err(
+            err_path,
+            line,
+            "ValueError",
+            format!("invalid table '{table}': missing or non-list 'rows'"),
+        )),
+    }
+}
+
+fn db_row_has_id(row_val: &Value, target_id: &Value) -> bool {
+    let Value::Dict(row_rc) = row_val else {
+        return false;
+    };
+    let row = row_rc.borrow();
+    row.iter()
+        .find(|(k, _)| matches!(k, Value::Str(s) if s == "id"))
+        .is_some_and(|(_, v)| values_equal(v, target_id))
+}
+
+fn db_create_table(
+    err_path: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    no_kwargs("create_table", &kwargs, err_path, line)?;
+    expect_arity("create_table", &args, 2, 2, err_path, line)?;
+    let db_path = need_str("create_table", &args[0], err_path, line)?;
+    let table = need_str("create_table", &args[1], err_path, line)?;
+    let mut db = db_load(host, db_path, err_path, line)?;
+    if db_find_table(&db, table).is_none() {
+        db.push((Value::Str(table.to_string()), db_empty_table()));
+    }
+    db_save(host, db_path, db, err_path, line)?;
+    Ok(Value::None)
+}
+
+fn db_insert(
+    err_path: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    no_kwargs("insert", &kwargs, err_path, line)?;
+    expect_arity("insert", &args, 3, 3, err_path, line)?;
+    let db_path = need_str("insert", &args[0], err_path, line)?;
+    let table = need_str("insert", &args[1], err_path, line)?;
+    let Value::Dict(record_rc) = &args[2] else {
+        return Err(err(
+            err_path,
+            line,
+            "TypeError",
+            format!("insert() record must be a dict, not {}", args[2].type_name()),
+        ));
+    };
+    let mut row = record_rc.borrow().clone();
+    let mut db = db_load(host, db_path, err_path, line)?;
+    let table_val = match db_find_table(&db, table) {
+        Some(v) => v,
+        None => {
+            let t = db_empty_table();
+            db.push((Value::Str(table.to_string()), t.clone()));
+            t
+        }
+    };
+    let Value::Dict(tbl_rc) = table_val else {
+        return Err(err(
+            err_path,
+            line,
+            "ValueError",
+            format!("invalid table '{table}': expected object"),
+        ));
+    };
+    let (id, rows_rc) = {
+        let mut tbl = tbl_rc.borrow_mut();
+        let id = match tbl
+            .iter()
+            .find(|(k, _)| matches!(k, Value::Str(s) if s == "next_id"))
+            .map(|(_, v)| v)
+        {
+            Some(Value::Int(n)) => *n,
+            _ => {
+                return Err(err(
+                    err_path,
+                    line,
+                    "ValueError",
+                    format!("invalid table '{table}': missing or non-integer 'next_id'"),
+                ));
+            }
+        };
+        let next_id = id.checked_add(1).ok_or_else(|| {
+            err(
+                err_path,
+                line,
+                "OverflowError",
+                format!("table '{table}' next_id overflow"),
+            )
+        })?;
+        let rows_rc = match tbl
+            .iter()
+            .find(|(k, _)| matches!(k, Value::Str(s) if s == "rows"))
+            .map(|(_, v)| v)
+        {
+            Some(Value::List(r)) => r.clone(),
+            _ => {
+                return Err(err(
+                    err_path,
+                    line,
+                    "ValueError",
+                    format!("invalid table '{table}': missing or non-list 'rows'"),
+                ));
+            }
+        };
+        dict_set(&mut tbl, Value::Str("next_id".to_string()), Value::Int(next_id));
+        (id, rows_rc)
+    };
+    dict_set(&mut row, Value::Str("id".to_string()), Value::Int(id));
+    rows_rc
+        .borrow_mut()
+        .push(Value::Dict(Rc::new(RefCell::new(row))));
+    db_save(host, db_path, db, err_path, line)?;
+    Ok(Value::Int(id))
+}
+
+fn db_select(
+    err_path: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    let mut where_kw: Option<Value> = None;
+    for (k, v) in kwargs {
+        if k == "where" {
+            where_kw = Some(v);
+        } else {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                format!("'{k}' is an invalid keyword argument for select()"),
+            ));
+        }
+    }
+    expect_arity("select", &args, 2, 3, err_path, line)?;
+    let db_path = need_str("select", &args[0], err_path, line)?;
+    let table = need_str("select", &args[1], err_path, line)?;
+    let where_val = match (args.get(2), where_kw.as_ref()) {
+        (Some(_), Some(_)) => {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                "select() got multiple values for argument 'where'",
+            ));
+        }
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => None,
+    };
+    let filter_rc = match where_val {
+        None | Some(Value::None) => None,
+        Some(Value::Dict(d)) => Some(d),
+        Some(other) => {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                format!(
+                    "select() where argument must be a dict or None, not {}",
+                    other.type_name()
+                ),
+            ));
+        }
+    };
+    let db = db_load(host, db_path, err_path, line)?;
+    let Some(table_val) = db_find_table(&db, table) else {
+        return Ok(Value::List(Rc::new(RefCell::new(Vec::new()))));
+    };
+    let rows_rc = db_extract_rows(&table_val, table, err_path, line)?;
+    let Some(filter_rc) = filter_rc else {
+        return Ok(Value::List(rows_rc));
+    };
+    let filter = filter_rc.borrow();
+    let mut matched = Vec::new();
+    for row_val in rows_rc.borrow().iter() {
+        let Value::Dict(row_rc) = row_val else {
+            continue;
+        };
+        let row = row_rc.borrow();
+        let ok = filter.iter().all(|(fk, fv)| {
+            let rv = row
+                .iter()
+                .find(|(rk, _)| values_equal(rk, fk))
+                .map(|(_, v)| v)
+                .unwrap_or(&Value::None);
+            values_equal(rv, fv)
+        });
+        if ok {
+            matched.push(row_val.clone());
+        }
+    }
+    Ok(Value::List(Rc::new(RefCell::new(matched))))
+}
+
+fn db_update(
+    err_path: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    no_kwargs("update", &kwargs, err_path, line)?;
+    expect_arity("update", &args, 4, 4, err_path, line)?;
+    let db_path = need_str("update", &args[0], err_path, line)?;
+    let table = need_str("update", &args[1], err_path, line)?;
+    let target_id = &args[2];
+    let Value::Dict(patch_rc) = &args[3] else {
+        return Err(err(
+            err_path,
+            line,
+            "TypeError",
+            format!("update() patch must be a dict, not {}", args[3].type_name()),
+        ));
+    };
+    let db = db_load(host, db_path, err_path, line)?;
+    let Some(table_val) = db_find_table(&db, table) else {
+        return Ok(Value::Bool(false));
+    };
+    let rows_rc = db_extract_rows(&table_val, table, err_path, line)?;
+    let mut found = false;
+    {
+        let patch = patch_rc.borrow();
+        for row_val in rows_rc.borrow().iter() {
+            if db_row_has_id(row_val, target_id) {
+                let Value::Dict(row_rc) = row_val else {
+                    continue;
+                };
+                let mut row = row_rc.borrow_mut();
+                for (pk, pv) in patch.iter() {
+                    if matches!(pk, Value::Str(s) if s == "id") {
+                        continue;
+                    }
+                    dict_set(&mut row, pk.clone(), pv.clone());
+                }
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        return Ok(Value::Bool(false));
+    }
+    db_save(host, db_path, db, err_path, line)?;
+    Ok(Value::Bool(true))
+}
+
+fn db_delete(
+    err_path: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    no_kwargs("delete", &kwargs, err_path, line)?;
+    expect_arity("delete", &args, 3, 3, err_path, line)?;
+    let db_path = need_str("delete", &args[0], err_path, line)?;
+    let table = need_str("delete", &args[1], err_path, line)?;
+    let target_id = &args[2];
+    let db = db_load(host, db_path, err_path, line)?;
+    let Some(table_val) = db_find_table(&db, table) else {
+        return Ok(Value::Bool(false));
+    };
+    let rows_rc = db_extract_rows(&table_val, table, err_path, line)?;
+    let idx = rows_rc
+        .borrow()
+        .iter()
+        .position(|row_val| db_row_has_id(row_val, target_id));
+    let Some(i) = idx else {
+        return Ok(Value::Bool(false));
+    };
+    rows_rc.borrow_mut().remove(i);
+    db_save(host, db_path, db, err_path, line)?;
+    Ok(Value::Bool(true))
+}
+
+fn db_tables(
+    err_path: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    no_kwargs("tables", &kwargs, err_path, line)?;
+    expect_arity("tables", &args, 1, 1, err_path, line)?;
+    let db_path = need_str("tables", &args[0], err_path, line)?;
+    let db = db_load(host, db_path, err_path, line)?;
+    let mut names: Vec<String> = db
+        .into_iter()
+        .filter_map(|(k, _)| match k {
+            Value::Str(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    let out = names.into_iter().map(Value::Str).collect();
+    Ok(Value::List(Rc::new(RefCell::new(out))))
 }

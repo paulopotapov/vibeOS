@@ -31,6 +31,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
      - `vibeos` (`date()`, `memory()`, `clipboard()`, `copy(text)` — acesso estruturado ao estado do OS)
      - `collections` (`Counter`, `most_common`)
      - `itertools` (`chain`, `islice`, `repeat`, `product`)
+     - `db` (`create_table`, `insert`, `select`, `update`, `delete`, `tables` — base de dados documental persistente em disco no `vibeFS`)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 
@@ -44,6 +45,8 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
    - `/exemplos/relatorio.py` + `/exemplos/dados.txt`: lê `dados.txt` na pasta do projeto, calcula total, média, mínimo e máximo, imprime o resumo e guarda `/exemplos/resultado.txt`.
    - `/exemplos/servidor.py`: servidor HTTP/API JSON nativo em ~14 linhas (`import http, json, math`) a servir `/` e `/api` na porta `8000` (acessível no Navegador do vibeOS e no Mac em `http://localhost:8000`).
    - `/exemplos/janela.py`: app gráfica nativa interativa em ~24 linhas (`import ui, random`) que abre janela no vibeOS, desenha formas/texto e cria círculos coloridos ao clicar.
+   - `/exemplos/tarefas.py`: gestor de tarefas persistente (`add`, `list`, `done`, `del`) construído sobre `import db`.
+   - `/exemplos/agente.py`: agente IA nativo (`--url`, `--model`, `--file`, `--history`) ligado a Ollama/LLM por `http.post` com histórico persistente em `agente.db`.
 
 4. **Teste repetível em QEMU (`tests/smoke_python.py`, `make smoke-python`)**:
    - 27 verificações automáticas: Terminal, escrita/atualização de ficheiros, `import` multi-ficheiro (`util.py` + `json` + `math` + `os` + `sys`), servidor HTTP em Python respondendo JSON real ao Mac, erros de sintaxe/execução com ficheiro e linha, interrupção `Ctrl+C`, execução no Editor (`Ctrl+R`) e destaque visual de erro na linha 2.
