@@ -64,6 +64,7 @@ Voltar atras
 Sistema
   calc [conta]           calculadora
   sysinfo                resumo do sistema (tema, memoria, disco, rede, tarefas)
+  diagnostico [caminho] [--partilha]  guarda relatorio do sistema e ultimos logs
   startup [add <cmd>|clear]  mostra, acrescenta ou apaga /arranque.sh
   disk, verify           espaco no disco; confirma que esta tudo inteiro
   mem, uptime, date      memoria, tempo ligado, data
@@ -413,6 +414,7 @@ impl Shell {
             },
             "permissions" => self.permissions(argument)?,
             "projeto" => self.project(argument)?,
+            "diagnostico" => self.diagnostics(argument)?,
             "share" => self.share(argument)?,
             "profile" if argument.is_empty() => show_profile()?,
             "screenshot" => {
@@ -633,6 +635,64 @@ impl Shell {
             ("forget", false) if permissions::forget(&who)? == 0 => return Err(invalid("nao ha nada guardado sobre esse programa")),
             ("forget", false) => {}
             _ => return Err(invalid("usa permissions, permissions allow jogo.vibe ou permissions forget jogo.vibe")),
+        }
+        Ok(())
+    }
+
+    /// Gera um relatório de diagnóstico em texto simples e, opcionalmente, envia-o para a partilha.
+    fn diagnostics(&self, argument: &str) -> Result<(), Failure> {
+        let mut to_share = false;
+        let mut path_arg: Option<String> = None;
+        for arg in words(argument) {
+            if arg == "--partilha" {
+                to_share = true;
+            } else if path_arg.is_none() {
+                path_arg = Some(arg);
+            } else {
+                return Err(invalid("usa diagnostico [caminho] [--partilha]"));
+            }
+        }
+        let local_path = match path_arg {
+            Some(path) => self.path(&path),
+            None => String::from("/diagnostico.txt"),
+        };
+        let share_name = if to_share {
+            let name = share::last_name(&local_path);
+            if name.is_empty() {
+                return Err(invalid("caminho invalido para partilha"));
+            }
+            Some(name)
+        } else {
+            None
+        };
+
+        let mut report = String::from("=== Diagnostico vibeOS ===\n");
+        report.push_str(&sysinfo_text());
+        report.push_str("\n=== Projetos ===\n");
+        match project::list_projects() {
+            Ok(list) if list.is_empty() => report.push_str("Sem projetos em /projetos\n"),
+            Ok(list) => {
+                for p in list {
+                    report.push_str(&alloc::format!("{}  r{}  {}  {}\n", p.name, p.head, p.path, p.url));
+                }
+            }
+            Err(e) => report.push_str(&alloc::format!("Erro ao listar projetos: {e}\n")),
+        }
+        report.push_str("\n=== Registo ===\n");
+        terminal::join_up(Some(String::new()), true);
+        log::show(log::CAPACITY);
+        let logs = terminal::take_capture().unwrap_or_default();
+        terminal::join_up(None, false);
+        report.push_str(&logs);
+
+        let bytes = report.as_bytes();
+        files::with(|fs| fs.write(&local_path, bytes))?;
+        show!("OK diagnostico guardado em {local_path} ({} bytes)\n", bytes.len());
+        if let Some(share_name) = share_name {
+            share::send(&local_path, &share_name, true).map_err(|e| {
+                failure(Error::Files, alloc::format!("diagnostico guardado em {local_path}, mas falhou o envio para a partilha: {e}"))
+            })?;
+            show!("Partilha Mac: {share_name}\n");
         }
         Ok(())
     }
@@ -1163,26 +1223,33 @@ fn run_startup(shell: &mut Shell) {
     }
 }
 
-fn show_sysinfo() {
+fn sysinfo_text() -> String {
     let elapsed = clock::milliseconds();
     let mem = memory::usage();
     let free_kib = mem.capacity.saturating_sub(mem.used) / 1024;
     let total_kib = mem.capacity / 1024;
-    show!("Tema: {}\n", desktop::theme_name());
-    show!("Tempo ligado: {}.{:03} s\n", elapsed / 1_000, elapsed % 1_000);
-    show!("Memoria: {free_kib} KiB livres / {total_kib} KiB\n");
-    match files::with(|fs| Ok(fs.usage())) {
-        Ok((used, total)) => show!("Disco: {} KiB usados / {} KiB\n", used / 1024, total / 1024),
-        Err(error) => show!("Disco: {}\n", files::explain(error)),
-    }
-    match network::status() {
-        None => show!("Rede: sem placa\n"),
+    let disk = match files::with(|fs| Ok(fs.usage())) {
+        Ok((used, total)) => alloc::format!("{} KiB usados / {} KiB", used / 1024, total / 1024),
+        Err(error) => String::from(files::explain(error)),
+    };
+    let net = match network::status() {
+        None => String::from("sem placa"),
         Some(status) => match status.address {
-            Some(address) => show!("Rede: {} ({} ligacoes)\n", network::show_ip(address.ip), status.connections),
-            None => show!("Rede: a pedir endereco ({} ligacoes)\n", status.connections),
+            Some(address) => alloc::format!("{} ({} ligacoes)", network::show_ip(address.ip), status.connections),
+            None => alloc::format!("a pedir endereco ({} ligacoes)", status.connections),
         },
-    }
-    show!("Tarefas: {}\n", scheduler::list().count());
+    };
+    alloc::format!(
+        "Tema: {}\nTempo ligado: {}.{:03} s\nMemoria: {free_kib} KiB livres / {total_kib} KiB\nDisco: {disk}\nRede: {net}\nTarefas: {}\n",
+        desktop::theme_name(),
+        elapsed / 1_000,
+        elapsed % 1_000,
+        scheduler::list().count(),
+    )
+}
+
+fn show_sysinfo() {
+    show!("{}", sysinfo_text());
 }
 
 fn show_memory() {

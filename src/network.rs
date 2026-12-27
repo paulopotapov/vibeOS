@@ -20,6 +20,8 @@ use crate::{clock, desktop, files, random, settings, virtio};
 const CONNECT_MS: u64 = 15_000;
 /// Quanto se espera por um servidor que não diz nada.
 const SILENCE_MS: u64 = 30_000;
+const DNS_CACHE_CAP: usize = 64;
+const DNS_CACHE_TTL_MS: u64 = 60_000;
 
 struct Network {
     net: Net,
@@ -31,8 +33,45 @@ struct Network {
 }
 
 static NETWORK: Mutex<Option<Network>> = Mutex::new(None);
+/// Nomes já resolvidos: nome em minúsculas, endereço e instante em que expira.
+static DNS_CACHE: Mutex<Vec<(String, Ip, u64)>> = Mutex::new(Vec::new());
 /// Muda sempre que acontece algo na rede.
 static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+fn normalize_host(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn cache_get(name: &str, now: u64) -> Option<Ip> {
+    let key = normalize_host(name);
+    let mut cache = DNS_CACHE.lock();
+    cache.retain(|(_, _, expires)| now < *expires);
+    cache.iter().find(|(entry, _, _)| *entry == key).map(|(_, ip, _)| *ip)
+}
+
+fn cache_put(name: &str, ip: Ip, now: u64) {
+    let key = normalize_host(name);
+    let expires = now.saturating_add(DNS_CACHE_TTL_MS);
+    let mut cache = DNS_CACHE.lock();
+    cache.retain(|(entry, _, until)| now < *until && *entry != key);
+    if cache.len() >= DNS_CACHE_CAP {
+        cache.remove(0);
+    }
+    cache.push((key, ip, expires));
+}
+
+/// Quantos nomes válidos estão em cache.
+pub fn dns_cache_len() -> usize {
+    let now = clock::milliseconds();
+    let mut cache = DNS_CACHE.lock();
+    cache.retain(|(_, _, expires)| now < *expires);
+    cache.len()
+}
+
+/// Esquece todos os nomes em cache.
+pub fn clear_dns_cache() {
+    DNS_CACHE.lock().clear();
+}
 
 /// Chegou algo à placa, ou alguém mandou algo e os prazos podem ter mudado.
 static NEWS: AtomicBool = AtomicBool::new(false);
@@ -71,6 +110,7 @@ pub fn set_dns(text: &str) -> bool {
         network.net.chosen_dns = chosen;
         Ok(())
     });
+    clear_dns_cache();
     true
 }
 
@@ -83,6 +123,13 @@ impl Network {
             any = true;
         }
         any
+    }
+
+    /// Lê pacotes que já estejam na placa e deixa o cliente DHCP avançar.
+    fn poll_dhcp(&mut self, now: u64) {
+        let Network { net, nic, .. } = self;
+        nic.read(|frame| net.receive(frame, now));
+        net.tick(now);
     }
 
     fn bury_the_dead(&mut self, now: u64) {
@@ -194,13 +241,26 @@ pub fn status() -> Option<Status> {
     .ok()
 }
 
-/// Logo a seguir a ligar ainda não há endereço: espera-se um bocadinho por ele.
+/// Logo a seguir a ligar ou sem endereço, tenta DHCP antes de esperar.
 fn wait_address() -> Result<(), Error> {
+    let ready = with(|network, now| {
+        if network.net.address.is_some() {
+            return Ok(true);
+        }
+        network.poll_dhcp(now);
+        Ok(network.net.address.is_some())
+    })?;
+    if ready {
+        return Ok(());
+    }
     wait(5_000, |network, _| network.net.address.map(|_| Ok(()))).map_err(|_| Error::NotReady)
 }
 
 pub fn resolve(name: &str) -> Result<Ip, Error> {
     if let Some(ip) = net::parse_ip(name) {
+        return Ok(ip);
+    }
+    if let Some(ip) = cache_get(name, clock::milliseconds()) {
         return Ok(ip);
     }
     wait_address()?;
@@ -210,6 +270,9 @@ pub fn resolve(name: &str) -> Result<Ip, Error> {
         network.net.forget(id);
         Ok(())
     });
+    if let Ok(ip) = answer {
+        cache_put(name, ip, clock::milliseconds());
+    }
     answer
 }
 
@@ -482,28 +545,44 @@ impl Dialing {
                 Stage::Over(error) => return Err(*error),
                 Stage::Naming(asked) => {
                     let asked = *asked;
+                    let mut queried = false;
                     let found = match net::parse_ip(&self.host) {
                         Some(ip) => Some(Ok(ip)),
-                        None => with(|network, now| {
-                            if network.net.address.is_none() {
-                                return Ok((None, asked));
+                        None => match asked.is_none().then(|| cache_get(&self.host, clock::milliseconds())).flatten() {
+                            Some(ip) => Some(Ok(ip)),
+                            None => {
+                                queried = true;
+                                with(|network, now| {
+                                    if network.net.address.is_none() {
+                                        network.poll_dhcp(now);
+                                        if network.net.address.is_none() {
+                                            return Ok((None, asked));
+                                        }
+                                    }
+                                    let id = asked.unwrap_or_else(|| network.net.resolve(&self.host, now));
+                                    let found = network.net.resolved(id);
+                                    if found.is_some() {
+                                        network.net.forget(id);
+                                    }
+                                    Ok((found, found.is_none().then_some(id)))
+                                }).map(|(found, asked)| {
+                                    self.stage = Stage::Naming(asked);
+                                    found
+                                })?
                             }
-                            let id = asked.unwrap_or_else(|| network.net.resolve(&self.host, now));
-                            let found = network.net.resolved(id);
-                            if found.is_some() {
-                                network.net.forget(id);
-                            }
-                            Ok((found, found.is_none().then_some(id)))
-                        }).map(|(found, asked)| {
-                            self.stage = Stage::Naming(asked);
-                            found
-                        })?,
+                        },
                     };
                     let Some(ip) = found else { return Ok(None) };
                     let ip = ip?;
+                    if queried {
+                        cache_put(&self.host, ip, clock::milliseconds());
+                    }
                     let connection = with(|network, now| {
                         if network.net.address.is_none() {
-                            return Ok(None);
+                            network.poll_dhcp(now);
+                            if network.net.address.is_none() {
+                                return Ok(None);
+                            }
                         }
                         let index = network.net.connect(ip, self.port, now)?;
                         Ok(Some(Connection::adopt(network, index)))

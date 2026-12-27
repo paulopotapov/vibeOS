@@ -150,6 +150,23 @@ const NOTICES_PAD: i32 = 12;
 const NOTICES_HEAD_H: i32 = 38;
 const NOTICES_ROW_H: i32 = 28;
 const NOTICES_MAX_ROWS: usize = 10;
+const HELP_PANEL_W: i32 = 480;
+const HELP_PANEL_H: i32 = 340;
+const HELP_PAD: i32 = 24;
+const HELP_HEAD_H: i32 = 42;
+const HELP_ROW_H: i32 = 28;
+const HELP_SHORTCUTS: [(&str, &str); 10] = [
+    ("Alt+Tab / Ctrl+Tab", "Alternar janela"),
+    ("Alt+Left / Alt+Right", "Encostar janela"),
+    ("Alt+Up / Alt+Down", "Maximizar / Restaurar"),
+    ("Alt+M", "Minimizar para a doca"),
+    ("Alt+N", "Centro de notificacoes"),
+    ("Alt+= / Alt+-", "Volume + / -"),
+    ("Ctrl+Space", "Procurar (Spotlight)"),
+    ("F12", "Captura de ecra"),
+    ("Alt+F4", "Fechar janela"),
+    ("F1 / Esc", "Fechar ajuda"),
+];
 const TITLE_HEIGHT: i32 = 32;
 const SHADOW: i32 = 22;
 const ICON: i32 = 48;
@@ -344,6 +361,8 @@ struct Desktop {
     menu: Option<Menu<Action>>,
     /// O painel do centro de notificações está aberto.
     notices_open: bool,
+    /// O painel rápido de atalhos (F1) está aberto.
+    help_open: bool,
     /// A janela que fica à frente das que se abrirem, e até quando.
     writer: Option<(WindowId, u64)>,
 }
@@ -666,6 +685,7 @@ pub fn init() -> bool {
         early: None,
         menu: None,
         notices_open: false,
+        help_open: false,
         writer: None,
     });
     front.fill(bounds, 0);
@@ -865,6 +885,7 @@ impl Desktop {
         self.landing = None;
         self.menu = None;
         self.close_notices();
+        self.close_help();
         self.table = table;
         // Sem trocar a ordem das que ficam juntas; a que se trouxe já era a última.
         self.windows.sort_by_key(|window| window.table == table);
@@ -1053,6 +1074,7 @@ impl Desktop {
 
     /// Abre a janela de procurar, ou fecha-a se já lá estiver.
     fn search(&mut self) -> Option<Order> {
+        self.close_help();
         match self.bare() {
             Some(window) => {
                 window.send(Event::Close);
@@ -1068,11 +1090,20 @@ impl Desktop {
     fn key(&mut self, code: u16, down: bool) {
         const ESCAPE: u16 = 1;
         const N_KEY: u16 = 49;
+        const F1: u16 = 59;
         const F4: u16 = 62;
         const F12: u16 = 88;
         const PRINT_SCREEN: u16 = 99;
         if down && code == ESCAPE && self.notices_open {
             self.close_notices();
+            return;
+        }
+        if down && code == ESCAPE && self.help_open {
+            self.close_help();
+            return;
+        }
+        if down && code == F1 && !self.keyboard.ctrl && !self.keyboard.alt {
+            self.toggle_help();
             return;
         }
         if matches!(code, F12 | PRINT_SCREEN) {
@@ -1232,6 +1263,7 @@ impl Desktop {
             self.menu = None;
         }
         self.close_notices();
+        self.close_help();
         if !matches!(self.grab, Grab::Nothing) || self.bare().is_some() {
             return;
         }
@@ -1435,6 +1467,12 @@ impl Desktop {
             self.close_notices();
             return None;
         }
+        if self.help_open {
+            if !self.help_panel_area().contains(x, y) {
+                self.close_help();
+            }
+            return None;
+        }
         if self.logo().contains(x, y) {
             return self.search();
         }
@@ -1611,6 +1649,9 @@ impl Desktop {
             front.rounded(Rect { w: 6, ..area }, 3, theme::WARNING, 255);
             front.text(glyphs, area.x + 20, area.y + 12, text.as_str(), Style::new(16, theme::TEXT));
         }
+        if self.help_open {
+            self.draw_help_panel(front, glyphs);
+        }
         if let Some(menu) = &self.menu {
             menu.draw(front, glyphs);
         }
@@ -1653,6 +1694,7 @@ impl Desktop {
     fn toggle_notices(&mut self) {
         self.notices_open = !self.notices_open;
         if self.notices_open {
+            self.close_help();
             self.damage_menu();
             self.menu = None;
         }
@@ -1671,6 +1713,27 @@ impl Desktop {
             if self.notice.is_some() {
                 self.damage(self.notice_area());
             }
+        }
+    }
+
+    fn help_panel_area(&self) -> Rect {
+        Rect::new((self.bounds.w - HELP_PANEL_W) / 2, (self.bounds.h - HELP_PANEL_H) / 2, HELP_PANEL_W, HELP_PANEL_H)
+    }
+
+    fn toggle_help(&mut self) {
+        self.help_open = !self.help_open;
+        if self.help_open {
+            self.close_notices();
+            self.damage_menu();
+            self.menu = None;
+        }
+        self.damage(self.help_panel_area().grow(SHADOW));
+    }
+
+    fn close_help(&mut self) {
+        if self.help_open {
+            self.help_open = false;
+            self.damage(self.help_panel_area().grow(SHADOW));
         }
     }
 
@@ -1792,6 +1855,27 @@ impl Desktop {
             }
             if row + 1 < items.len().min(NOTICES_MAX_ROWS) {
                 front.fill(Rect::new(panel.x + NOTICES_PAD, y + NOTICES_ROW_H - 7, panel.w - 2 * NOTICES_PAD, 1), 0x323648);
+            }
+        }
+    }
+
+    fn draw_help_panel(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
+        let panel = self.help_panel_area();
+        front.shadow(panel, SHADOW, 120);
+        front.rounded(panel, 10, theme::PANEL, 248);
+        front.text(glyphs, panel.x + HELP_PAD, panel.y + 13, "Atalhos do vibeOS", Style::new(16, theme::TEXT).bold());
+        front.fill(Rect::new(panel.x + HELP_PAD, panel.y + HELP_HEAD_H - 1, panel.w - 2 * HELP_PAD, 1), 0x3b4054);
+        let key_style = Style::new(16, theme::TEXT).bold();
+        let dash_style = Style::new(16, theme::DIM);
+        let desc_style = Style::new(16, theme::TEXT);
+        for (row, (keys, desc)) in HELP_SHORTCUTS.iter().enumerate() {
+            let row_y = panel.y + HELP_HEAD_H + 4 + row as i32 * HELP_ROW_H;
+            let text_y = row_y + 6;
+            front.text(glyphs, panel.x + HELP_PAD, text_y, keys, key_style);
+            front.text(glyphs, panel.x + 204, text_y, "—", dash_style);
+            front.text(glyphs, panel.x + 228, text_y, desc, desc_style);
+            if row + 1 < HELP_SHORTCUTS.len() {
+                front.fill(Rect::new(panel.x + HELP_PAD, row_y + HELP_ROW_H - 1, panel.w - 2 * HELP_PAD, 1), 0x323648);
             }
         }
     }
