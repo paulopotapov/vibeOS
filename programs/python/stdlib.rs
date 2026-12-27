@@ -9,12 +9,13 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use crate::eval::{
-    as_float, as_int_or_bool, err, expect_arity, format_float_py, maths, no_kwargs, BuiltinFn,
-    EvalResult, Host, Interpreter, ModuleObj, RuntimeError, Scope, Signal, Value,
+    as_float, as_int_or_bool, dict_set, err, expect_arity, format_float_py, maths, no_kwargs,
+    BuiltinFn, EvalResult, Host, Interpreter, ModuleObj, RuntimeError, Scope, Signal, Value,
 };
 
 const MAX_JSON_DEPTH: usize = 64;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
 const HTTP_ACCEPT_TIMEOUT_MS: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub enum StdlibFn {
     OsPathExists,
     // http
     HttpServe,
+    HttpGet,
+    HttpPost,
 }
 
 impl StdlibFn {
@@ -62,6 +65,8 @@ impl StdlibFn {
             StdlibFn::OsPathJoin => "join",
             StdlibFn::OsPathExists => "exists",
             StdlibFn::HttpServe => "serve",
+            StdlibFn::HttpGet => "get",
+            StdlibFn::HttpPost => "post",
         }
     }
 }
@@ -106,6 +111,8 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
             }
             "http" => {
                 s.set_local("serve", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpServe)));
+                s.set_local("get", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpGet)));
+                s.set_local("post", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpPost)));
             }
             _ => return None,
         }
@@ -261,6 +268,8 @@ pub fn call_stdlib(
             Ok(Value::Bool(host.file_exists(target)))
         }
         StdlibFn::HttpServe => http_serve(interp, args, kwargs, host, line),
+        StdlibFn::HttpGet => http_get(interp, args, kwargs, host, line),
+        StdlibFn::HttpPost => http_post(interp, args, kwargs, host, line),
     }
 }
 
@@ -747,7 +756,12 @@ fn http_serve(
     let handler = args[1].clone();
     if !matches!(
         handler,
-        Value::Function(_) | Value::Builtin(_) | Value::BoundMethod { .. } | Value::TypeObj(_)
+        Value::Function(_)
+            | Value::Builtin(_)
+            | Value::BuiltinMethod { .. }
+            | Value::BoundMethod { .. }
+            | Value::Class(_)
+            | Value::TypeObj(_)
     ) {
         return Err(err(
             &err_path,
@@ -884,4 +898,305 @@ fn http_serve(
         }
     }
     Ok(Value::None)
+}
+
+// ---------------------------------------------------------------------------
+// HTTP/1.1 client
+// ---------------------------------------------------------------------------
+
+struct ParsedUrl {
+    secure: bool,
+    host: String,
+    port: u16,
+    path: String,
+    host_header: String,
+}
+
+fn parse_url(raw: &str, err_path: &str, line: usize) -> EvalResult<ParsedUrl> {
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(err(err_path, line, "ValueError", format!("invalid URL '{raw}': missing scheme")));
+    };
+    let (secure, default_port) = if scheme.eq_ignore_ascii_case("http") {
+        (false, 80u16)
+    } else if scheme.eq_ignore_ascii_case("https") {
+        (true, 443u16)
+    } else {
+        return Err(err(
+            err_path,
+            line,
+            "ValueError",
+            format!("unsupported URL scheme '{scheme}'"),
+        ));
+    };
+    let rest = rest.split('#').next().unwrap_or("");
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, raw_path) = rest.split_at(end);
+    if authority.is_empty() {
+        return Err(err(err_path, line, "ValueError", format!("invalid URL '{raw}': missing host")));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => {
+            let parsed = p.parse::<u16>().ok().filter(|&n| n >= 1).ok_or_else(|| {
+                err(err_path, line, "ValueError", format!("invalid port in URL '{raw}'"))
+            })?;
+            (h, parsed)
+        }
+        None => (authority, default_port),
+    };
+    if host.is_empty() {
+        return Err(err(err_path, line, "ValueError", format!("invalid URL '{raw}': missing host")));
+    }
+    let mut path = String::from(if raw_path.starts_with('/') { "" } else { "/" });
+    for byte in raw_path.bytes() {
+        if byte.is_ascii_graphic() {
+            path.push(byte as char);
+        } else {
+            path.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    let host_header = if port == default_port {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    Ok(ParsedUrl {
+        secure,
+        host: host.to_string(),
+        port,
+        path,
+        host_header,
+    })
+}
+
+fn find_header_end(data: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..data.len() {
+        if data.get(i..i + 4) == Some(b"\r\n\r\n") {
+            return Some((i, i + 4));
+        }
+        if data.get(i..i + 2) == Some(b"\n\n") {
+            return Some((i, i + 2));
+        }
+    }
+    None
+}
+
+fn decode_chunked(mut data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = data.windows(2).position(|w| w == b"\r\n")
+            .or_else(|| data.iter().position(|&b| b == b'\n'))?;
+        let sep_len = if data.get(line_end..line_end + 2) == Some(b"\r\n") { 2 } else { 1 };
+        let size_line = core::str::from_utf8(&data[..line_end]).ok()?;
+        let size_hex = size_line.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        data = &data[line_end + sep_len..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size {
+            out.extend_from_slice(data);
+            break;
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size..];
+        if data.starts_with(b"\r\n") {
+            data = &data[2..];
+        } else if data.starts_with(b"\n") {
+            data = &data[1..];
+        }
+    }
+    Some(out)
+}
+
+fn http_request(
+    url_str: &str,
+    method: &str,
+    body: Option<(&str, &str)>,
+    host: &mut dyn Host,
+    err_path: &str,
+    line: usize,
+) -> EvalResult<Value> {
+    let url = parse_url(url_str, err_path, line)?;
+    let conn = host
+        .net_open(&url.host, url.port, url.secure)
+        .map_err(|e| err(err_path, line, "OSError", format!("cannot connect to {}: {}", url.host_header, e)))?
+        as u64;
+
+    let head = match body {
+        None => format!(
+            "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            url.path, url.host_header
+        ),
+        Some((payload, content_type)) => format!(
+            "{method} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            url.path,
+            url.host_header,
+            payload.len()
+        ),
+    };
+
+    let write_res = host.net_write(conn, head.as_bytes()).and_then(|()| {
+        if let Some((payload, _)) = body {
+            host.net_write(conn, payload.as_bytes())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(e) = write_res {
+        host.net_close(conn);
+        return Err(err(err_path, line, "OSError", format!("HTTP send failed: {e}")));
+    }
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut header_end: Option<(usize, usize)> = None;
+    let mut content_length: Option<usize> = None;
+
+    loop {
+        if raw.len() >= MAX_HTTP_BODY_BYTES + MAX_HTTP_HEADER_BYTES {
+            host.net_close(conn);
+            return Err(err(err_path, line, "OSError", "HTTP response too large"));
+        }
+        match host.net_read(conn, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some((hend, bstart)) = find_header_end(&raw) {
+                        header_end = Some((hend, bstart));
+                        if let Ok(htext) = core::str::from_utf8(&raw[..hend]) {
+                            for hline in htext.lines().skip(1) {
+                                if let Some((k, v)) = hline.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse::<usize>().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let (Some((_, bstart)), Some(cl)) = (header_end, content_length) {
+                    if raw.len().saturating_sub(bstart) >= cl {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                if header_end.is_some() {
+                    break;
+                }
+                host.net_close(conn);
+                return Err(err(err_path, line, "OSError", format!("HTTP read failed: {e}")));
+            }
+        }
+    }
+    host.net_close(conn);
+
+    let Some((hend, bstart)) = header_end.or_else(|| find_header_end(&raw)) else {
+        return Err(err(err_path, line, "ValueError", "invalid HTTP response: missing headers"));
+    };
+    let head_text = core::str::from_utf8(&raw[..hend])
+        .map_err(|_| err(err_path, line, "ValueError", "invalid HTTP response headers"))?;
+    let mut lines = head_text.lines();
+    let status_line = lines
+        .next()
+        .ok_or_else(|| err(err_path, line, "ValueError", "invalid HTTP response: empty status line"))?;
+    let status = status_line
+        .split_ascii_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(|| err(err_path, line, "ValueError", format!("invalid HTTP status line: '{status_line}'")))?;
+
+    let mut headers: Vec<(Value, Value)> = Vec::new();
+    let mut is_chunked = false;
+    for hline in lines {
+        let hline = hline.trim_end_matches('\r');
+        if let Some((k, v)) = hline.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+            dict_set(&mut headers, Value::Str(key), Value::Str(val));
+        }
+    }
+
+    let raw_body = &raw[bstart..];
+    let body_bytes = if is_chunked {
+        decode_chunked(raw_body).unwrap_or_else(|| raw_body.to_vec())
+    } else if let Some(cl) = content_length {
+        raw_body[..cl.min(raw_body.len())].to_vec()
+    } else {
+        raw_body.to_vec()
+    };
+    let body_str = String::from_utf8_lossy(&body_bytes).into_owned();
+
+    let resp = vec![
+        (Value::Str("status".to_string()), Value::Int(status)),
+        (Value::Str("body".to_string()), Value::Str(body_str)),
+        (
+            Value::Str("headers".to_string()),
+            Value::Dict(Rc::new(RefCell::new(headers))),
+        ),
+    ];
+    Ok(Value::Dict(Rc::new(RefCell::new(resp))))
+}
+
+fn http_get(
+    interp: &mut Interpreter,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    let err_path = interp.current_path();
+    no_kwargs("get", &kwargs, err_path, line)?;
+    expect_arity("get", &args, 1, 1, err_path, line)?;
+    let url = need_str("get", &args[0], err_path, line)?;
+    http_request(url, "GET", None, host, err_path, line)
+}
+
+fn http_post(
+    interp: &mut Interpreter,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    let err_path = interp.current_path();
+    let mut ct_kw: Option<Value> = None;
+    for (k, v) in kwargs {
+        if k == "content_type" {
+            ct_kw = Some(v);
+        } else {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                format!("'{k}' is an invalid keyword argument for post()"),
+            ));
+        }
+    }
+    expect_arity("post", &args, 2, 3, err_path, line)?;
+    let url = need_str("post", &args[0], err_path, line)?;
+    let body = need_str("post", &args[1], err_path, line)?;
+    let ct_val = match (args.get(2), ct_kw.as_ref()) {
+        (Some(_), Some(_)) => {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                "post() got multiple values for argument 'content_type'",
+            ));
+        }
+        (Some(v), None) => Some(v),
+        (None, Some(v)) => Some(v),
+        (None, None) => None,
+    };
+    let content_type = match ct_val {
+        Some(v) => need_str("post", v, err_path, line)?,
+        None => "application/json",
+    };
+    http_request(url, "POST", Some((body, content_type)), host, err_path, line)
 }

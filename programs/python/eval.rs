@@ -1,6 +1,7 @@
 //! Tree-walking evaluator for the native vibeOS Python 3 interpreter (`no_std` + `alloc`).
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -49,6 +50,9 @@ pub trait Host {
         Err("networking not supported".to_string())
     }
     fn net_close(&mut self, _conn: u64) {}
+    fn net_open(&mut self, _host: &str, _port: u16, _secure: bool) -> Result<u32, String> {
+        Err("networking not supported".to_string())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +137,7 @@ pub enum TypeKind {
     Module,
     Type,
     Exception,
+    Object,
 }
 
 impl TypeKind {
@@ -152,6 +157,7 @@ impl TypeKind {
             TypeKind::Module => "module",
             TypeKind::Type => "type",
             TypeKind::Exception => "Exception",
+            TypeKind::Object => "object",
         }
     }
 }
@@ -250,6 +256,41 @@ pub struct ModuleObj {
     pub scope: Rc<RefCell<Scope>>,
 }
 
+pub struct ClassObj {
+    pub name: String,
+    pub base: Option<Rc<ClassObj>>,
+    pub methods: RefCell<BTreeMap<String, Value>>,
+}
+
+impl ClassObj {
+    pub fn lookup(self: &Rc<Self>, name: &str) -> Option<Value> {
+        let mut cur = Some(self.clone());
+        while let Some(cls) = cur {
+            if let Some(val) = cls.methods.borrow().get(name).cloned() {
+                return Some(val);
+            }
+            cur = cls.base.clone();
+        }
+        None
+    }
+
+    pub fn is_subclass_of(self: &Rc<Self>, target: &Rc<Self>) -> bool {
+        let mut cur = Some(self.clone());
+        while let Some(cls) = cur {
+            if Rc::ptr_eq(&cls, target) {
+                return true;
+            }
+            cur = cls.base.clone();
+        }
+        false
+    }
+}
+
+pub struct InstanceObj {
+    pub class: Rc<ClassObj>,
+    pub attrs: RefCell<BTreeMap<String, Value>>,
+}
+
 #[derive(Clone)]
 pub enum Value {
     None,
@@ -263,7 +304,10 @@ pub enum Value {
     Range { start: i64, stop: i64, step: i64 },
     Function(Rc<Function>),
     Builtin(BuiltinFn),
-    BoundMethod { receiver: Box<Value>, name: String },
+    BuiltinMethod { receiver: Box<Value>, name: String },
+    BoundMethod { self_val: Box<Value>, func: Rc<Function> },
+    Class(Rc<ClassObj>),
+    Instance(Rc<InstanceObj>),
     File(Rc<RefCell<FileObj>>),
     Module(Rc<RefCell<ModuleObj>>),
     TypeObj(TypeKind),
@@ -282,9 +326,12 @@ impl Value {
             Value::Tuple(_) => TypeKind::Tuple,
             Value::Dict(_) => TypeKind::Dict,
             Value::Range { .. } => TypeKind::Range,
-            Value::Function(_) | Value::Builtin(_) | Value::BoundMethod { .. } => {
-                TypeKind::Function
-            }
+            Value::Function(_)
+            | Value::Builtin(_)
+            | Value::BuiltinMethod { .. }
+            | Value::BoundMethod { .. } => TypeKind::Function,
+            Value::Class(_) => TypeKind::Type,
+            Value::Instance(_) => TypeKind::Object,
             Value::File(_) => TypeKind::File,
             Value::Module(_) => TypeKind::Module,
             Value::TypeObj(_) => TypeKind::Type,
@@ -294,7 +341,8 @@ impl Value {
 
     pub(crate) fn type_name(&self) -> &'static str {
         match self {
-            Value::Builtin(_) | Value::BoundMethod { .. } => "builtin_function_or_method",
+            Value::Builtin(_) | Value::BuiltinMethod { .. } => "builtin_function_or_method",
+            Value::BoundMethod { .. } => "method",
             other => other.type_kind().name(),
         }
     }
@@ -634,6 +682,63 @@ impl Interpreter {
                 self.assign_var(env, name, func);
                 Ok(Value::None)
             }
+            StmtKind::Class { name, base, body } => {
+                let base_cls = match base {
+                    Some(expr) => match self.eval_expr(expr, env, host)? {
+                        Value::Class(c) => Some(c),
+                        other => {
+                            return Err(self.err(
+                                expr.line,
+                                "TypeError",
+                                format!("base class must be a class, not {}", other.type_name()),
+                            ));
+                        }
+                    },
+                    None => None,
+                };
+                let class_scope = Scope::new(Some(env.clone()));
+                match self.exec_block(body, &class_scope, host) {
+                    Ok(_) => {}
+                    Err(Signal::Error(e)) => return Err(Signal::Error(e)),
+                    Err(Signal::Return(_)) => {
+                        return Err(self.err(stmt.line, "SyntaxError", "'return' outside function"));
+                    }
+                    Err(Signal::Break) => {
+                        return Err(self.err(stmt.line, "SyntaxError", "'break' outside loop"));
+                    }
+                    Err(Signal::Continue) => {
+                        return Err(self.err(
+                            stmt.line,
+                            "SyntaxError",
+                            "'continue' not properly in loop",
+                        ));
+                    }
+                }
+                let mut methods = BTreeMap::new();
+                for (k, v) in class_scope.borrow().vars.iter() {
+                    let val = match v {
+                        Value::Function(f) if Rc::ptr_eq(&f.closure, &class_scope) => {
+                            Value::Function(Rc::new(Function {
+                                name: f.name.clone(),
+                                params: f.params.clone(),
+                                defaults: f.defaults.clone(),
+                                body: f.body.clone(),
+                                closure: env.clone(),
+                                globals: f.globals.clone(),
+                            }))
+                        }
+                        other => other.clone(),
+                    };
+                    methods.insert(k.clone(), val);
+                }
+                let cls = Rc::new(ClassObj {
+                    name: name.clone(),
+                    base: base_cls,
+                    methods: RefCell::new(methods),
+                });
+                self.assign_var(env, name, Value::Class(cls));
+                Ok(Value::None)
+            }
             StmtKind::With { items, body } => {
                 let mut entered: Vec<Value> = Vec::with_capacity(items.len());
                 let mut result = Ok(Value::None);
@@ -712,7 +817,10 @@ impl Interpreter {
             StmtKind::Assert { test, msg } => {
                 if !self.eval_expr(test, env, host)?.truthy() {
                     let text = match msg {
-                        Some(m) => value_to_str(&self.eval_expr(m, env, host)?),
+                        Some(m) => {
+                            let val = self.eval_expr(m, env, host)?;
+                            self.value_to_str_eval(&val, host, stmt.line)?
+                        }
                         None => String::new(),
                     };
                     return Err(self.err(stmt.line, "AssertionError", text));
@@ -971,6 +1079,36 @@ impl Interpreter {
                 }
                 Ok(())
             }
+            Target::Attr { obj, name } => {
+                let container = self.eval_expr(obj, env, host)?;
+                match container {
+                    Value::Instance(inst) => {
+                        if inst.attrs.borrow_mut().remove(name).is_none() {
+                            return Err(self.err(
+                                line,
+                                "AttributeError",
+                                format!("'{}' object has no attribute '{name}'", inst.class.name),
+                            ));
+                        }
+                        Ok(())
+                    }
+                    Value::Class(cls) => {
+                        if cls.methods.borrow_mut().remove(name).is_none() {
+                            return Err(self.err(
+                                line,
+                                "AttributeError",
+                                format!("type object '{}' has no attribute '{name}'", cls.name),
+                            ));
+                        }
+                        Ok(())
+                    }
+                    other => Err(self.err(
+                        line,
+                        "AttributeError",
+                        format!("'{}' object has no attribute '{name}'", other.type_name()),
+                    )),
+                }
+            }
             Target::Index { obj, index } => {
                 let container = self.eval_expr(obj, env, host)?;
                 let key = self.eval_expr(index, env, host)?;
@@ -1019,6 +1157,10 @@ impl Interpreter {
                 self.assign_var(env, name, value);
                 Ok(())
             }
+            Target::Attr { obj, name } => {
+                let container = self.eval_expr(obj, env, host)?;
+                self.set_attr(container, name, value, line)
+            }
             Target::Index { obj, index } => {
                 let container = self.eval_expr(obj, env, host)?;
                 let key = self.eval_expr(index, env, host)?;
@@ -1045,6 +1187,24 @@ impl Interpreter {
                 }
                 Ok(())
             }
+        }
+    }
+
+    fn set_attr(&self, container: Value, name: &str, value: Value, line: usize) -> EvalResult<()> {
+        match container {
+            Value::Instance(inst) => {
+                inst.attrs.borrow_mut().insert(name.to_string(), value);
+                Ok(())
+            }
+            Value::Class(cls) => {
+                cls.methods.borrow_mut().insert(name.to_string(), value);
+                Ok(())
+            }
+            other => Err(self.err(
+                line,
+                "AttributeError",
+                format!("'{}' object has no attribute '{name}'", other.type_name()),
+            )),
         }
     }
 
@@ -1097,6 +1257,20 @@ impl Interpreter {
                 self.assign_var(env, name, new_val);
                 Ok(())
             }
+            Target::Attr { obj, name } => {
+                let container = self.eval_expr(obj, env, host)?;
+                let old = self.eval_attr(container.clone(), name, line)?;
+                let rhs = self.eval_expr(value_expr, env, host)?;
+                if op == BinOp::Add {
+                    if let Value::List(xs) = &old {
+                        let extra = self.to_iter_vec(&rhs, host, line)?;
+                        xs.borrow_mut().extend(extra);
+                        return Ok(());
+                    }
+                }
+                let new_val = self.eval_binop(old, op, rhs, line)?;
+                self.set_attr(container, name, new_val, line)
+            }
             Target::Index { obj, index } => {
                 let container = self.eval_expr(obj, env, host)?;
                 let key = self.eval_expr(index, env, host)?;
@@ -1136,8 +1310,8 @@ impl Interpreter {
                         ParsedFStrPart::Expr { expr, spec } => {
                             let val = self.eval_expr(expr, env, host)?;
                             match spec {
-                                None => out.push_str(&value_to_str(&val)),
-                                Some(s) => out.push_str(&format_with_spec(&val, s, &self.path, expr.line)?),
+                                None => out.push_str(&self.value_to_str_eval(&val, host, expr.line)?),
+                                Some(s) => out.push_str(&self.format_with_spec_eval(&val, s, host, expr.line)?),
                             }
                         }
                     }
@@ -1323,26 +1497,26 @@ impl Interpreter {
                 Value::Str(_),
                 "strip" | "lstrip" | "rstrip" | "split" | "splitlines" | "join" | "upper"
                 | "lower" | "replace" | "startswith" | "endswith" | "find" | "count",
-            ) => Ok(Value::BoundMethod {
+            ) => Ok(Value::BuiltinMethod {
                 receiver: Box::new(receiver),
                 name: name.to_string(),
             }),
             (
                 Value::List(_),
                 "append" | "extend" | "pop" | "sort" | "reverse" | "clear" | "copy",
-            ) => Ok(Value::BoundMethod {
+            ) => Ok(Value::BuiltinMethod {
                 receiver: Box::new(receiver),
                 name: name.to_string(),
             }),
             (
                 Value::Dict(_),
                 "keys" | "values" | "items" | "get" | "pop" | "update",
-            ) => Ok(Value::BoundMethod {
+            ) => Ok(Value::BuiltinMethod {
                 receiver: Box::new(receiver),
                 name: name.to_string(),
             }),
             (Value::File(_), "read" | "readlines" | "readline" | "write" | "close" | "flush") => {
-                Ok(Value::BoundMethod {
+                Ok(Value::BuiltinMethod {
                     receiver: Box::new(receiver),
                     name: name.to_string(),
                 })
@@ -1352,6 +1526,41 @@ impl Interpreter {
             (Value::Range { start, .. }, "start") => Ok(Value::Int(*start)),
             (Value::Range { stop, .. }, "stop") => Ok(Value::Int(*stop)),
             (Value::Range { step, .. }, "step") => Ok(Value::Int(*step)),
+            (Value::Instance(inst), attr) => {
+                if let Some(val) = inst.attrs.borrow().get(attr).cloned() {
+                    return Ok(val);
+                }
+                if let Some(val) = inst.class.lookup(attr) {
+                    return Ok(match val {
+                        Value::Function(func) => Value::BoundMethod {
+                            self_val: Box::new(Value::Instance(inst.clone())),
+                            func,
+                        },
+                        other => other,
+                    });
+                }
+                if attr == "__class__" {
+                    return Ok(Value::Class(inst.class.clone()));
+                }
+                Err(self.err(
+                    line,
+                    "AttributeError",
+                    format!("'{}' object has no attribute '{attr}'", inst.class.name),
+                ))
+            }
+            (Value::Class(cls), attr) => {
+                if let Some(val) = cls.lookup(attr) {
+                    return Ok(val);
+                }
+                if attr == "__name__" {
+                    return Ok(Value::Str(cls.name.clone()));
+                }
+                Err(self.err(
+                    line,
+                    "AttributeError",
+                    format!("type object '{}' has no attribute '{attr}'", cls.name),
+                ))
+            }
             (Value::Module(m), attr) => {
                 let mod_ref = m.borrow();
                 let found = mod_ref.scope.borrow().get_local(attr);
@@ -1794,9 +2003,16 @@ impl Interpreter {
         match callee {
             Value::Function(func) => self.call_function(&func, args, kwargs, host, line),
             Value::Builtin(b) => self.call_builtin(b, args, kwargs, host, line),
-            Value::BoundMethod { receiver, name } => {
+            Value::BuiltinMethod { receiver, name } => {
                 self.call_method(*receiver, &name, args, kwargs, host, line)
             }
+            Value::BoundMethod { self_val, func } => {
+                let mut full = Vec::with_capacity(args.len() + 1);
+                full.push(*self_val);
+                full.extend(args);
+                self.call_function(&func, full, kwargs, host, line)
+            }
+            Value::Class(cls) => self.call_class(cls, args, kwargs, host, line),
             Value::TypeObj(kind) => self.call_type(kind, args, kwargs, host, line),
             other => Err(self.err(
                 line,
@@ -1804,6 +2020,44 @@ impl Interpreter {
                 format!("'{}' object is not callable", other.type_name()),
             )),
         }
+    }
+
+    fn call_class(
+        &mut self,
+        cls: Rc<ClassObj>,
+        args: Vec<Value>,
+        kwargs: Vec<(String, Value)>,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<Value> {
+        let inst = Rc::new(InstanceObj {
+            class: cls.clone(),
+            attrs: RefCell::new(BTreeMap::new()),
+        });
+        let inst_val = Value::Instance(inst);
+        if let Some(init) = cls.lookup("__init__") {
+            let mut full = Vec::with_capacity(args.len() + 1);
+            full.push(inst_val.clone());
+            full.extend(args);
+            let ret = match init {
+                Value::Function(func) => self.call_function(&func, full, kwargs, host, line)?,
+                other => self.call_value(other, full, kwargs, host, line)?,
+            };
+            if !matches!(ret, Value::None) {
+                return Err(self.err(
+                    line,
+                    "TypeError",
+                    format!("__init__() should return None, not '{}'", ret.type_name()),
+                ));
+            }
+        } else if !args.is_empty() || !kwargs.is_empty() {
+            return Err(self.err(
+                line,
+                "TypeError",
+                format!("{}() takes no arguments", cls.name),
+            ));
+        }
+        Ok(inst_val)
     }
 
     fn call_type(
@@ -1939,7 +2193,7 @@ impl Interpreter {
                     if i > 0 {
                         out.push_str(&sep);
                     }
-                    out.push_str(&value_to_str(arg));
+                    out.push_str(&self.value_to_str_eval(arg, host, line)?);
                 }
                 out.push_str(&end);
                 host.write(&out);
@@ -2038,13 +2292,13 @@ impl Interpreter {
                 Ok(Value::Str(if args.is_empty() {
                     String::new()
                 } else {
-                    value_to_str(&args[0])
+                    self.value_to_str_eval(&args[0], host, line)?
                 }))
             }
             BuiltinFn::Repr => {
                 no_kwargs("repr", &kwargs, &self.path, line)?;
                 expect_arity("repr", &args, 1, 1, &self.path, line)?;
-                Ok(Value::Str(value_repr(&args[0])))
+                Ok(Value::Str(self.value_repr_eval(&args[0], host, line)?))
             }
             BuiltinFn::Bool => {
                 no_kwargs("bool", &kwargs, &self.path, line)?;
@@ -2267,7 +2521,11 @@ impl Interpreter {
             BuiltinFn::Type => {
                 no_kwargs("type", &kwargs, &self.path, line)?;
                 expect_arity("type", &args, 1, 1, &self.path, line)?;
-                Ok(Value::TypeObj(args[0].type_kind()))
+                match &args[0] {
+                    Value::Instance(inst) => Ok(Value::Class(inst.class.clone())),
+                    Value::Class(_) => Ok(Value::TypeObj(TypeKind::Type)),
+                    other => Ok(Value::TypeObj(other.type_kind())),
+                }
             }
             BuiltinFn::IsInstance => {
                 no_kwargs("isinstance", &kwargs, &self.path, line)?;
@@ -2277,7 +2535,10 @@ impl Interpreter {
             BuiltinFn::Input => {
                 no_kwargs("input", &kwargs, &self.path, line)?;
                 expect_arity("input", &args, 0, 1, &self.path, line)?;
-                let prompt = args.first().map(value_to_str).unwrap_or_default();
+                let prompt = match args.first() {
+                    Some(v) => self.value_to_str_eval(v, host, line)?,
+                    None => String::new(),
+                };
                 host.read_line(&prompt)
                     .map(Value::Str)
                     .ok_or_else(|| self.err(line, "EOFError", "EOF when reading a line"))
@@ -2344,7 +2605,11 @@ impl Interpreter {
                 let msg = if args.is_empty() {
                     String::new()
                 } else {
-                    args.iter().map(value_to_str).collect::<Vec<_>>().join(", ")
+                    let mut parts = Vec::with_capacity(args.len());
+                    for a in &args {
+                        parts.push(self.value_to_str_eval(a, host, line)?);
+                    }
+                    parts.join(", ")
                 };
                 Ok(Value::Exception { kind: kind.to_string(), msg })
             }
@@ -2888,6 +3153,118 @@ impl Interpreter {
         items.extend(keyed.into_iter().map(|(_, _, v)| v));
         Ok(())
     }
+    fn format_with_spec_eval(
+        &mut self,
+        val: &Value,
+        spec: &str,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<String> {
+        if let Value::Instance(_) = val {
+            if spec.is_empty() || spec.ends_with('s') {
+                let s = self.value_to_str_eval(val, host, line)?;
+                return format_with_spec(&Value::Str(s), spec, &self.path, line);
+            }
+        }
+        format_with_spec(val, spec, &self.path, line)
+    }
+
+    pub fn value_to_str_eval(
+        &mut self,
+        val: &Value,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<String> {
+        if let Value::Instance(inst) = val {
+            if let Some(method) = inst.class.lookup("__str__") {
+                let res = match method {
+                    Value::Function(func) => {
+                        self.call_function(&func, vec![Value::Instance(inst.clone())], Vec::new(), host, line)?
+                    }
+                    other => self.call_value(other, vec![Value::Instance(inst.clone())], Vec::new(), host, line)?,
+                };
+                return match res {
+                    Value::Str(s) => Ok(s),
+                    other => Err(self.err(
+                        line,
+                        "TypeError",
+                        format!("__str__ returned non-string (type {})", other.type_name()),
+                    )),
+                };
+            }
+            return self.value_repr_eval(val, host, line);
+        }
+        Ok(value_to_str(val))
+    }
+
+    pub fn value_repr_eval(
+        &mut self,
+        val: &Value,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> EvalResult<String> {
+        match val {
+            Value::Instance(inst) => {
+                if let Some(method) = inst.class.lookup("__repr__") {
+                    let res = match method {
+                        Value::Function(func) => {
+                            self.call_function(&func, vec![Value::Instance(inst.clone())], Vec::new(), host, line)?
+                        }
+                        other => self.call_value(other, vec![Value::Instance(inst.clone())], Vec::new(), host, line)?,
+                    };
+                    return match res {
+                        Value::Str(s) => Ok(s),
+                        other => Err(self.err(
+                            line,
+                            "TypeError",
+                            format!("__repr__ returned non-string (type {})", other.type_name()),
+                        )),
+                    };
+                }
+                Ok(format!("<{} object>", inst.class.name))
+            }
+            Value::List(xs) => {
+                let items = xs.borrow().clone();
+                let mut parts = Vec::with_capacity(items.len());
+                for item in &items {
+                    parts.push(self.value_repr_eval(item, host, line)?);
+                }
+                Ok(format!("[{}]", parts.join(", ")))
+            }
+            Value::Tuple(xs) => {
+                if xs.len() == 1 {
+                    Ok(format!("({},)", self.value_repr_eval(&xs[0], host, line)?))
+                } else {
+                    let mut parts = Vec::with_capacity(xs.len());
+                    for item in xs {
+                        parts.push(self.value_repr_eval(item, host, line)?);
+                    }
+                    Ok(format!("({})", parts.join(", ")))
+                }
+            }
+            Value::Dict(d) => {
+                let entries = d.borrow().clone();
+                let mut parts = Vec::with_capacity(entries.len());
+                for (k, v) in &entries {
+                    let ks = self.value_repr_eval(k, host, line)?;
+                    let vs = self.value_repr_eval(v, host, line)?;
+                    parts.push(format!("{ks}: {vs}"));
+                }
+                Ok(format!("{{{}}}", parts.join(", ")))
+            }
+            other => Ok(value_repr(other)),
+        }
+    }
+
+    pub fn format_repl_value(&mut self, val: &Value, host: &mut dyn Host) -> Result<String, RuntimeError> {
+        match self.value_repr_eval(val, host, 0) {
+            Ok(s) => Ok(s),
+            Err(Signal::Error(e)) => Err(*e),
+            Err(Signal::Return(_)) => Err(RuntimeError::new(&self.path, 0, "SyntaxError", "'return' outside function")),
+            Err(Signal::Break) => Err(RuntimeError::new(&self.path, 0, "SyntaxError", "'break' outside loop")),
+            Err(Signal::Continue) => Err(RuntimeError::new(&self.path, 0, "SyntaxError", "'continue' not properly in loop")),
+        }
+    }
 }
 
 pub(crate) fn err(path: &str, line: usize, kind: &str, msg: impl Into<String>) -> Signal {
@@ -3058,7 +3435,7 @@ fn ensure_hashable(key: &Value, path: &str, line: usize) -> EvalResult<()> {
     }
 }
 
-fn dict_set(map: &mut Vec<(Value, Value)>, key: Value, val: Value) {
+pub(crate) fn dict_set(map: &mut Vec<(Value, Value)>, key: Value, val: Value) {
     if let Some((_, slot)) = map.iter_mut().find(|(k, _)| values_equal(k, &key)) {
         *slot = val;
     } else {
@@ -3076,6 +3453,8 @@ fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
         (Value::Dict(x), Value::Dict(y)) => Rc::ptr_eq(x, y),
         (Value::Function(x), Value::Function(y)) => Rc::ptr_eq(x, y),
+        (Value::Class(x), Value::Class(y)) => Rc::ptr_eq(x, y),
+        (Value::Instance(x), Value::Instance(y)) => Rc::ptr_eq(x, y),
         (Value::File(x), Value::File(y)) => Rc::ptr_eq(x, y),
         (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
@@ -3126,6 +3505,8 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::TypeObj(x), Value::TypeObj(y)) => x == y,
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
         (Value::Function(x), Value::Function(y)) => Rc::ptr_eq(x, y),
+        (Value::Class(x), Value::Class(y)) => Rc::ptr_eq(x, y),
+        (Value::Instance(x), Value::Instance(y)) => Rc::ptr_eq(x, y),
         (Value::File(x), Value::File(y)) => Rc::ptr_eq(x, y),
         (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::Exception { kind: k1, msg: m1 }, Value::Exception { kind: k2, msg: m2 }) => {
@@ -3200,6 +3581,10 @@ fn is_instance(obj: &Value, cls: &Value, path: &str, line: usize) -> EvalResult<
             }
             Ok(false)
         }
+        Value::Class(target_cls) => match obj {
+            Value::Instance(inst) => Ok(inst.class.is_subclass_of(target_cls)),
+            _ => Ok(false),
+        },
         Value::TypeObj(target) => {
             let actual = obj.type_kind();
             Ok(actual == *target || (*target == TypeKind::Int && actual == TypeKind::Bool))
@@ -3414,7 +3799,12 @@ pub fn value_repr(val: &Value) -> String {
             BuiltinFn::Stdlib(f) => format!("<built-in function {}>", f.name()),
             _ => "<built-in function>".to_string(),
         },
-        Value::BoundMethod { name, .. } => format!("<built-in method {name}>"),
+        Value::BuiltinMethod { name, .. } => format!("<built-in method {name}>"),
+        Value::BoundMethod { self_val, func } => {
+            format!("<bound method {} of {}>", func.name, value_repr(self_val))
+        }
+        Value::Class(cls) => format!("<class '{}'>", cls.name),
+        Value::Instance(inst) => format!("<{} object>", inst.class.name),
         Value::File(f) => {
             let file = f.borrow();
             let mode = match file.mode {

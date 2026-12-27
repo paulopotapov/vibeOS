@@ -12,7 +12,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
 
 1. **Interpretador Python 3 nativo** (`programs/python.rs`, `programs/python/lexer.rs`, `programs/python/parser.rs`, `programs/python/eval.rs`):
    - Blocos por indentação, comentários `#`, números exatos de linha em todos os tokens/AST, f-strings, strings simples/duplas/triplas/raw.
-   - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, funções (`def` com defaults e closures), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
+   - Tipos: `None`, `bool`, `int`, `float`, `str`, `list`, `tuple`, `dict`, funções (`def` com defaults e closures), **classes e orientação a objetos** (`class Nome(Base):`, `__init__`, `self`, herança, métodos ligados, atributos de instância/classe, `isinstance`, `__str__`/`__repr__`), ficheiros (`open` com modos `"r"`, `"w"`, `"a"`, `.read()`, `.readlines()`, `.write()`, `.close()` e `with open(...) as f:`).
    - Controlo de fluxo: `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `return`, list comprehensions e slicing.
    - Built-ins essenciais (`print`, `len`, `range`, `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `abs`, `min`, `max`, `sum`, `sorted`, `enumerate`, `zip`, `reversed`, `round`, `type`, `isinstance`, `input`, `open`) e métodos de `str`, `list` e `dict`.
    - **Sistema de `import` real** (`import mod [as alias]`, `from mod import nome [as alias]`): carrega módulos `.py` locais da pasta do projeto e módulos nativos embutidos (`programs/python/stdlib.rs`):
@@ -21,7 +21,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
      - `os` (`mkdir`, `os.path.join`, `os.path.exists`)
      - `sys` (`argv`, `exit`)
      - `time` (`time`, `sleep`)
-     - `http` (`http.serve(port, handler, max_requests=0)` sobre sockets nativos do vibeOS)
+     - `http` (`http.serve(port, handler, max_requests=0)`, `http.get(url)` e `http.post(url, body, content_type="application/json")` sobre sockets e TLS nativos do vibeOS)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 
@@ -66,5 +66,5 @@ Dentro do vibeOS:
 
 ## Limitações conhecidas (primeiro marco)
 
-- Não inclui `class` / herança, `pip`, NumPy ou biblioteca padrão completa do CPython.
+- Não inclui `pip`, NumPy ou biblioteca padrão completa do CPython.
 - Depuração passo-a-passo (`Uma linha` / `Ctrl+P`) continua exclusiva de `.vibe`/`.s`.

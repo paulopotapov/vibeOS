@@ -1,10 +1,12 @@
 """O Python no vibeOS: no terminal e no Editor do ambiente de trabalho."""
 
+import http.server
 import json
 import re
 import socket
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -228,6 +230,56 @@ def terminal(qemu: str, image: str) -> None:
         ex_list = vm.run("ls /exemplos")
         check("/exemplos/servidor.py instalado por examples", "servidor.py" in ex_list, ex_list)
 
+        # 8. Classes, heranca, __init__, metodos, atribuicao de atributos, isinstance e __str__
+        write_py(
+            vm,
+            "/proj/oop.py",
+            "class Animal:\n"
+            "    especie = 'desconhecida'\n"
+            "    def __init__(self, nome):\n"
+            "        self.nome = nome\n"
+            "    def falar(self):\n"
+            "        return '...'\n"
+            "    def __str__(self):\n"
+            "        return f'Animal({self.nome})'\n"
+            "\n"
+            "class Cao(Animal):\n"
+            "    especie = 'canideo'\n"
+            "    def falar(self):\n"
+            "        return 'au'\n"
+            "    def __str__(self):\n"
+            "        return f'Cao({self.nome}, idade={self.idade})'\n"
+            "\n"
+            "class Gato(Animal):\n"
+            "    pass\n"
+            "\n"
+            "rex = Cao('Rex')\n"
+            "rex.idade = 3\n"
+            "rex.idade += 1\n"
+            "miau = Gato('Mimi')\n"
+            "print(str(rex))\n"
+            "print(rex)\n"
+            "print(rex.falar(), rex.especie)\n"
+            "print(miau, miau.falar())\n"
+            "print(isinstance(rex, Cao), isinstance(rex, Animal), isinstance(rex, Gato))\n"
+            "print(isinstance(miau, Animal), isinstance(42, Animal))\n"
+            "Cao.extra = 'ok'\n"
+            "print(rex.extra, Cao.extra)\n",
+        )
+        out = vm.run("python /proj/oop.py", timeout=30)
+        check(
+            "oop.py testa class, heranca, __init__, metodos, attrs, isinstance e __str__",
+            "Cao(Rex, idade=4)\n"
+            "Cao(Rex, idade=4)\n"
+            "au canideo\n"
+            "Animal(Mimi) ...\n"
+            "True True False\n"
+            "True False\n"
+            "ok ok\n"
+            == out,
+            out,
+        )
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:
@@ -279,6 +331,83 @@ def server(qemu: str, image: str) -> None:
         )
         vm.until(PROMPT, timeout=15)
         check("/srv.py termina e devolve o prompt", True)
+
+        # Cliente HTTP nativo (http.get e http.post) contra servidor local no Mac.
+        class LocalAPI(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                if self.path == "/dados":
+                    data = json.dumps({"ok": True, "origem": "mac", "n": 42}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                data = json.dumps({
+                    "path": self.path,
+                    "content_type": self.headers.get("Content-Type"),
+                    "body": json.loads(raw.decode()),
+                }).encode()
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+
+        local = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalAPI)
+        threading.Thread(target=local.serve_forever, daemon=True).start()
+        try:
+            port = local.server_port
+            write_py(
+                vm,
+                "/cli.py",
+                "import http, json\n"
+                "\n"
+                f'resp = http.get("http://10.0.2.2:{port}/dados")\n'
+                'dados = json.loads(resp["body"])\n'
+                'print("GET", resp["status"], dados["ok"], dados["origem"], dados["n"], resp["headers"]["content-type"])\n'
+                f'post_body = json.dumps({{"msg": "ola"}})\n'
+                f'presp = http.post("http://10.0.2.2:{port}/eco", post_body)\n'
+                'pdados = json.loads(presp["body"])\n'
+                'print("POST", presp["status"], pdados["path"], pdados["content_type"], pdados["body"]["msg"])\n',
+            )
+            vm.send("python /cli.py\r")
+            question = vm.until("ao? ", timeout=20)
+            check(
+                "pergunta permissao para /cli.py ligar a 10.0.2.2",
+                "/cli.py quer ligar-se a 10.0.2.2" in question,
+                question,
+            )
+            vm.send("t")
+            out = vm.until(PROMPT, timeout=20).removesuffix(PROMPT)
+            check(
+                "http.get /dados devolve 200 e JSON valido",
+                "GET 200 True mac 42 application/json" in out,
+                out,
+            )
+            check(
+                "http.post /eco devolve 201 e ecoa JSON",
+                "POST 201 /eco application/json ola" in out,
+                out,
+            )
+        finally:
+            local.shutdown()
+            local.server_close()
 
 
 def editor(qemu: str, image: str) -> None:

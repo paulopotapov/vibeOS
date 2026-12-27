@@ -41,6 +41,7 @@ pub struct ImportItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Name(String),
+    Attr { obj: Expr, name: String },
     Index { obj: Expr, index: Expr },
     Tuple(Vec<Target>),
 }
@@ -75,6 +76,11 @@ pub enum StmtKind {
     Def {
         name: String,
         params: Vec<Param>,
+        body: Vec<Stmt>,
+    },
+    Class {
+        name: String,
+        base: Option<Expr>,
         body: Vec<Stmt>,
     },
     Return(Option<Expr>),
@@ -327,6 +333,7 @@ impl<'a> Parser<'a> {
             TokenKind::While => Ok(vec![self.parse_while()?]),
             TokenKind::For => Ok(vec![self.parse_for()?]),
             TokenKind::Def => Ok(vec![self.parse_def()?]),
+            TokenKind::Class => Ok(vec![self.parse_class()?]),
             TokenKind::With => Ok(vec![self.parse_with()?]),
             TokenKind::Try => Ok(vec![self.parse_try()?]),
             _ => self.parse_simple_stmt_line(),
@@ -615,6 +622,34 @@ impl<'a> Parser<'a> {
         self.loop_depth = saved_loop;
         Ok(Stmt {
             kind: StmtKind::Def { name, params, body: body? },
+            line,
+        })
+    }
+
+    fn parse_class(&mut self) -> Result<Stmt, SyntaxError> {
+        let line = self.bump().line; // 'class'
+        let (name, _) = self.expect_name("class name")?;
+        let base = if self.eat(&TokenKind::LParen) {
+            let expr = if self.check(&TokenKind::RParen) {
+                None
+            } else {
+                Some(self.parse_expr()?)
+            };
+            self.expect(&TokenKind::RParen, "')'")?;
+            expr
+        } else {
+            None
+        };
+        self.expect(&TokenKind::Colon, "':'")?;
+        let saved_loop = self.loop_depth;
+        let saved_func = self.func_depth;
+        self.loop_depth = 0;
+        self.func_depth = 0;
+        let body = self.parse_suite();
+        self.func_depth = saved_func;
+        self.loop_depth = saved_loop;
+        Ok(Stmt {
+            kind: StmtKind::Class { name, base, body: body? },
             line,
         })
     }
@@ -1327,6 +1362,7 @@ fn expr_to_target(expr: Expr) -> Result<Target, SyntaxError> {
     let line = expr.line;
     match expr.kind {
         ExprKind::Name(name) => Ok(Target::Name(name)),
+        ExprKind::Attr { obj, name } => Ok(Target::Attr { obj: *obj, name }),
         ExprKind::Index { obj, index } => Ok(Target::Index { obj: *obj, index: *index }),
         ExprKind::Tuple(items) | ExprKind::List(items) => {
             let mut out = Vec::with_capacity(items.len());

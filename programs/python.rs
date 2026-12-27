@@ -109,6 +109,19 @@ impl Host for VibeHost {
             *slot = None;
         }
     }
+
+    fn net_open(&mut self, host: &str, port: u16, secure: bool) -> Result<u32, String> {
+        let conn = Connection::open(host, port, secure)
+            .map_err(|code| describe_net_error(code).to_string())?;
+        if let Some(pos) = self.conns.iter().position(Option::is_none) {
+            self.conns[pos] = Some(conn);
+            Ok(pos as u32)
+        } else {
+            let id = self.conns.len() as u32;
+            self.conns.push(Some(conn));
+            Ok(id)
+        }
+    }
 }
 
 fn describe_fs_error(code: i64) -> &'static str {
@@ -123,10 +136,18 @@ fn describe_fs_error(code: i64) -> &'static str {
 fn describe_net_error(code: i64) -> &'static str {
     match code {
         abi::DENIED => "Permission denied",
+        abi::INTERRUPTED => "Interrupted",
         abi::NO_NETWORK => "Network is unreachable",
+        abi::NO_SUCH_NAME => "Name or service not known",
         abi::NO_ROOM => "No buffer space available",
         abi::NO_ANSWER => "Timed out",
+        abi::NOBODY_THERE => "Connection refused",
         abi::CUT => "Connection reset by peer",
+        abi::NOT_SECURE => "TLS handshake failed",
+        abi::DAMAGED => "Corrupted TLS record",
+        abi::UNTRUSTED => "Untrusted TLS certificate",
+        abi::WRONG_NAME => "TLS certificate hostname mismatch",
+        abi::EXPIRED => "TLS certificate expired",
         abi::BAD_ARGUMENT => "Invalid argument or port already in use",
         _ => "Network error",
     }
@@ -216,7 +237,10 @@ fn repl() {
         let last_is_expr = matches!(stmts.last().map(|s| &s.kind), Some(StmtKind::Expr(_)));
         match interp.eval_module(&stmts, &mut host) {
             Ok(val) if last_is_expr && !matches!(val, eval::Value::None) => {
-                system::write(&format!("{}\n", eval::value_repr(&val)));
+                match interp.format_repl_value(&val, &mut host) {
+                    Ok(repr) => system::write(&format!("{repr}\n")),
+                    Err(err) => system::write(&format!("{}\n", err.format())),
+                }
             }
             Ok(_) => {}
             Err(err) => {
