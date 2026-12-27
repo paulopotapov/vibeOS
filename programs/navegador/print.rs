@@ -215,7 +215,7 @@ impl Browser {
                 Place::File(path) => system::read_file(path).ok(),
                 Place::Web(url) => self.ask(url.clone(), None, Errand::Shy).ok().map(|(_, response)| response.body),
                 Place::Data(link) => page::unpack(link),
-                Place::Home => None,
+                Place::Home | Place::Internal(_) => None,
             };
             let Some(data) = data else { continue };
             // Com filtros ou máscaras pinta-se à parte, e isso é com os pontos dela.

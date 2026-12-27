@@ -530,7 +530,7 @@ mod browser {
 
         /// As teclas vão para a página de dentro onde se carregou. Falso se não houver.
         pub fn key_frame(&mut self, key: Key) -> bool {
-            if self.focus != Focus::Page || matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'n' | 'p' | 'm')) {
+            if self.focus != Focus::Page || matches!(key, Key::Ctrl('l' | 'r' | 'f' | 'g' | 'n' | 'p' | 'm' | 'd' | 'b' | 'h')) {
                 return false;
             }
             let Some(at) = self.page.active_frame.and_then(|node| self.page.frame_at(node)) else { return false };

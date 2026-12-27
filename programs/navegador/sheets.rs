@@ -500,7 +500,7 @@ impl Browser {
                 }
             },
             Place::Data(link) => Response { status: 200, body: page::unpack(link)?, ..Response::default() },
-            Place::Home => return None,
+            Place::Home | Place::Internal(_) => return None,
         };
         if response.status >= 400 {
             return None;
