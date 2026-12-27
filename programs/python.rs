@@ -488,6 +488,73 @@ fn main() {
         py_argv.extend_from_slice(&args[2..]);
         run_source("<string>", code, py_argv);
     }
+    if first == "-m" {
+        let Some(module) = args.get(1) else {
+            system::write("python: Argument expected for the -m option\n");
+            system::exit(1);
+        };
+        if module == "http.server" {
+            let mut port: u16 = 8000;
+            let mut port_set = false;
+            let mut once = false;
+            for opt in &args[2..] {
+                if opt == "--once" {
+                    once = true;
+                } else if !port_set {
+                    match opt.parse::<u16>() {
+                        Ok(p) if p >= 1 => {
+                            port = p;
+                            port_set = true;
+                        }
+                        _ => {
+                            system::write(&format!(
+                                "python: invalid port or argument for http.server: '{opt}'\n"
+                            ));
+                            system::exit(1);
+                        }
+                    }
+                } else {
+                    system::write(&format!(
+                        "python: unexpected argument for http.server: '{opt}'\n"
+                    ));
+                    system::exit(1);
+                }
+            }
+            let mut host = VibeHost::new();
+            if let Err(msg) = stdlib::run_http_server(&mut host, port, once) {
+                system::write(&format!("python: {msg}\n"));
+                system::report(&format!("0\n{msg}"));
+                system::exit(1);
+            }
+            system::exit(0);
+        }
+        let rel = format!("{}.py", module.replace('.', "/"));
+        let bytes = match system::read_file(&rel) {
+            Ok(data) => data,
+            Err(code) => {
+                let msg = if code == abi::NOT_FOUND {
+                    format!("No module named {module}")
+                } else {
+                    format!("can't open module '{module}': {}", describe_fs_error(code))
+                };
+                system::write(&format!("python: {msg}\n"));
+                system::report(&format!("0\n{msg}"));
+                system::exit(1);
+            }
+        };
+        let source = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                let msg = format!("file '{rel}' is not valid UTF-8");
+                system::write(&format!("python: {msg}\n"));
+                system::report(&format!("0\n{msg}"));
+                system::exit(1);
+            }
+        };
+        let mut py_argv = alloc::vec![rel.clone()];
+        py_argv.extend_from_slice(&args[2..]);
+        run_source(&rel, &source, py_argv);
+    }
     if first == "-" {
         let bytes = system::given();
         let source = match String::from_utf8(bytes) {

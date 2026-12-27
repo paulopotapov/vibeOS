@@ -4087,7 +4087,7 @@ fn str_bounds(len: usize, start: Option<&Value>, stop: Option<&Value>, path: &st
     Ok((lo, hi.max(lo)))
 }
 
-fn ensure_hashable(key: &Value, path: &str, line: usize) -> EvalResult<()> {
+pub(crate) fn ensure_hashable(key: &Value, path: &str, line: usize) -> EvalResult<()> {
     if key.is_hashable() {
         Ok(())
     } else {
@@ -4131,7 +4131,7 @@ fn values_identical(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn values_equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::None, Value::None) => true,
         (Value::Str(x), Value::Str(y)) => x == y,
@@ -4198,7 +4198,7 @@ fn values_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn compare_values(a: &Value, b: &Value, path: &str, line: usize) -> EvalResult<Option<core::cmp::Ordering>> {
+pub(crate) fn compare_values(a: &Value, b: &Value, path: &str, line: usize) -> EvalResult<Option<core::cmp::Ordering>> {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(Some(x.cmp(y))),
         (Value::List(x), Value::List(y)) => {

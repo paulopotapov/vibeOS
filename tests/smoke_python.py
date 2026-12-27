@@ -555,6 +555,55 @@ def terminal(qemu: str, image: str) -> None:
             out,
         )
 
+        # 13. collections e itertools
+        write_py(
+            vm,
+            "/proj/col_iter.py",
+            "import collections\n"
+            "import itertools\n"
+            "import sys\n"
+            "\n"
+            "# collections.Counter e most_common\n"
+            "assert collections.Counter() == {}\n"
+            "assert collections.Counter(None) == {}\n"
+            "c = collections.Counter(['a', 'b', 'a', 'c', 'a', 'b'])\n"
+            "assert c == {'a': 3, 'b': 2, 'c': 1}\n"
+            "assert collections.Counter('abca') == {'a': 2, 'b': 1, 'c': 1}\n"
+            "assert collections.Counter({'x': 4, 'y': 2}) == {'x': 4, 'y': 2}\n"
+            "assert collections.Counter([(1, 'a'), (1, 'a'), (2, 'b')]) == {(1, 'a'): 2, (2, 'b'): 1}\n"
+            "assert collections.most_common(c) == [('a', 3), ('b', 2), ('c', 1)]\n"
+            "assert collections.most_common(c, 2) == [('a', 3), ('b', 2)]\n"
+            "assert collections.most_common(c, 0) == []\n"
+            "assert collections.most_common(c, None) == [('a', 3), ('b', 2), ('c', 1)]\n"
+            "try:\n"
+            "    collections.Counter([[1]])\n"
+            "    assert False\n"
+            "except TypeError:\n"
+            "    pass\n"
+            "\n"
+            "# itertools.chain, islice, repeat, product\n"
+            "assert itertools.chain([1, 2], (3, 4), 'ab') == [1, 2, 3, 4, 'a', 'b']\n"
+            "assert itertools.chain() == []\n"
+            "assert itertools.islice(range(10), 4) == [0, 1, 2, 3]\n"
+            "assert itertools.islice(range(10), 2, 6) == [2, 3, 4, 5]\n"
+            "assert itertools.islice(range(10), 1, 8, 2) == [1, 3, 5, 7]\n"
+            "assert itertools.islice(range(10), 7, None) == [7, 8, 9]\n"
+            "assert itertools.islice(range(5), None, 4, 2) == [0, 2]\n"
+            "assert itertools.repeat('x', 3) == ['x', 'x', 'x']\n"
+            "assert itertools.repeat(1, 0) == []\n"
+            "assert itertools.product([1, 2], ['a', 'b']) == [(1, 'a'), (1, 'b'), (2, 'a'), (2, 'b')]\n"
+            "assert itertools.product([1, 2], []) == []\n"
+            "print('COL_ITER_OK', sys.argv)\n",
+        )
+        shell_run(vm, "cd /proj", next_prompt="vibeOS /proj> ")
+        out = shell_run(vm, "python -m col_iter um dois", prompt="vibeOS /proj> ", timeout=30)
+        check(
+            "python -m col_iter testa collections, itertools e sys.argv",
+            "COL_ITER_OK ['col_iter.py', 'um', 'dois']\n" == out,
+            out,
+        )
+        shell_run(vm, "cd /", next_prompt=PROMPT)
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:
@@ -683,6 +732,45 @@ def server(qemu: str, image: str) -> None:
         finally:
             local.shutdown()
             local.server_close()
+
+        # python -m http.server 8000 --once dentro de /exemplos
+        with open("programs/exemplos/dados.txt", "rb") as f:
+            expected_dados = f.read()
+        vm.run("examples")
+        shell_run(vm, "cd /exemplos", next_prompt="vibeOS /exemplos> ")
+        vm.send("python -m http.server 8000 --once\r")
+        vm.until("Serving HTTP on 0.0.0.0 port 8000 ...\n", timeout=30)
+        question = vm.until("ao? ", timeout=10)
+        check(
+            "http.server pergunta permissao para porta 8000",
+            "quer atender quem ligar para a porta 8000." in question,
+            question,
+        )
+        vm.send("s")
+
+        status = None
+        body = b""
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{door}/dados.txt", timeout=10) as resp:
+                    status = resp.status
+                    body = resp.read()
+                break
+            except (ConnectionResetError, urllib.error.URLError):
+                time.sleep(0.05)
+        check(
+            "http.server GET /dados.txt devolve 200",
+            status == 200,
+            f"status={status!r}, body={body!r}",
+        )
+        check(
+            "http.server GET /dados.txt devolve conteudo exato com Almoço;18.50",
+            body == expected_dados and "Almoço;18.50" in body.decode("utf-8"),
+            body,
+        )
+        vm.until("vibeOS /exemplos> ", timeout=15)
+        check("python -m http.server --once termina e devolve o prompt", True)
+        shell_run(vm, "cd /", next_prompt=PROMPT)
 
 
 def editor(qemu: str, image: str) -> None:

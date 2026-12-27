@@ -9,9 +9,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use crate::eval::{
-    as_float, as_int_or_bool, dict_set, err, expect_arity, format_float_py, maths, no_kwargs,
-    BuiltinFn, EvalResult, Host, Interpreter, ModuleObj, RuntimeError, Scope, Signal, UiEvent,
-    Value, WindowObj,
+    as_float, as_int_or_bool, compare_values, dict_set, ensure_hashable, err, expect_arity,
+    format_float_py, maths, no_kwargs, values_equal, BuiltinFn, EvalResult, Host, Interpreter,
+    ModuleObj, RuntimeError, Scope, Signal, UiEvent, Value, WindowObj,
 };
 
 const MAX_JSON_DEPTH: usize = 64;
@@ -72,6 +72,14 @@ pub enum StdlibFn {
     VibeosMemory,
     VibeosClipboard,
     VibeosCopy,
+    // collections
+    CollectionsCounter,
+    CollectionsMostCommon,
+    // itertools
+    ItertoolsChain,
+    ItertoolsIslice,
+    ItertoolsRepeat,
+    ItertoolsProduct,
 }
 
 impl StdlibFn {
@@ -116,6 +124,12 @@ impl StdlibFn {
             StdlibFn::VibeosMemory => "memory",
             StdlibFn::VibeosClipboard => "clipboard",
             StdlibFn::VibeosCopy => "copy",
+            StdlibFn::CollectionsCounter => "Counter",
+            StdlibFn::CollectionsMostCommon => "most_common",
+            StdlibFn::ItertoolsChain => "chain",
+            StdlibFn::ItertoolsIslice => "islice",
+            StdlibFn::ItertoolsRepeat => "repeat",
+            StdlibFn::ItertoolsProduct => "product",
         }
     }
 }
@@ -195,6 +209,16 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
                 s.set_local("memory", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosMemory)));
                 s.set_local("clipboard", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosClipboard)));
                 s.set_local("copy", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::VibeosCopy)));
+            }
+            "collections" => {
+                s.set_local("Counter", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::CollectionsCounter)));
+                s.set_local("most_common", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::CollectionsMostCommon)));
+            }
+            "itertools" => {
+                s.set_local("chain", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsChain)));
+                s.set_local("islice", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsIslice)));
+                s.set_local("repeat", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsRepeat)));
+                s.set_local("product", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::ItertoolsProduct)));
             }
             _ => return None,
         }
@@ -642,7 +666,188 @@ pub fn call_stdlib(
             host.clipboard_set(text);
             Ok(Value::None)
         }
+        StdlibFn::CollectionsCounter => {
+            no_kwargs("Counter", &kwargs, path, line)?;
+            expect_arity("Counter", &args, 0, 1, path, line)?;
+            let mut entries: Vec<(Value, Value)> = Vec::new();
+            match args.first() {
+                None | Some(Value::None) => {}
+                Some(Value::Dict(d)) => {
+                    for (k, v) in d.borrow().iter() {
+                        ensure_hashable(k, path, line)?;
+                        dict_set(&mut entries, k.clone(), v.clone());
+                    }
+                }
+                Some(iterable) => {
+                    let items = interp.to_iter_vec(iterable, host, line)?;
+                    for item in items {
+                        ensure_hashable(&item, path, line)?;
+                        if let Some((_, count)) = entries.iter_mut().find(|(k, _)| values_equal(k, &item)) {
+                            let cur = as_int_or_bool(count).ok_or_else(|| {
+                                err(path, line, "TypeError", "Counter count must be an integer")
+                            })?;
+                            *count = Value::Int(cur + 1);
+                        } else {
+                            entries.push((item, Value::Int(1)));
+                        }
+                    }
+                }
+            }
+            Ok(Value::Dict(Rc::new(RefCell::new(entries))))
+        }
+        StdlibFn::CollectionsMostCommon => {
+            no_kwargs("most_common", &kwargs, path, line)?;
+            expect_arity("most_common", &args, 1, 2, path, line)?;
+            let Value::Dict(d) = &args[0] else {
+                return Err(err(
+                    path,
+                    line,
+                    "TypeError",
+                    format!("most_common() argument must be dict, not {}", args[0].type_name()),
+                ));
+            };
+            let limit = match args.get(1) {
+                None | Some(Value::None) => None,
+                Some(v) => Some(need_int("most_common", v, path, line)?),
+            };
+            let mut entries = d.borrow().clone();
+            let mut cmp_err: Option<Signal> = None;
+            entries.sort_by(|a, b| {
+                if cmp_err.is_some() {
+                    return core::cmp::Ordering::Equal;
+                }
+                match compare_values(&b.1, &a.1, path, line) {
+                    Ok(Some(ord)) => ord,
+                    Ok(None) => core::cmp::Ordering::Equal,
+                    Err(s) => {
+                        cmp_err = Some(s);
+                        core::cmp::Ordering::Equal
+                    }
+                }
+            });
+            if let Some(s) = cmp_err {
+                return Err(s);
+            }
+            if let Some(n) = limit {
+                let keep = if n <= 0 {
+                    0
+                } else {
+                    usize::try_from(n).unwrap_or(entries.len()).min(entries.len())
+                };
+                entries.truncate(keep);
+            }
+            let out = entries
+                .into_iter()
+                .map(|(k, v)| Value::Tuple(vec![k, v]))
+                .collect();
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        StdlibFn::ItertoolsChain => {
+            no_kwargs("chain", &kwargs, path, line)?;
+            let mut out = Vec::new();
+            for arg in &args {
+                out.extend(interp.to_iter_vec(arg, host, line)?);
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        StdlibFn::ItertoolsIslice => {
+            no_kwargs("islice", &kwargs, path, line)?;
+            expect_arity("islice", &args, 2, 4, path, line)?;
+            let (start, stop, step) = if args.len() == 2 {
+                (0usize, opt_nonneg_usize("islice", &args[1], path, line)?, 1usize)
+            } else {
+                let s = opt_nonneg_usize("islice", &args[1], path, line)?.unwrap_or(0);
+                let e = opt_nonneg_usize("islice", &args[2], path, line)?;
+                let st = match args.get(3) {
+                    None | Some(Value::None) => 1usize,
+                    Some(v) => {
+                        let raw = need_int("islice", v, path, line)?;
+                        if raw <= 0 {
+                            return Err(err(
+                                path,
+                                line,
+                                "ValueError",
+                                "Step for islice() must be a positive integer or None.",
+                            ));
+                        }
+                        usize::try_from(raw).map_err(|_| {
+                            err(path, line, "ValueError", "Step for islice() out of range.")
+                        })?
+                    }
+                };
+                (s, e, st)
+            };
+            let items = interp.to_iter_vec(&args[0], host, line)?;
+            let end = stop.map_or(items.len(), |s| s.min(items.len()));
+            let mut out = Vec::new();
+            let mut i = start;
+            while i < end {
+                out.push(items[i].clone());
+                match i.checked_add(step) {
+                    Some(next) => i = next,
+                    None => break,
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        StdlibFn::ItertoolsRepeat => {
+            no_kwargs("repeat", &kwargs, path, line)?;
+            expect_arity("repeat", &args, 2, 2, path, line)?;
+            let n = need_int("repeat", &args[1], path, line)?;
+            let out = if n <= 0 {
+                Vec::new()
+            } else {
+                let count = usize::try_from(n).map_err(|_| {
+                    err(path, line, "OverflowError", "repeat() count out of range")
+                })?;
+                vec![args[0].clone(); count]
+            };
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        StdlibFn::ItertoolsProduct => {
+            no_kwargs("product", &kwargs, path, line)?;
+            let mut pools = Vec::with_capacity(args.len());
+            for arg in &args {
+                pools.push(interp.to_iter_vec(arg, host, line)?);
+            }
+            let mut result: Vec<Vec<Value>> = vec![Vec::new()];
+            for pool in pools {
+                if pool.is_empty() {
+                    result.clear();
+                    break;
+                }
+                let mut next = Vec::with_capacity(result.len().saturating_mul(pool.len()));
+                for prefix in &result {
+                    for item in &pool {
+                        let mut row = prefix.clone();
+                        row.push(item.clone());
+                        next.push(row);
+                    }
+                }
+                result = next;
+            }
+            let out = result.into_iter().map(Value::Tuple).collect();
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
     }
+}
+
+fn opt_nonneg_usize(fn_name: &str, v: &Value, path: &str, line: usize) -> EvalResult<Option<usize>> {
+    if matches!(v, Value::None) {
+        return Ok(None);
+    }
+    let n = need_int(fn_name, v, path, line)?;
+    if n < 0 {
+        return Err(err(
+            path,
+            line,
+            "ValueError",
+            "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
+        ));
+    }
+    usize::try_from(n)
+        .map(Some)
+        .map_err(|_| err(path, line, "ValueError", "Indices for islice() out of range."))
 }
 
 fn date_dict(host: &mut dyn Host) -> Value {
@@ -1844,6 +2049,242 @@ fn parse_request_line(raw: &[u8]) -> Option<(String, String)> {
     Some((method.to_string(), path.to_string()))
 }
 
+fn read_http_head(host: &mut dyn Host, conn: u64) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !data.windows(4).any(|w| w == b"\r\n\r\n")
+        && !data.windows(2).any(|w| w == b"\n\n")
+        && data.len() < MAX_HTTP_HEADER_BYTES
+    {
+        match host.net_read(conn, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    }
+    data
+}
+
+fn write_http_response(
+    host: &mut dyn Host,
+    conn: u64,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    head_only: bool,
+) {
+    let reason = status_reason(status);
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = host.net_write(conn, head.as_bytes()).and_then(|()| {
+        if head_only || body.is_empty() {
+            Ok(())
+        } else {
+            host.net_write(conn, body)
+        }
+    });
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = (bytes.get(i + 1).copied()? as char).to_digit(16)?;
+            let lo = (bytes.get(i + 2).copied()? as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_safe_http_path(path: &str) -> bool {
+    !path.contains('\\')
+        && !path.contains('\0')
+        && !path.split('/').any(|seg| seg == "..")
+}
+
+fn content_type_for_path(path: &str) -> &'static str {
+    let name = match path.rfind('/') {
+        Some(i) => &path[i + 1..],
+        None => path,
+    };
+    let ext = match name.rfind('.') {
+        Some(i) => &name[i + 1..],
+        None => return "application/octet-stream",
+    };
+    if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+        "text/html; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("css") {
+        "text/css; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") {
+        "application/javascript; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("json") {
+        "application/json; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("txt")
+        || ext.eq_ignore_ascii_case("md")
+        || ext.eq_ignore_ascii_case("csv")
+        || ext.eq_ignore_ascii_case("py")
+    {
+        "text/plain; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("svg") {
+        "image/svg+xml"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        "image/jpeg"
+    } else if ext.eq_ignore_ascii_case("gif") {
+        "image/gif"
+    } else if ext.eq_ignore_ascii_case("webp") {
+        "image/webp"
+    } else if ext.eq_ignore_ascii_case("woff2") {
+        "font/woff2"
+    } else if ext.eq_ignore_ascii_case("pdf") {
+        "application/pdf"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+pub fn run_http_server(host: &mut dyn Host, port: u16, once: bool) -> Result<(), String> {
+    host.write(&format!("Serving HTTP on 0.0.0.0 port {port} ...\n"));
+    host.net_listen(port)
+        .map_err(|e| format!("cannot listen on port {port}: {e}"))?;
+
+    loop {
+        let Some(conn) = host.net_accept(HTTP_ACCEPT_TIMEOUT_MS) else {
+            continue;
+        };
+        let data = read_http_head(host, conn);
+        let Some((method, raw_path)) = parse_request_line(&data) else {
+            host.net_close(conn);
+            continue;
+        };
+        let head_only = match method.as_str() {
+            "GET" => false,
+            "HEAD" => true,
+            _ => {
+                write_http_response(
+                    host,
+                    conn,
+                    405,
+                    "text/plain; charset=utf-8",
+                    b"405 Method Not Allowed\n",
+                    false,
+                );
+                host.net_close(conn);
+                if once {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let clean = raw_path.split(['?', '#']).next().unwrap_or("/");
+        if !is_safe_http_path(clean) {
+            write_http_response(
+                host,
+                conn,
+                403,
+                "text/plain; charset=utf-8",
+                b"403 Forbidden\n",
+                head_only,
+            );
+        } else if let Some(decoded) = percent_decode(clean) {
+            if !is_safe_http_path(&decoded) {
+                write_http_response(
+                    host,
+                    conn,
+                    403,
+                    "text/plain; charset=utf-8",
+                    b"403 Forbidden\n",
+                    head_only,
+                );
+            } else {
+                let rel = decoded.trim_start_matches('/');
+                if rel.is_empty() {
+                    match host.read_file("index.html") {
+                        Ok(bytes) => write_http_response(
+                            host,
+                            conn,
+                            200,
+                            "text/html; charset=utf-8",
+                            &bytes,
+                            head_only,
+                        ),
+                        Err(_) => {
+                            let html = format!(
+                                "<!doctype html><html><head><meta charset=\"utf-8\"><title>vibeOS HTTP Server</title></head><body><h1>Serving HTTP on 0.0.0.0 port {port}</h1><p>No index.html found in the current directory.</p></body></html>\n"
+                            );
+                            write_http_response(
+                                host,
+                                conn,
+                                200,
+                                "text/html; charset=utf-8",
+                                html.as_bytes(),
+                                head_only,
+                            );
+                        }
+                    }
+                } else {
+                    let target = if rel.ends_with('/') {
+                        format!("{rel}index.html")
+                    } else {
+                        rel.to_string()
+                    };
+                    match host.read_file(&target) {
+                        Ok(bytes) => write_http_response(
+                            host,
+                            conn,
+                            200,
+                            content_type_for_path(&target),
+                            &bytes,
+                            head_only,
+                        ),
+                        Err(e) if e == "Permission denied" => write_http_response(
+                            host,
+                            conn,
+                            403,
+                            "text/plain; charset=utf-8",
+                            b"403 Forbidden\n",
+                            head_only,
+                        ),
+                        Err(_) => write_http_response(
+                            host,
+                            conn,
+                            404,
+                            "text/plain; charset=utf-8",
+                            b"404 Not Found\n",
+                            head_only,
+                        ),
+                    }
+                }
+            }
+        } else {
+            write_http_response(
+                host,
+                conn,
+                400,
+                "text/plain; charset=utf-8",
+                b"400 Bad Request\n",
+                head_only,
+            );
+        }
+
+        host.net_close(conn);
+        if once {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn http_serve(
     interp: &mut Interpreter,
     args: Vec<Value>,
@@ -1923,17 +2364,7 @@ fn http_serve(
         let Some(conn) = host.net_accept(HTTP_ACCEPT_TIMEOUT_MS) else {
             continue;
         };
-        let mut data = Vec::new();
-        let mut buf = [0u8; 1024];
-        while !data.windows(4).any(|w| w == b"\r\n\r\n")
-            && !data.windows(2).any(|w| w == b"\n\n")
-            && data.len() < MAX_HTTP_HEADER_BYTES
-        {
-            match host.net_read(conn, &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => data.extend_from_slice(&buf[..n]),
-            }
-        }
+        let data = read_http_head(host, conn);
         let Some((method, req_path)) = parse_request_line(&data) else {
             host.net_close(conn);
             continue;
@@ -2004,12 +2435,7 @@ fn http_serve(
                 ));
             }
         };
-        let reason = status_reason(status);
-        let head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        let _ = host.net_write(conn, head.as_bytes()).and_then(|()| host.net_write(conn, body.as_bytes()));
+        write_http_response(host, conn, status, &content_type, body.as_bytes(), false);
         host.net_close(conn);
         served += 1;
         if max_requests > 0 && served >= max_requests {
