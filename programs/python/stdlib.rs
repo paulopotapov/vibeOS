@@ -57,6 +57,9 @@ pub enum StdlibFn {
     HttpServe,
     HttpGet,
     HttpPost,
+    HttpJsonResponse,
+    HttpHtmlResponse,
+    HttpParseQuery,
     // random
     RandomRandom,
     RandomRandint,
@@ -129,6 +132,9 @@ impl StdlibFn {
             StdlibFn::HttpServe => "serve",
             StdlibFn::HttpGet => "get",
             StdlibFn::HttpPost => "post",
+            StdlibFn::HttpJsonResponse => "json_response",
+            StdlibFn::HttpHtmlResponse => "html_response",
+            StdlibFn::HttpParseQuery => "parse_query",
             StdlibFn::RandomRandom => "random",
             StdlibFn::RandomRandint => "randint",
             StdlibFn::RandomChoice => "choice",
@@ -218,6 +224,18 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
                 s.set_local("serve", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpServe)));
                 s.set_local("get", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpGet)));
                 s.set_local("post", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpPost)));
+                s.set_local(
+                    "json_response",
+                    Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpJsonResponse)),
+                );
+                s.set_local(
+                    "html_response",
+                    Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpHtmlResponse)),
+                );
+                s.set_local(
+                    "parse_query",
+                    Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpParseQuery)),
+                );
             }
             "random" => {
                 s.set_local("random", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::RandomRandom)));
@@ -591,6 +609,9 @@ pub fn call_stdlib(
         StdlibFn::HttpServe => http_serve(interp, args, kwargs, host, line),
         StdlibFn::HttpGet => http_get(interp, args, kwargs, host, line),
         StdlibFn::HttpPost => http_post(interp, args, kwargs, host, line),
+        StdlibFn::HttpJsonResponse => http_json_response(interp, args, kwargs, line),
+        StdlibFn::HttpHtmlResponse => http_html_response(interp, args, kwargs, line),
+        StdlibFn::HttpParseQuery => http_parse_query(interp, args, kwargs, line),
         StdlibFn::RandomRandom => {
             no_kwargs("random", &kwargs, path, line)?;
             expect_arity("random", &args, 0, 0, path, line)?;
@@ -2403,6 +2424,200 @@ pub fn run_http_server(host: &mut dyn Host, port: u16, once: bool) -> Result<(),
     Ok(())
 }
 
+fn parse_content_length(headers: &[u8]) -> Option<usize> {
+    let text = core::str::from_utf8(headers).ok()?;
+    for hline in text.lines().skip(1) {
+        let hline = hline.trim_end_matches('\r');
+        if let Some((k, v)) = hline.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                return v.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    None
+}
+
+fn read_http_request(host: &mut dyn Host, conn: u64) -> Option<(String, String, String)> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut header_end: Option<(usize, usize)> = None;
+    let mut content_length: Option<usize> = None;
+
+    loop {
+        match host.net_read(conn, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some((hend, bstart)) = find_header_end(&raw) {
+                        if hend > MAX_HTTP_HEADER_BYTES {
+                            return None;
+                        }
+                        header_end = Some((hend, bstart));
+                        content_length = parse_content_length(&raw[..hend]);
+                        match content_length {
+                            Some(cl) if cl > MAX_HTTP_BODY_BYTES => return None,
+                            Some(0) | None => break,
+                            Some(_) => {}
+                        }
+                    } else if raw.len() >= MAX_HTTP_HEADER_BYTES {
+                        return None;
+                    }
+                }
+                if let (Some((_, bstart)), Some(cl)) = (header_end, content_length) {
+                    if raw.len().saturating_sub(bstart) >= cl {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let (hend, bstart) = header_end?;
+    let (method, req_path) = parse_request_line(&raw[..hend])?;
+    let body = match content_length {
+        Some(cl) if cl > 0 => {
+            let raw_body = &raw[bstart..];
+            let end = cl.min(raw_body.len());
+            String::from_utf8_lossy(&raw_body[..end]).into_owned()
+        }
+        _ => String::new(),
+    };
+    Some((method, req_path, body))
+}
+
+fn handler_accepts_body(handler: &Value) -> bool {
+    match handler {
+        Value::Function(func) => func.params.len() >= 3,
+        Value::BoundMethod { func, .. } => func.params.len().saturating_sub(1) >= 3,
+        Value::Class(cls) => match cls.lookup("__init__") {
+            Some(Value::Function(func)) => func.params.len().saturating_sub(1) >= 3,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn parse_http_status_arg(
+    fn_name: &str,
+    args: &[Value],
+    kwargs: Vec<(String, Value)>,
+    err_path: &str,
+    line: usize,
+) -> EvalResult<i64> {
+    let mut status_kw: Option<Value> = None;
+    for (k, v) in kwargs {
+        if k == "status" {
+            status_kw = Some(v);
+        } else {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                format!("'{k}' is an invalid keyword argument for {fn_name}()"),
+            ));
+        }
+    }
+    expect_arity(fn_name, args, 1, 2, err_path, line)?;
+    let status_val = match (args.get(1), status_kw) {
+        (Some(_), Some(_)) => {
+            return Err(err(
+                err_path,
+                line,
+                "TypeError",
+                format!("{fn_name}() got multiple values for argument 'status'"),
+            ));
+        }
+        (Some(v), None) => Some(v.clone()),
+        (None, Some(v)) => Some(v),
+        (None, None) => None,
+    };
+    match status_val {
+        None => Ok(200),
+        Some(v) => {
+            let n = as_int_or_bool(&v).ok_or_else(|| {
+                err(err_path, line, "TypeError", "HTTP status code must be an integer")
+            })?;
+            if !(100..=599).contains(&n) {
+                return Err(err(
+                    err_path,
+                    line,
+                    "ValueError",
+                    "HTTP status code must be between 100 and 599",
+                ));
+            }
+            Ok(n)
+        }
+    }
+}
+
+fn http_json_response(
+    interp: &Interpreter,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    line: usize,
+) -> EvalResult<Value> {
+    let err_path = interp.current_path();
+    let status = parse_http_status_arg("json_response", &args, kwargs, err_path, line)?;
+    let mut out = String::new();
+    json_dumps(&args[0], &mut out, 0, err_path, line)?;
+    Ok(Value::Tuple(vec![
+        Value::Int(status),
+        Value::Str("application/json; charset=utf-8".to_string()),
+        Value::Str(out),
+    ]))
+}
+
+fn http_html_response(
+    interp: &Interpreter,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    line: usize,
+) -> EvalResult<Value> {
+    let err_path = interp.current_path();
+    let status = parse_http_status_arg("html_response", &args, kwargs, err_path, line)?;
+    let html = need_str("html_response", &args[0], err_path, line)?;
+    Ok(Value::Tuple(vec![
+        Value::Int(status),
+        Value::Str("text/html; charset=utf-8".to_string()),
+        Value::Str(html.to_string()),
+    ]))
+}
+
+fn http_parse_query(
+    interp: &Interpreter,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    line: usize,
+) -> EvalResult<Value> {
+    let err_path = interp.current_path();
+    no_kwargs("parse_query", &kwargs, err_path, line)?;
+    expect_arity("parse_query", &args, 1, 1, err_path, line)?;
+    let raw = need_str("parse_query", &args[0], err_path, line)?;
+    let without_frag = raw.split('#').next().unwrap_or("");
+    let query = match without_frag.split_once('?') {
+        Some((_, q)) => q,
+        None => "",
+    };
+    let mut entries: Vec<(Value, Value)> = Vec::new();
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (raw_k, raw_v) = match part.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (part, ""),
+        };
+        if raw_k.is_empty() {
+            continue;
+        }
+        let key = url_unquote(raw_k);
+        let val = url_unquote(raw_v);
+        dict_set(&mut entries, Value::Str(key), Value::Str(val));
+    }
+    Ok(Value::Dict(Rc::new(RefCell::new(entries))))
+}
+
 fn http_serve(
     interp: &mut Interpreter,
     args: Vec<Value>,
@@ -2477,19 +2692,24 @@ fn http_serve(
     host.net_listen(port_i as u16)
         .map_err(|e| err(&err_path, line, "OSError", format!("cannot listen on port {port_i}: {e}")))?;
 
+    let accepts_body = handler_accepts_body(&handler);
     let mut served = 0usize;
     loop {
         let Some(conn) = host.net_accept(HTTP_ACCEPT_TIMEOUT_MS) else {
             continue;
         };
-        let data = read_http_head(host, conn);
-        let Some((method, req_path)) = parse_request_line(&data) else {
+        let Some((method, req_path, req_body)) = read_http_request(host, conn) else {
             host.net_close(conn);
             continue;
         };
+        let call_args = if accepts_body {
+            vec![Value::Str(method), Value::Str(req_path), Value::Str(req_body)]
+        } else {
+            vec![Value::Str(method), Value::Str(req_path)]
+        };
         let resp_val = match interp.call_value(
             handler.clone(),
-            vec![Value::Str(method), Value::Str(req_path)],
+            call_args,
             Vec::new(),
             host,
             line,

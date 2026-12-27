@@ -8,7 +8,7 @@ use super::field::{Answer, Field};
 use super::{draw_button, draw_status, STATUS};
 use crate::calendar::{Date, ZONES};
 use crate::canvas::{Canvas, Rect, Style};
-use crate::desktop::{self, theme, Event, Window};
+use crate::desktop::{self, theme, Event, ThemeMode, Window};
 use crate::keyboard::Layout;
 use crate::keys::Key;
 use crate::wallpaper::{self, SCENES};
@@ -17,6 +17,7 @@ use crate::{clock, files, network, permissions, settings, sound};
 const LEFT: i32 = 150;
 const ROW: i32 = 26;
 const LIST: i32 = 354;
+const THEME_ROW_H: i32 = 40;
 
 enum Asking {
     Picture,
@@ -34,6 +35,9 @@ enum Part {
     Zone,
     Dns,
     Forget(usize),
+    Dark,
+    Light,
+    Contrast,
 }
 
 struct State {
@@ -57,12 +61,17 @@ pub fn draw_icon(canvas: &mut Canvas, area: Rect) {
 
 impl State {
     fn rows(&self, bounds: Rect) -> usize {
-        ((bounds.h - STATUS - LIST - 6) / ROW).max(1) as usize
+        ((bounds.h - STATUS - THEME_ROW_H - LIST - 6) / ROW).max(1) as usize
+    }
+
+    fn theme_y(bounds: Rect) -> i32 {
+        bounds.h - STATUS - 38
     }
 
     /// Tudo em que se pode carregar.
     fn parts(&self, bounds: Rect) -> Vec<(Rect, Part)> {
         let mut parts: Vec<(Rect, Part)> = (0..SCENES.len()).map(|index| (Rect::new(16 + index as i32 * 90, 42, 80, 50), Part::Scene(index))).collect();
+        let theme_y = Self::theme_y(bounds);
         parts.extend([
             (Rect::new(LEFT, 128, 170, 28), Part::Picture),
             (Rect::new(LEFT, 168, 220, 28), Part::Volume),
@@ -71,6 +80,9 @@ impl State {
             (Rect::new(LEFT + 120, 208, 110, 28), Part::American),
             (Rect::new(LEFT, 248, 170, 28), Part::Zone),
             (Rect::new(LEFT, 288, 170, 28), Part::Dns),
+            (Rect::new(LEFT, theme_y, 100, 28), Part::Dark),
+            (Rect::new(LEFT + 110, theme_y, 100, 28), Part::Light),
+            (Rect::new(LEFT + 220, theme_y, 110, 28), Part::Contrast),
         ]);
         let shown = self.rights.len().saturating_sub(self.top).min(self.rows(bounds));
         parts.extend((0..shown).map(|row| (Rect::new(bounds.w - 104, LIST + row as i32 * ROW, 88, ROW - 4), Part::Forget(self.top + row))));
@@ -84,12 +96,13 @@ impl State {
             let canvas = &mut window.canvas;
             canvas.fill(bounds, theme::WINDOW);
             let dim = Style::new(16, theme::DIM);
-            for (y, name) in [(14, "Fundo"), (174, "Som"), (214, "Teclado"), (254, "Hora"), (294, "Nomes da rede")] {
+            for (y, name) in [(14, "Fundo"), (174, "Som"), (214, "Teclado"), (254, "Hora"), (294, "Nomes da rede"), (Self::theme_y(bounds) + 6, "Tema")] {
                 canvas.text(&mut glyphs, 16, y, name, Style::new(16, theme::TEXT).bold());
             }
             canvas.text(&mut glyphs, 16, LIST - 24, "O que cada programa pode fazer sem perguntar", Style::new(16, theme::TEXT).bold());
             let (volume, muted) = sound::volume();
             let american = desktop::layout() == Layout::American;
+            let mode = desktop::theme_mode();
             for (area, part) in self.parts(bounds) {
                 match part {
                     Part::Scene(index) => {
@@ -134,6 +147,9 @@ impl State {
                         canvas.text(&mut glyphs, 16, area.y + 3, &line, dim);
                         draw_button(canvas, &mut glyphs, area, "Esquecer", theme::BUTTON, false, 16);
                     }
+                    Part::Dark => draw_button(canvas, &mut glyphs, area, "Escuro", if mode == ThemeMode::Dark { theme::ACCENT } else { theme::BUTTON }, false, 16),
+                    Part::Light => draw_button(canvas, &mut glyphs, area, "Claro", if mode == ThemeMode::Light { theme::ACCENT } else { theme::BUTTON }, false, 16),
+                    Part::Contrast => draw_button(canvas, &mut glyphs, area, "Contraste", if mode == ThemeMode::HighContrast { theme::ACCENT } else { theme::BUTTON }, false, 16),
                 }
             }
             if self.rights.is_empty() {
@@ -186,6 +202,15 @@ impl State {
                     self.message = Some((files::explain(error).to_string(), true));
                 }
             }
+            Part::Dark | Part::Light | Part::Contrast => {
+                let name = match part {
+                    Part::Light => "claro",
+                    Part::Contrast => "contraste",
+                    _ => "escuro",
+                };
+                desktop::set_theme(name);
+                self.save("tema", name);
+            }
         }
     }
 
@@ -208,7 +233,7 @@ impl State {
 }
 
 pub extern "C" fn run(_: usize) {
-    let Some(mut window) = Window::open("Definições", 564, 520) else { return };
+    let Some(mut window) = Window::open("Definições", 564, 560) else { return };
     let small = |scene: &wallpaper::Scene| {
         let mut canvas = Canvas::new(80, 50);
         scene.paint(&mut canvas, Rect::new(0, 0, 80, 50));

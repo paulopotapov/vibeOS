@@ -226,9 +226,10 @@ def terminal(qemu: str, image: str) -> None:
         check("/proj/saida_dir criada via os.mkdir", "saida_dir" in listing, listing)
         shell_run(vm, "cd /", next_prompt=PROMPT)
 
-        # 7. Exemplo /exemplos/servidor.py instalado por `examples`
+        # 7. Exemplos /exemplos/servidor.py e /exemplos/webapp.py instalados por `examples`
         ex_list = vm.run("ls /exemplos")
         check("/exemplos/servidor.py instalado por examples", "servidor.py" in ex_list, ex_list)
+        check("/exemplos/webapp.py instalado por examples", "webapp.py" in ex_list, ex_list)
 
         # 8. Classes, heranca, __init__, metodos, atribuicao de atributos, isinstance e __str__
         write_py(
@@ -711,6 +712,40 @@ def terminal(qemu: str, image: str) -> None:
             out,
         )
 
+        # 17. Helpers HTTP: parse_query, json_response e html_response
+        write_py(
+            vm,
+            "/proj/http_helpers.py",
+            "import http, json\n"
+            "\n"
+            'q = http.parse_query("/api?a=1&b=ola%20mundo#topo")\n'
+            'assert q == {"a": "1", "b": "ola mundo"}\n'
+            'assert http.parse_query("/api") == {}\n'
+            'assert http.parse_query("/api?flag&x=1=2&&=skip") == {"flag": "", "x": "1=2"}\n'
+            'jr = http.json_response({"ok": True, "n": 3})\n'
+            'assert jr[0] == 200 and jr[1] == "application/json; charset=utf-8"\n'
+            'assert json.loads(jr[2]) == {"ok": True, "n": 3}\n'
+            'jr2 = http.json_response({"erro": "nao"}, status=404)\n'
+            'assert jr2[0] == 404 and json.loads(jr2[2]) == {"erro": "nao"}\n'
+            'hr = http.html_response("<h1>oi</h1>")\n'
+            'assert hr == (200, "text/html; charset=utf-8", "<h1>oi</h1>")\n'
+            'hr2 = http.html_response("<p>ok</p>", 201)\n'
+            'assert hr2 == (201, "text/html; charset=utf-8", "<p>ok</p>")\n'
+            'for bad in (99, 600):\n'
+            "    try:\n"
+            '        http.json_response({}, status=bad)\n'
+            "        assert False\n"
+            "    except ValueError:\n"
+            "        pass\n"
+            'print("HTTP_HELPERS_OK")\n',
+        )
+        out = vm.run("python /proj/http_helpers.py", timeout=30)
+        check(
+            "http_helpers.py testa http.parse_query, http.json_response e http.html_response",
+            "HTTP_HELPERS_OK\n" == out,
+            out,
+        )
+
         vm.send("python -m new cli /meu_cli\r")
         q1 = vm.until("ao? ", timeout=20)
         check(
@@ -758,9 +793,12 @@ def server(qemu: str, image: str) -> None:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         door = free.getsockname()[1]
+    with socket.socket() as free3:
+        free3.bind(("127.0.0.1", 0))
+        door3 = free3.getsockname()[1]
     extra = (
         "-netdev",
-        f"user,id=net,hostfwd=tcp:127.0.0.1:{door}-:8000",
+        f"user,id=net,hostfwd=tcp:127.0.0.1:{door}-:8000,hostfwd=tcp:127.0.0.1:{door3}-:8001",
         "-device",
         "virtio-net-device,netdev=net",
         "-global",
@@ -804,6 +842,88 @@ def server(qemu: str, image: str) -> None:
         )
         vm.until(PROMPT, timeout=15)
         check("/srv.py termina e devolve o prompt", True)
+
+        # Handler de 3 argumentos (method, path, body) com POST JSON real do host
+        write_py(
+            vm,
+            "/srv3.py",
+            "import http, json\n"
+            "\n"
+            "def handler(method, path, body):\n"
+            '    if method == "POST" and path.startswith("/api/echo"):\n'
+            "        q = http.parse_query(path)\n"
+            "        dados = json.loads(body)\n"
+            '        return http.json_response({"ok": True, "method": method, "query": q, "body": dados}, status=201)\n'
+            '    return http.html_response("<h1>oi</h1>")\n'
+            "\n"
+            'print("PRONTO3")\n'
+            "http.serve(8001, handler, max_requests=2)\n",
+        )
+        vm.send("python /srv3.py\r")
+        vm.until("PRONTO3\n", timeout=30)
+        question = vm.until("ao? ", timeout=10)
+        check(
+            "pergunta permissao para porta 8001 em /srv3.py",
+            "/srv3.py quer atender quem ligar para a porta 8001." in question,
+            question,
+        )
+        vm.send("s")
+
+        post_data = json.dumps({"msg": "ola vibeOS", "n": 7}).encode("utf-8")
+        p_status = None
+        p_ctype = ""
+        p_body = b""
+        for _ in range(50):
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{door3}/api/echo?a=1&b=ola%20mundo",
+                    data=post_data,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    p_status = resp.status
+                    p_ctype = resp.headers.get("Content-Type", "")
+                    p_body = resp.read()
+                break
+            except (ConnectionResetError, urllib.error.URLError):
+                time.sleep(0.05)
+        check(
+            "HTTP POST 3-arg devolve 201 application/json",
+            p_status == 201 and p_ctype.startswith("application/json"),
+            f"status={p_status!r}, ctype={p_ctype!r}, body={p_body!r}",
+        )
+        p_payload = json.loads(p_body.decode())
+        check(
+            "HTTP POST 3-arg recebe query e corpo JSON completos",
+            p_payload == {
+                "ok": True,
+                "method": "POST",
+                "query": {"a": "1", "b": "ola mundo"},
+                "body": {"msg": "ola vibeOS", "n": 7},
+            },
+            p_payload,
+        )
+
+        h_status = None
+        h_ctype = ""
+        h_body = b""
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{door3}/pagina", timeout=10) as resp:
+                    h_status = resp.status
+                    h_ctype = resp.headers.get("Content-Type", "")
+                    h_body = resp.read()
+                break
+            except (ConnectionResetError, urllib.error.URLError):
+                time.sleep(0.05)
+        check(
+            "HTTP GET /pagina devolve 200 text/html <h1>oi</h1>",
+            h_status == 200 and h_ctype.startswith("text/html") and h_body == b"<h1>oi</h1>",
+            f"status={h_status!r}, ctype={h_ctype!r}, body={h_body!r}",
+        )
+        vm.until(PROMPT, timeout=15)
+        check("/srv3.py termina e devolve o prompt", True)
 
         # Cliente HTTP nativo (http.get e http.post) contra servidor local no Mac.
         class LocalAPI(http.server.BaseHTTPRequestHandler):

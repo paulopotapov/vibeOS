@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use crate::abi::{WAVE_NOISE, WAVE_SINE};
 use crate::apps::{self, Pin, APPS};
@@ -40,6 +40,104 @@ pub mod theme {
     pub const GOOD: Color = 0x4fd18b;
     pub const WARNING: Color = 0xf2b84b;
     pub const BAD: Color = 0xff6b6b;
+}
+
+/// Modo visual das barras, doca e molduras das janelas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ThemeMode {
+    Dark = 0,
+    Light = 1,
+    HighContrast = 2,
+}
+
+/// Cores dinâmicas usadas para pintar o ambiente de trabalho conforme o tema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub bar: Color,
+    pub bar_text: Color,
+    pub dock: Color,
+    pub frame: Color,
+    pub paper: Color,
+    pub text: Color,
+    pub dim: Color,
+    pub accent: Color,
+}
+
+static THEME: AtomicU8 = AtomicU8::new(ThemeMode::Dark as u8);
+
+impl ThemeMode {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_lowercase().as_str() {
+            "escuro" | "dark" => Some(Self::Dark),
+            "claro" | "light" => Some(Self::Light),
+            "contraste" | "contrast" => Some(Self::HighContrast),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "escuro",
+            Self::Light => "claro",
+            Self::HighContrast => "contraste",
+        }
+    }
+}
+
+pub fn theme_mode() -> ThemeMode {
+    match THEME.load(Ordering::Relaxed) {
+        1 => ThemeMode::Light,
+        2 => ThemeMode::HighContrast,
+        _ => ThemeMode::Dark,
+    }
+}
+
+pub fn theme_name() -> &'static str {
+    theme_mode().name()
+}
+
+pub fn set_theme(name: &str) -> bool {
+    let Some(mode) = ThemeMode::from_name(name) else { return false };
+    THEME.store(mode as u8, Ordering::Relaxed);
+    with(|desktop| desktop.damage(desktop.bounds));
+    signal();
+    true
+}
+
+pub fn palette() -> Palette {
+    match theme_mode() {
+        ThemeMode::Dark => Palette {
+            bar: 0x10121c,
+            bar_text: theme::TEXT,
+            dock: 0x2b2f42,
+            frame: theme::TITLE,
+            paper: theme::PAPER,
+            text: theme::TEXT,
+            dim: theme::DIM,
+            accent: theme::ACCENT,
+        },
+        ThemeMode::Light => Palette {
+            bar: 0xe8eaf2,
+            bar_text: 0x181a24,
+            dock: 0xe2e5ef,
+            frame: 0xd8dce8,
+            paper: 0xf6f7fb,
+            text: 0x181a24,
+            dim: 0x555b70,
+            accent: 0x5b4bff,
+        },
+        ThemeMode::HighContrast => Palette {
+            bar: 0x000000,
+            bar_text: 0xffffff,
+            dock: 0x000000,
+            frame: 0x000000,
+            paper: 0x000000,
+            text: 0xffffff,
+            dim: 0xe0e0e0,
+            accent: 0xffe600,
+        },
+    }
 }
 
 const BAR: i32 = 28;
@@ -533,6 +631,9 @@ pub fn init() -> bool {
     }
     let bounds = front.bounds();
     let layout = settings::get("teclado").and_then(|name| Layout::from_name(&name)).unwrap_or(Layout::Portuguese);
+    if let Some(name) = settings::get("tema") {
+        let _ = set_theme(&name);
+    }
     *DESKTOP.lock() = Some(Desktop {
         bounds,
         windows: Vec::new(),
@@ -1574,9 +1675,16 @@ impl Desktop {
         let area = self.volume_area();
         let pill = Rect::new(area.x, 3, area.w, BAR - 6);
         let (volume, muted) = sound::volume();
-        let bg = if muted { 0x2d2228 } else { 0x222633 };
+        let colors = palette();
+        let bg = match (theme_mode(), muted) {
+            (ThemeMode::Dark, true) => 0x2d2228,
+            (ThemeMode::Dark, false) => 0x222633,
+            (ThemeMode::Light, true) => 0xeed9df,
+            (ThemeMode::Light, false) => 0xd0d5e4,
+            (ThemeMode::HighContrast, _) => 0x1a1a1a,
+        };
         front.rounded(pill, 11, bg, 255);
-        let color = if muted { theme::DIM } else { theme::TEXT };
+        let color = if muted { colors.dim } else { colors.bar_text };
         let (x, y) = (area.x + 9, area.y + BAR / 2);
         front.fill(Rect::new(x, y - 2, 4, 5), color);
         for step in 0..5 {
@@ -1606,9 +1714,17 @@ impl Desktop {
             front.circle(area.x + 11, BAR / 2, 3, theme::WARNING);
             front.text(glyphs, area.x + 19, 6, &label, Style::new(16, theme::WARNING));
         } else {
-            let bg = if self.notices_open { theme::BUTTON } else { 0x222633 };
+            let colors = palette();
+            let bg = match (theme_mode(), self.notices_open) {
+                (ThemeMode::Dark, true) => theme::BUTTON,
+                (ThemeMode::Dark, false) => 0x222633,
+                (ThemeMode::Light, true) => 0xc6ccde,
+                (ThemeMode::Light, false) => 0xd0d5e4,
+                (ThemeMode::HighContrast, true) => 0x333333,
+                (ThemeMode::HighContrast, false) => 0x1a1a1a,
+            };
             front.rounded(pill, 11, bg, 255);
-            front.centered(glyphs, pill, &label, Style::new(16, theme::DIM));
+            front.centered(glyphs, pill, &label, Style::new(16, colors.dim));
         }
     }
 
@@ -1649,21 +1765,25 @@ impl Desktop {
     }
 
     fn draw_bar(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
-        front.rounded(Rect { h: BAR, ..self.bounds }, 0, 0x10121c, 190);
-        let style = Style::new(16, theme::TEXT);
+        let colors = palette();
+        let mode = theme_mode();
+        let alpha = if mode == ThemeMode::HighContrast { 255 } else { 190 };
+        front.rounded(Rect { h: BAR, ..self.bounds }, 0, colors.bar, alpha);
+        let style = Style::new(16, colors.bar_text);
         let x = front.text(glyphs, 14, 6, "vibeOS", style.bold());
         for table in 0..TABLES {
             let Rect { x, w, .. } = self.table_button(table);
-            let (width, color) = if table == self.table { (20, theme::ACCENT) } else { (10, 0x6b7290) };
+            let inactive = if mode == ThemeMode::Dark { 0x6b7290 } else { colors.dim };
+            let (width, color) = if table == self.table { (20, colors.accent) } else { (10, inactive) };
             front.rounded(Rect::new(x + (w - width) / 2, BAR / 2 - 5, width, 10), 5, color, 255);
             // Um ponto diz que há lá janelas.
             if table != self.table && self.windows.iter().any(|window| window.table == table) {
-                front.circle(x + w / 2, BAR / 2, 2, theme::TEXT);
+                front.circle(x + w / 2, BAR / 2, 2, colors.bar_text);
             }
         }
         if let Some(window) = self.windows.last().filter(|window| window.table == self.table && !window.minimized) {
             let title: String = window.title.chars().take(54).collect();
-            front.text(glyphs, x + 18, 6, &title, Style::new(16, theme::DIM));
+            front.text(glyphs, x + 18, 6, &title, Style::new(16, colors.dim));
         }
         let usage = memory::usage();
         let right = alloc::format!("{} MiB livres   {}", (usage.capacity - usage.used) >> 20, Date(clock::local()));
@@ -1674,8 +1794,11 @@ impl Desktop {
 
     fn draw_dock(&self, front: &mut Canvas, glyphs: &mut Glyphs) {
         let dock = self.dock();
+        let colors = palette();
+        let mode = theme_mode();
         front.shadow(dock, 14, 70);
-        front.rounded(dock, 18, 0x2b2f42, 215);
+        let alpha = if mode == ThemeMode::HighContrast { 255 } else { 215 };
+        front.rounded(dock, 18, colors.dock, alpha);
         for (index, app) in APPS.iter().enumerate() {
             app.draw_icon(front, glyphs, self.dock_icon(index));
         }
@@ -1685,7 +1808,8 @@ impl Desktop {
         }
         if !self.pins.is_empty() {
             let x = self.dock_icon(APPS.len()).x - DOCK_GAP;
-            front.fill(Rect::new(x, dock.y + DOCK_GAP + 4, 1, ICON - 8), 0x555b72);
+            let divider = if mode == ThemeMode::Dark { 0x555b72 } else { colors.dim };
+            front.fill(Rect::new(x, dock.y + DOCK_GAP + 4, 1, ICON - 8), divider);
         }
         let apps = APPS.iter().map(|app| {
             let mut matching = self.windows.iter().filter(|window| window.title.starts_with(app.name));
@@ -1702,7 +1826,7 @@ impl Desktop {
         for (index, (name, is_open, is_minimized)) in apps.chain(pins).enumerate() {
             let icon = self.dock_icon(index);
             if is_open {
-                let dot = if is_minimized { theme::WARNING } else { theme::TEXT };
+                let dot = if is_minimized { theme::WARNING } else { colors.bar_text };
                 front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, dot);
             }
             if self.pointed_icon() == Some(index) && lifted.is_none() && !self.posing && self.menu.is_none() {
@@ -1734,10 +1858,11 @@ fn draw_film(front: &mut Canvas, glyphs: &mut Glyphs, area: Rect, time: u64) {
 }
 
 fn draw_label(front: &mut Canvas, glyphs: &mut Glyphs, icon: Rect, name: &str) {
-    let style = Style::new(16, theme::TEXT);
+    let colors = palette();
+    let style = Style::new(16, colors.text);
     let width = style.width(name) + 20;
     let label = Rect::new(icon.x + (ICON - width) / 2, icon.y - LABEL - 8, width, LABEL);
-    front.rounded(label, 8, 0x2b2f42, 240);
+    front.rounded(label, 8, colors.dock, 240);
     front.centered(glyphs, label, name, style);
 }
 
@@ -1748,20 +1873,33 @@ fn floating((x, y): (i32, i32), dx: i32, dy: i32) -> Rect {
 
 fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, active: bool) {
     let frame = window.frame();
+    let colors = palette();
+    let mode = theme_mode();
     front.shadow(frame, SHADOW, if active { 130 } else { 70 });
     if window.bare {
-        front.rounded(frame.grow(1), 3, 0x4a5068, 255);
+        let border = if mode == ThemeMode::Dark { 0x4a5068 } else { colors.dim };
+        front.rounded(frame.grow(1), 3, border, 255);
         front.copy_part(&window.canvas, frame.x, frame.y, frame);
         return;
     }
-    let color = if active { theme::TITLE } else { theme::TITLE_BACK };
+    let back_frame = match mode {
+        ThemeMode::Dark => theme::TITLE_BACK,
+        ThemeMode::Light => 0xe6e9f2,
+        ThemeMode::HighContrast => 0x1a1a1a,
+    };
+    let color = if active { colors.frame } else { back_frame };
     front.rounded(Rect { h: TITLE_HEIGHT + 12, ..frame }, 10, color, 255);
     let [close, zoom, minimize] = window.buttons();
-    let button = |color| if active { color } else { 0x4a4f63 };
+    let inactive_btn = match mode {
+        ThemeMode::Dark => 0x4a4f63,
+        ThemeMode::Light => 0x9aa0b4,
+        ThemeMode::HighContrast => 0x666666,
+    };
+    let button = |color| if active { color } else { inactive_btn };
     front.circle(close.x + 9, close.y + 9, 6, button(if window.closing { 0x8a2f2f } else { theme::BAD }));
     front.circle(zoom.x + 9, zoom.y + 9, 6, button(theme::GOOD));
     front.circle(minimize.x + 9, minimize.y + 9, 6, button(theme::WARNING));
-    let ink = Style::new(16, if active { theme::TEXT } else { theme::DIM });
+    let ink = Style::new(16, if active { colors.text } else { colors.dim });
     let room = Rect::new(frame.x + 78, frame.y, frame.w - 86, TITLE_HEIGHT);
     let letters = (room.w / 8).max(0) as usize;
     let title: String = window.title.chars().take(letters).collect();
@@ -1769,13 +1907,15 @@ fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, ac
     // Enquanto a app não pintar com o tamanho novo, vê-se o antigo.
     let content = window.canvas.bounds().moved(window.area.x, window.area.y);
     if content != window.area {
-        front.fill(window.area, theme::WINDOW);
+        let fill = if mode == ThemeMode::Dark { theme::WINDOW } else { colors.paper };
+        front.fill(window.area, fill);
     }
     front.copy_part(&window.canvas, window.area.x, window.area.y, window.area);
     // Três riscos no canto que se agarra para mudar o tamanho.
+    let grip = if mode == ThemeMode::Dark { 0x555b72 } else { colors.dim };
     for offset in [4, 8, 12] {
         let (right, bottom) = (window.area.right() - 3, window.area.bottom() - 3);
-        front.line((right - offset, bottom), (right, bottom - offset), 0x555b72);
+        front.line((right - offset, bottom), (right, bottom - offset), grip);
     }
 }
 

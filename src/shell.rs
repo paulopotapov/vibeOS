@@ -82,6 +82,7 @@ Sistema
   screenshot [ficheiro]  tira uma fotografia ao ecra; a tecla F12 tambem
   record [ficheiro.gif]  grava o ecra, e outra vez para parar; Shift+F12 tambem
   wallpaper <imagem>     muda o fundo; ou noite, mar, poente, floresta, grafite, aurora
+  theme [escuro|claro|contraste]  mostra ou muda o tema das barras e janelas
   keyboard <pt ou us>    lingua do teclado das janelas
   log                    ultimos acontecimentos
   sleep <ms>, echo <texto>, ticks
@@ -344,6 +345,16 @@ impl Shell {
                 let layout = Layout::from_name(argument).ok_or_else(|| invalid("usa keyboard pt ou keyboard us"))?;
                 settings::set("teclado", argument)?;
                 desktop::set_layout(layout);
+            }
+            "theme" => {
+                if argument.is_empty() {
+                    show!("{}\n", desktop::theme_name());
+                } else {
+                    if !desktop::set_theme(argument) {
+                        return Err(invalid("usa theme escuro, theme claro ou theme contraste"));
+                    }
+                    settings::set("tema", desktop::theme_name())?;
+                }
             }
             "wallpaper" => {
                 let name = if wallpaper::is_scene(argument) { argument.into() } else { self.path(argument) };
