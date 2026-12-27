@@ -61,7 +61,7 @@ macro_rules! example {
     };
 }
 
-const EXAMPLES: [(&str, &[u8]); 46] = [
+const EXAMPLES: [(&str, &[u8]); 47] = [
     example!("guia.pdf"),
     example!("linguagem.md"),
     example!("ola.vibe"),
@@ -107,6 +107,7 @@ const EXAMPLES: [(&str, &[u8]); 46] = [
     example!("explosao.png"),
     example!("relatorio.py"),
     example!("servidor.py"),
+    example!("janela.py"),
     example!("dados.txt"),
 ];
 

@@ -18,13 +18,14 @@ mod stdlib;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use eval::{Host, Interpreter};
+use eval::{Host, Interpreter, UiEvent};
 use parser::StmtKind;
-use system::{abi, Connection};
+use system::{abi, Connection, Window};
 
 struct VibeHost {
     listening_port: Option<u16>,
     conns: Vec<Option<Connection>>,
+    windows: Vec<Option<Window>>,
 }
 
 impl VibeHost {
@@ -32,6 +33,7 @@ impl VibeHost {
         Self {
             listening_port: None,
             conns: Vec::new(),
+            windows: Vec::new(),
         }
     }
 }
@@ -59,6 +61,10 @@ impl Host for VibeHost {
 
     fn sleep_ms(&mut self, ms: u64) {
         system::sleep(ms);
+    }
+
+    fn random_u64(&mut self) -> u64 {
+        system::random(u64::MAX)
     }
 
     fn make_folder(&mut self, path: &str) -> Result<(), String> {
@@ -121,6 +127,99 @@ impl Host for VibeHost {
             self.conns.push(Some(conn));
             Ok(id)
         }
+    }
+
+    fn ui_open(&mut self, title: &str, width: i32, height: i32) -> Result<u64, String> {
+        let win = Window::open(title, width, height)
+            .map_err(|code| describe_ui_error(code).to_string())?;
+        if let Some(pos) = self.windows.iter().position(Option::is_none) {
+            self.windows[pos] = Some(win);
+            Ok(pos as u64)
+        } else {
+            let id = self.windows.len() as u64;
+            self.windows.push(Some(win));
+            Ok(id)
+        }
+    }
+
+    fn ui_fill(&mut self, win: u64, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        if let Some(Some(window)) = self.windows.get(win as usize) {
+            window.fill(x, y, w, h, color);
+        }
+    }
+
+    fn ui_circle(&mut self, win: u64, x: i32, y: i32, r: i32, color: u32) {
+        if let Some(Some(window)) = self.windows.get(win as usize) {
+            window.circle(x, y, r, color);
+        }
+    }
+
+    fn ui_line(&mut self, win: u64, x1: i32, y1: i32, x2: i32, y2: i32, color: u32) {
+        if let Some(Some(window)) = self.windows.get(win as usize) {
+            window.line((x1, y1), (x2, y2), color);
+        }
+    }
+
+    fn ui_text(&mut self, win: u64, x: i32, y: i32, size: i32, color: u32, text: &str) {
+        if let Some(Some(window)) = self.windows.get(win as usize) {
+            window.text(x, y, size, color, text);
+        }
+    }
+
+    fn ui_show(&mut self, win: u64) {
+        if let Some(Some(window)) = self.windows.get(win as usize) {
+            window.show();
+        }
+    }
+
+    fn ui_wait(&mut self, win: u64, timeout_ms: u64) -> UiEvent {
+        let Some(Some(window)) = self.windows.get_mut(win as usize) else {
+            return UiEvent::Close;
+        };
+        match window.wait(timeout_ms) {
+            None => UiEvent::Timeout,
+            Some((abi::EVENT_CLOSE, _, _)) => UiEvent::Close,
+            Some((abi::EVENT_PRESS, x, y)) => UiEvent::Click { x, y },
+            Some((abi::EVENT_KEY, code, _)) => UiEvent::Key(key_name(code as u32)),
+            Some((abi::EVENT_RESIZED, width, height)) => UiEvent::Resized { width, height },
+            Some(_) => UiEvent::Timeout,
+        }
+    }
+
+    fn ui_close(&mut self, win: u64) {
+        if let Some(slot) = self.windows.get_mut(win as usize) {
+            *slot = None;
+        }
+    }
+}
+
+fn describe_ui_error(code: i64) -> &'static str {
+    match code {
+        abi::BAD_ARGUMENT => "Invalid window dimensions or arguments",
+        abi::REFUSED => "Window refused (desktop not running or window already open)",
+        _ => "Window error",
+    }
+}
+
+fn key_name(code: u32) -> String {
+    match code {
+        abi::KEY_ENTER => "Enter".to_string(),
+        abi::KEY_TAB => "Tab".to_string(),
+        abi::KEY_BACKSPACE => "Backspace".to_string(),
+        abi::KEY_DELETE => "Delete".to_string(),
+        abi::KEY_ESCAPE => "Escape".to_string(),
+        abi::KEY_UP => "Up".to_string(),
+        abi::KEY_DOWN => "Down".to_string(),
+        abi::KEY_LEFT => "Left".to_string(),
+        abi::KEY_RIGHT => "Right".to_string(),
+        abi::KEY_HOME => "Home".to_string(),
+        abi::KEY_END => "End".to_string(),
+        abi::KEY_PAGE_UP => "PageUp".to_string(),
+        abi::KEY_PAGE_DOWN => "PageDown".to_string(),
+        c if c >= abi::KEY_CTRL => char::from_u32(c - abi::KEY_CTRL)
+            .map(|ch| format!("Ctrl+{ch}"))
+            .unwrap_or_default(),
+        c => char::from_u32(c).map(|ch| ch.to_string()).unwrap_or_default(),
     }
 }
 

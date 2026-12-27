@@ -280,6 +280,51 @@ def terminal(qemu: str, image: str) -> None:
             out,
         )
 
+        # 9. Modulo random: random, randint, choice, shuffle e erros
+        write_py(
+            vm,
+            "/proj/rand_test.py",
+            "import random\n"
+            "\n"
+            "vals = [random.random() for _ in range(20)]\n"
+            "for v in vals:\n"
+            "    assert 0.0 <= v < 1.0\n"
+            "assert min(vals) != max(vals)\n"
+            "ints = [random.randint(10, 20) for _ in range(50)]\n"
+            "for n in ints:\n"
+            "    assert 10 <= n <= 20\n"
+            "assert min(ints) != max(ints)\n"
+            "assert random.randint(7, 7) == 7\n"
+            "try:\n"
+            "    random.randint(5, 1)\n"
+            "    assert False\n"
+            "except ValueError:\n"
+            "    pass\n"
+            "xs = [1, 2, 3, 4, 5]\n"
+            "t = ('a', 'b', 'c')\n"
+            "s = 'xyz'\n"
+            "assert random.choice(xs) in xs\n"
+            "assert random.choice(t) in t\n"
+            "assert random.choice(s) in s\n"
+            "try:\n"
+            "    random.choice([])\n"
+            "    assert False\n"
+            "except IndexError:\n"
+            "    pass\n"
+            "deck = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n"
+            "orig = deck[:]\n"
+            "res = random.shuffle(deck)\n"
+            "assert res is None\n"
+            "assert sorted(deck) == orig\n"
+            "print('RANDOM_OK', deck != orig)\n",
+        )
+        out = vm.run("python /proj/rand_test.py", timeout=30)
+        check(
+            "random testa random(), randint(), choice(), shuffle() e erros",
+            "RANDOM_OK True\n" == out,
+            out,
+        )
+
 
 def server(qemu: str, image: str) -> None:
     with socket.socket() as free:
@@ -460,6 +505,33 @@ def editor(qemu: str, image: str) -> None:
         eventually("Editor destaca erro Python na linha 2", lambda: line_has_error(1), timeout=8)
         check("linhas 1 e 3 nao estao marcadas como erro", line_is_clean(0) and line_is_clean(2))
         close(vm, "Editor")
+
+        # 3. Abrir /exemplos/janela.py com modulo ui nativo
+        vm.send("python /exemplos/janela.py\r")
+        vm.until("python /exemplos/janela.py\n", timeout=10)
+        eventually("janela.py abre janela nativa", lambda: corner(vm) is not None, timeout=10)
+        wx, wy = vm.window()
+
+        def has_ui_shapes() -> bool:
+            picture = vm.picture()
+            area = (wx, wy, 360, 220)
+            return (
+                picture.count(0xFF6B35, area) > 10000
+                and picture.count(0x4FD18B, area) > 4000
+                and picture.count(0x182030, area) > 20000
+            )
+
+        eventually("janela.py desenha retangulo 0xFF6B35, circulo 0x4FD18B e fundo 0x182030", has_ui_shapes, timeout=10)
+        check("ponto (300, 175) comeca no fundo 0x182030", vm.picture().at(wx + 300, wy + 175) == 0x182030)
+        vm.click(wx + 300, wy + 175)
+        eventually(
+            "clique em janela.py desenha circulo colorido",
+            lambda: vm.picture().at(wx + 300, wy + 175) != 0x182030,
+            timeout=8,
+        )
+        vm.click(wx + 18, wy - 16)
+        vm.until(PROMPT, timeout=15)
+        eventually("janela.py fecha e volta ao desktop vazio", lambda: corner(vm) is None, timeout=10)
 
 
 if __name__ == "__main__":

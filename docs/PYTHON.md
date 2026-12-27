@@ -22,6 +22,8 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
      - `sys` (`argv`, `exit`)
      - `time` (`time`, `sleep`)
      - `http` (`http.serve(port, handler, max_requests=0)`, `http.get(url)` e `http.post(url, body, content_type="application/json")` sobre sockets e TLS nativos do vibeOS)
+     - `random` (`random()`, `randint(a, b)`, `choice(seq)`, `shuffle(lst)` ligado a `system::random`)
+     - `ui` (`ui.window(title, width, height)` com `.clear()`, `.rect()`, `.circle()`, `.line()`, `.text()`, `.show()`, `.wait(ms)` e `.close()` sobre janelas nativas do vibeOS)
    - Erros de sintaxe e execução com **ficheiro e linha exatos** (`File "<ficheiro>", line <N>`) e reporte ao Editor via `system::report`.
    - Modo interativo (REPL `>>> `) quando chamado sem argumentos (`python`).
 
@@ -34,6 +36,7 @@ Avaliámos o MicroPython como ponto de partida, mas optámos por um **interpreta
 3. **Exemplos incluídos**:
    - `/exemplos/relatorio.py` + `/exemplos/dados.txt`: lê `dados.txt` na pasta do projeto, calcula total, média, mínimo e máximo, imprime o resumo e guarda `/exemplos/resultado.txt`.
    - `/exemplos/servidor.py`: servidor HTTP/API JSON nativo em ~14 linhas (`import http, json, math`) a servir `/` e `/api` na porta `8000` (acessível no Navegador do vibeOS e no Mac em `http://localhost:8000`).
+   - `/exemplos/janela.py`: app gráfica nativa interativa em ~24 linhas (`import ui, random`) que abre janela no vibeOS, desenha formas/texto e cria círculos coloridos ao clicar.
 
 4. **Teste repetível em QEMU (`tests/smoke_python.py`, `make smoke-python`)**:
    - 27 verificações automáticas: Terminal, escrita/atualização de ficheiros, `import` multi-ficheiro (`util.py` + `json` + `math` + `os` + `sys`), servidor HTTP em Python respondendo JSON real ao Mac, erros de sintaxe/execução com ficheiro e linha, interrupção `Ctrl+C`, execução no Editor (`Ctrl+R`) e destaque visual de erro na linha 2.

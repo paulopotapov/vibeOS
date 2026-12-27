@@ -10,7 +10,8 @@ use core::cell::RefCell;
 
 use crate::eval::{
     as_float, as_int_or_bool, dict_set, err, expect_arity, format_float_py, maths, no_kwargs,
-    BuiltinFn, EvalResult, Host, Interpreter, ModuleObj, RuntimeError, Scope, Signal, Value,
+    BuiltinFn, EvalResult, Host, Interpreter, ModuleObj, RuntimeError, Scope, Signal, UiEvent,
+    Value, WindowObj,
 };
 
 const MAX_JSON_DEPTH: usize = 64;
@@ -44,6 +45,13 @@ pub enum StdlibFn {
     HttpServe,
     HttpGet,
     HttpPost,
+    // random
+    RandomRandom,
+    RandomRandint,
+    RandomChoice,
+    RandomShuffle,
+    // ui
+    UiWindow,
 }
 
 impl StdlibFn {
@@ -67,6 +75,11 @@ impl StdlibFn {
             StdlibFn::HttpServe => "serve",
             StdlibFn::HttpGet => "get",
             StdlibFn::HttpPost => "post",
+            StdlibFn::RandomRandom => "random",
+            StdlibFn::RandomRandint => "randint",
+            StdlibFn::RandomChoice => "choice",
+            StdlibFn::RandomShuffle => "shuffle",
+            StdlibFn::UiWindow => "window",
         }
     }
 }
@@ -113,6 +126,15 @@ pub fn build_builtin_module(name: &str, argv: &Rc<RefCell<Vec<Value>>>) -> Optio
                 s.set_local("serve", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpServe)));
                 s.set_local("get", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpGet)));
                 s.set_local("post", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::HttpPost)));
+            }
+            "random" => {
+                s.set_local("random", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::RandomRandom)));
+                s.set_local("randint", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::RandomRandint)));
+                s.set_local("choice", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::RandomChoice)));
+                s.set_local("shuffle", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::RandomShuffle)));
+            }
+            "ui" => {
+                s.set_local("window", Value::Builtin(BuiltinFn::Stdlib(StdlibFn::UiWindow)));
             }
             _ => return None,
         }
@@ -270,6 +292,311 @@ pub fn call_stdlib(
         StdlibFn::HttpServe => http_serve(interp, args, kwargs, host, line),
         StdlibFn::HttpGet => http_get(interp, args, kwargs, host, line),
         StdlibFn::HttpPost => http_post(interp, args, kwargs, host, line),
+        StdlibFn::RandomRandom => {
+            no_kwargs("random", &kwargs, path, line)?;
+            expect_arity("random", &args, 0, 0, path, line)?;
+            let bits = host.random_u64() & ((1u64 << 53) - 1);
+            Ok(Value::Float((bits as f64) / ((1u64 << 53) as f64)))
+        }
+        StdlibFn::RandomRandint => {
+            no_kwargs("randint", &kwargs, path, line)?;
+            expect_arity("randint", &args, 2, 2, path, line)?;
+            let a = need_int("randint", &args[0], path, line)?;
+            let b = need_int("randint", &args[1], path, line)?;
+            if a > b {
+                return Err(err(path, line, "ValueError", "empty range for randrange()"));
+            }
+            let span = (b as i128 - a as i128) as u128 + 1;
+            let offset = rand_below(host, span);
+            Ok(Value::Int((a as i128 + offset as i128) as i64))
+        }
+        StdlibFn::RandomChoice => {
+            no_kwargs("choice", &kwargs, path, line)?;
+            expect_arity("choice", &args, 1, 1, path, line)?;
+            match &args[0] {
+                Value::List(xs) => {
+                    let list = xs.borrow();
+                    if list.is_empty() {
+                        return Err(err(path, line, "IndexError", "Cannot choose from an empty sequence"));
+                    }
+                    let idx = rand_below(host, list.len() as u128) as usize;
+                    Ok(list[idx].clone())
+                }
+                Value::Tuple(xs) => {
+                    if xs.is_empty() {
+                        return Err(err(path, line, "IndexError", "Cannot choose from an empty sequence"));
+                    }
+                    let idx = rand_below(host, xs.len() as u128) as usize;
+                    Ok(xs[idx].clone())
+                }
+                Value::Str(s) => {
+                    let len = s.chars().count();
+                    if len == 0 {
+                        return Err(err(path, line, "IndexError", "Cannot choose from an empty sequence"));
+                    }
+                    let idx = rand_below(host, len as u128) as usize;
+                    Ok(Value::Str(s.chars().nth(idx).unwrap().to_string()))
+                }
+                other => Err(err(
+                    path,
+                    line,
+                    "TypeError",
+                    format!("choice() argument must be a list, tuple, or str, not {}", other.type_name()),
+                )),
+            }
+        }
+        StdlibFn::RandomShuffle => {
+            no_kwargs("shuffle", &kwargs, path, line)?;
+            expect_arity("shuffle", &args, 1, 1, path, line)?;
+            match &args[0] {
+                Value::List(xs) => {
+                    let mut list = xs.borrow_mut();
+                    let len = list.len();
+                    if len > 1 {
+                        for i in (1..len).rev() {
+                            let j = rand_below(host, (i + 1) as u128) as usize;
+                            list.swap(i, j);
+                        }
+                    }
+                    Ok(Value::None)
+                }
+                other => Err(err(
+                    path,
+                    line,
+                    "TypeError",
+                    format!("shuffle() argument must be a list, not {}", other.type_name()),
+                )),
+            }
+        }
+        StdlibFn::UiWindow => {
+            no_kwargs("window", &kwargs, path, line)?;
+            expect_arity("window", &args, 3, 3, path, line)?;
+            let title = need_str("window", &args[0], path, line)?;
+            let width = need_i32("window", &args[1], path, line)?;
+            let height = need_i32("window", &args[2], path, line)?;
+            let id = host
+                .ui_open(title, width, height)
+                .map_err(|e| err(path, line, "RuntimeError", e))?;
+            Ok(Value::Window(Rc::new(RefCell::new(WindowObj {
+                id,
+                title: title.to_string(),
+                width,
+                height,
+                closed: false,
+            }))))
+        }
+    }
+}
+
+fn rand_below(host: &mut dyn Host, bound: u128) -> u128 {
+    if bound <= 1 {
+        return 0;
+    }
+    if bound <= (1u128 << 63) {
+        (host.random_u64() as u128) % bound
+    } else {
+        let hi = (host.random_u64() as u128) << 63;
+        let lo = host.random_u64() as u128;
+        (hi ^ lo) % bound
+    }
+}
+
+fn need_int(fn_name: &str, v: &Value, path: &str, line: usize) -> EvalResult<i64> {
+    as_int_or_bool(v).ok_or_else(|| {
+        err(
+            path,
+            line,
+            "TypeError",
+            format!("{fn_name}() argument must be int, not {}", v.type_name()),
+        )
+    })
+}
+
+fn need_i32(fn_name: &str, v: &Value, path: &str, line: usize) -> EvalResult<i32> {
+    let n = need_int(fn_name, v, path, line)?;
+    i32::try_from(n).map_err(|_| err(path, line, "OverflowError", format!("{fn_name}() integer out of range")))
+}
+
+fn need_color(fn_name: &str, v: &Value, path: &str, line: usize) -> EvalResult<u32> {
+    Ok((need_int(fn_name, v, path, line)? as u32) & 0xFF_FFFF)
+}
+
+pub fn call_window_method(
+    interp: &mut Interpreter,
+    w: &Rc<RefCell<WindowObj>>,
+    name: &str,
+    args: Vec<Value>,
+    kwargs: Vec<(String, Value)>,
+    host: &mut dyn Host,
+    line: usize,
+) -> EvalResult<Value> {
+    let path = interp.current_path();
+    let ensure_open = |win: &WindowObj| -> EvalResult<(u64, i32, i32)> {
+        if win.closed {
+            Err(err(path, line, "ValueError", "operation on closed window"))
+        } else {
+            Ok((win.id, win.width, win.height))
+        }
+    };
+    match name {
+        "clear" => {
+            no_kwargs(name, &kwargs, path, line)?;
+            expect_arity(name, &args, 1, 1, path, line)?;
+            let color = need_color(name, &args[0], path, line)?;
+            let (id, width, height) = ensure_open(&w.borrow())?;
+            host.ui_fill(id, 0, 0, width, height, color);
+            Ok(Value::None)
+        }
+        "rect" => {
+            no_kwargs(name, &kwargs, path, line)?;
+            expect_arity(name, &args, 5, 5, path, line)?;
+            let x = need_i32(name, &args[0], path, line)?;
+            let y = need_i32(name, &args[1], path, line)?;
+            let rw = need_i32(name, &args[2], path, line)?;
+            let rh = need_i32(name, &args[3], path, line)?;
+            let color = need_color(name, &args[4], path, line)?;
+            let (id, _, _) = ensure_open(&w.borrow())?;
+            host.ui_fill(id, x, y, rw, rh, color);
+            Ok(Value::None)
+        }
+        "circle" => {
+            no_kwargs(name, &kwargs, path, line)?;
+            expect_arity(name, &args, 4, 4, path, line)?;
+            let x = need_i32(name, &args[0], path, line)?;
+            let y = need_i32(name, &args[1], path, line)?;
+            let r = need_i32(name, &args[2], path, line)?;
+            let color = need_color(name, &args[3], path, line)?;
+            let (id, _, _) = ensure_open(&w.borrow())?;
+            host.ui_circle(id, x, y, r, color);
+            Ok(Value::None)
+        }
+        "line" => {
+            no_kwargs(name, &kwargs, path, line)?;
+            expect_arity(name, &args, 5, 5, path, line)?;
+            let x1 = need_i32(name, &args[0], path, line)?;
+            let y1 = need_i32(name, &args[1], path, line)?;
+            let x2 = need_i32(name, &args[2], path, line)?;
+            let y2 = need_i32(name, &args[3], path, line)?;
+            let color = need_color(name, &args[4], path, line)?;
+            let (id, _, _) = ensure_open(&w.borrow())?;
+            host.ui_line(id, x1, y1, x2, y2, color);
+            Ok(Value::None)
+        }
+        "text" => {
+            let mut size_kw: Option<Value> = None;
+            for (k, v) in kwargs {
+                if k == "size" {
+                    size_kw = Some(v);
+                } else {
+                    return Err(err(
+                        path,
+                        line,
+                        "TypeError",
+                        format!("'{k}' is an invalid keyword argument for text()"),
+                    ));
+                }
+            }
+            expect_arity(name, &args, 4, 5, path, line)?;
+            let x = need_i32(name, &args[0], path, line)?;
+            let y = need_i32(name, &args[1], path, line)?;
+            let text = need_str(name, &args[2], path, line)?;
+            let color = need_color(name, &args[3], path, line)?;
+            let size = match (args.get(4), size_kw.as_ref()) {
+                (Some(_), Some(_)) => {
+                    return Err(err(
+                        path,
+                        line,
+                        "TypeError",
+                        "text() got multiple values for argument 'size'",
+                    ));
+                }
+                (Some(v), None) | (None, Some(v)) => need_i32(name, v, path, line)?,
+                (None, None) => 16,
+            };
+            let (id, _, _) = ensure_open(&w.borrow())?;
+            host.ui_text(id, x, y, size, color, text);
+            Ok(Value::None)
+        }
+        "show" => {
+            no_kwargs(name, &kwargs, path, line)?;
+            expect_arity(name, &args, 0, 0, path, line)?;
+            let (id, _, _) = ensure_open(&w.borrow())?;
+            host.ui_show(id);
+            Ok(Value::None)
+        }
+        "wait" => {
+            let mut timeout_kw: Option<Value> = None;
+            for (k, v) in kwargs {
+                if k == "timeout_ms" {
+                    timeout_kw = Some(v);
+                } else {
+                    return Err(err(
+                        path,
+                        line,
+                        "TypeError",
+                        format!("'{k}' is an invalid keyword argument for wait()"),
+                    ));
+                }
+            }
+            expect_arity(name, &args, 0, 1, path, line)?;
+            let timeout_i = match (args.get(0), timeout_kw.as_ref()) {
+                (Some(_), Some(_)) => {
+                    return Err(err(
+                        path,
+                        line,
+                        "TypeError",
+                        "wait() got multiple values for argument 'timeout_ms'",
+                    ));
+                }
+                (Some(v), None) | (None, Some(v)) => need_int(name, v, path, line)?,
+                (None, None) => 0,
+            };
+            if timeout_i < 0 {
+                return Err(err(path, line, "ValueError", "wait() timeout_ms must be non-negative"));
+            }
+            let (id, _, _) = ensure_open(&w.borrow())?;
+            let ev = host.ui_wait(id, timeout_i as u64);
+            let entries = match ev {
+                UiEvent::Timeout => vec![(Value::Str("type".to_string()), Value::Str("timeout".to_string()))],
+                UiEvent::Close => vec![(Value::Str("type".to_string()), Value::Str("close".to_string()))],
+                UiEvent::Click { x, y } => vec![
+                    (Value::Str("type".to_string()), Value::Str("click".to_string())),
+                    (Value::Str("x".to_string()), Value::Int(x as i64)),
+                    (Value::Str("y".to_string()), Value::Int(y as i64)),
+                ],
+                UiEvent::Key(key) => vec![
+                    (Value::Str("type".to_string()), Value::Str("key".to_string())),
+                    (Value::Str("key".to_string()), Value::Str(key)),
+                ],
+                UiEvent::Resized { width, height } => {
+                    let mut win = w.borrow_mut();
+                    win.width = width;
+                    win.height = height;
+                    vec![
+                        (Value::Str("type".to_string()), Value::Str("resized".to_string())),
+                        (Value::Str("width".to_string()), Value::Int(width as i64)),
+                        (Value::Str("height".to_string()), Value::Int(height as i64)),
+                    ]
+                }
+            };
+            Ok(Value::Dict(Rc::new(RefCell::new(entries))))
+        }
+        "close" => {
+            no_kwargs(name, &kwargs, path, line)?;
+            expect_arity(name, &args, 0, 0, path, line)?;
+            let mut win = w.borrow_mut();
+            if !win.closed {
+                win.closed = true;
+                host.ui_close(win.id);
+            }
+            Ok(Value::None)
+        }
+        _ => Err(err(
+            path,
+            line,
+            "AttributeError",
+            format!("'Window' object has no attribute '{name}'"),
+        )),
     }
 }
 

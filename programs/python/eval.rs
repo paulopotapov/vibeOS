@@ -21,6 +21,15 @@ use crate::stdlib::{self, StdlibFn};
 
 const MAX_CALL_DEPTH: usize = 64;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiEvent {
+    Timeout,
+    Close,
+    Click { x: i32, y: i32 },
+    Key(String),
+    Resized { width: i32, height: i32 },
+}
+
 /// Platform boundary so the interpreter is 100% host-testable without vibeOS syscalls.
 pub trait Host {
     fn write(&mut self, s: &str);
@@ -31,6 +40,9 @@ pub trait Host {
         0
     }
     fn sleep_ms(&mut self, _ms: u64) {}
+    fn random_u64(&mut self) -> u64 {
+        0
+    }
     fn make_folder(&mut self, _path: &str) -> Result<(), String> {
         Err("not supported".to_string())
     }
@@ -53,6 +65,18 @@ pub trait Host {
     fn net_open(&mut self, _host: &str, _port: u16, _secure: bool) -> Result<u32, String> {
         Err("networking not supported".to_string())
     }
+    fn ui_open(&mut self, _title: &str, _width: i32, _height: i32) -> Result<u64, String> {
+        Err("UI not supported".to_string())
+    }
+    fn ui_fill(&mut self, _win: u64, _x: i32, _y: i32, _w: i32, _h: i32, _color: u32) {}
+    fn ui_circle(&mut self, _win: u64, _x: i32, _y: i32, _r: i32, _color: u32) {}
+    fn ui_line(&mut self, _win: u64, _x1: i32, _y1: i32, _x2: i32, _y2: i32, _color: u32) {}
+    fn ui_text(&mut self, _win: u64, _x: i32, _y: i32, _size: i32, _color: u32, _text: &str) {}
+    fn ui_show(&mut self, _win: u64) {}
+    fn ui_wait(&mut self, _win: u64, _timeout_ms: u64) -> UiEvent {
+        UiEvent::Timeout
+    }
+    fn ui_close(&mut self, _win: u64) {}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +158,7 @@ pub enum TypeKind {
     Range,
     Function,
     File,
+    Window,
     Module,
     Type,
     Exception,
@@ -154,6 +179,7 @@ impl TypeKind {
             TypeKind::Range => "range",
             TypeKind::Function => "function",
             TypeKind::File => "TextIOWrapper",
+            TypeKind::Window => "Window",
             TypeKind::Module => "module",
             TypeKind::Type => "type",
             TypeKind::Exception => "Exception",
@@ -240,6 +266,15 @@ impl FileObj {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct WindowObj {
+    pub id: u64,
+    pub title: String,
+    pub width: i32,
+    pub height: i32,
+    pub closed: bool,
+}
+
 #[derive(Clone)]
 pub struct Function {
     pub name: String,
@@ -309,6 +344,7 @@ pub enum Value {
     Class(Rc<ClassObj>),
     Instance(Rc<InstanceObj>),
     File(Rc<RefCell<FileObj>>),
+    Window(Rc<RefCell<WindowObj>>),
     Module(Rc<RefCell<ModuleObj>>),
     TypeObj(TypeKind),
     Exception { kind: String, msg: String },
@@ -333,6 +369,7 @@ impl Value {
             Value::Class(_) => TypeKind::Type,
             Value::Instance(_) => TypeKind::Object,
             Value::File(_) => TypeKind::File,
+            Value::Window(_) => TypeKind::Window,
             Value::Module(_) => TypeKind::Module,
             Value::TypeObj(_) => TypeKind::Type,
             Value::Exception { .. } => TypeKind::Exception,
@@ -763,13 +800,23 @@ impl Interpreter {
                 }
                 // Always exit context managers in LIFO order.
                 for ctx in entered.into_iter().rev() {
-                    if let Value::File(f) = ctx {
-                        let close_res = f.borrow_mut().close(host, &self.path, stmt.line);
-                        if result.is_ok() {
-                            if let Err(s) = close_res {
-                                result = Err(s);
+                    match ctx {
+                        Value::File(f) => {
+                            let close_res = f.borrow_mut().close(host, &self.path, stmt.line);
+                            if result.is_ok() {
+                                if let Err(s) = close_res {
+                                    result = Err(s);
+                                }
                             }
                         }
+                        Value::Window(w) => {
+                            let mut win = w.borrow_mut();
+                            if !win.closed {
+                                win.closed = true;
+                                host.ui_close(win.id);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 result
@@ -1523,6 +1570,17 @@ impl Interpreter {
             }
             (Value::File(f), "closed") => Ok(Value::Bool(f.borrow().closed)),
             (Value::File(f), "name") => Ok(Value::Str(f.borrow().path.clone())),
+            (
+                Value::Window(_),
+                "clear" | "rect" | "circle" | "line" | "text" | "show" | "wait" | "close",
+            ) => Ok(Value::BuiltinMethod {
+                receiver: Box::new(receiver),
+                name: name.to_string(),
+            }),
+            (Value::Window(w), "width") => Ok(Value::Int(w.borrow().width as i64)),
+            (Value::Window(w), "height") => Ok(Value::Int(w.borrow().height as i64)),
+            (Value::Window(w), "closed") => Ok(Value::Bool(w.borrow().closed)),
+            (Value::Window(w), "title") => Ok(Value::Str(w.borrow().title.clone())),
             (Value::Range { start, .. }, "start") => Ok(Value::Int(*start)),
             (Value::Range { stop, .. }, "stop") => Ok(Value::Int(*stop)),
             (Value::Range { step, .. }, "step") => Ok(Value::Int(*step)),
@@ -2630,6 +2688,7 @@ impl Interpreter {
             Value::List(xs) => self.call_list_method(&xs, name, args, kwargs, host, line),
             Value::Dict(d) => self.call_dict_method(&d, name, args, kwargs, host, line),
             Value::File(f) => self.call_file_method(&f, name, args, kwargs, host, line),
+            Value::Window(w) => stdlib::call_window_method(self, &w, name, args, kwargs, host, line),
             other => Err(self.err(line, "AttributeError", format!("'{}' object has no attribute '{name}'", other.type_name()))),
         }
     }
@@ -3456,6 +3515,7 @@ fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::Class(x), Value::Class(y)) => Rc::ptr_eq(x, y),
         (Value::Instance(x), Value::Instance(y)) => Rc::ptr_eq(x, y),
         (Value::File(x), Value::File(y)) => Rc::ptr_eq(x, y),
+        (Value::Window(x), Value::Window(y)) => Rc::ptr_eq(x, y),
         (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::Builtin(x), Value::Builtin(y)) => x == y,
         (Value::TypeObj(x), Value::TypeObj(y)) => x == y,
@@ -3508,6 +3568,7 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Class(x), Value::Class(y)) => Rc::ptr_eq(x, y),
         (Value::Instance(x), Value::Instance(y)) => Rc::ptr_eq(x, y),
         (Value::File(x), Value::File(y)) => Rc::ptr_eq(x, y),
+        (Value::Window(x), Value::Window(y)) => Rc::ptr_eq(x, y),
         (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::Exception { kind: k1, msg: m1 }, Value::Exception { kind: k2, msg: m2 }) => {
             k1 == k2 && m1 == m2
@@ -3813,6 +3874,10 @@ pub fn value_repr(val: &Value) -> String {
                 FileMode::Append => "a",
             };
             format!("<_io.TextIOWrapper name='{}' mode='{mode}'>", file.path)
+        }
+        Value::Window(w) => {
+            let win = w.borrow();
+            format!("<ui.Window '{}' {}x{}>", win.title, win.width, win.height)
         }
         Value::Module(m) => format!("<module '{}'>", m.borrow().name),
         Value::TypeObj(t) => format!("<class '{}'>", t.name()),
