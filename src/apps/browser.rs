@@ -16,10 +16,11 @@ use crate::fs::{self, Entry, Error, Kind, Version};
 use crate::keys::Key;
 use crate::share::{self, Item};
 
-const BUTTONS: [&str; 6] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões"];
-const SHARING_BUTTONS: [&str; 7] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Computador"];
+const BUTTONS: [&str; 7] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Lixeira"];
+const SHARING_BUTTONS: [&str; 8] = ["↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Computador", "Lixeira"];
 const COMPUTER_BUTTONS: [&str; 4] = ["Ficheiros", "↑", "Trazer", "Mandar"];
 const VERSION_BUTTONS: [&str; 3] = ["Ficheiros", "Guardar agora", "Voltar a esta"];
+const TRASH_BUTTONS: [&str; 3] = ["Ficheiros", "Restaurar", "Esvaziar"];
 /// Só aparece um destes, conforme o que está escolhido.
 const ZIP: &str = "Fazer .zip";
 const RUN: &str = "Correr";
@@ -35,6 +36,7 @@ enum Place {
     Files,
     Versions,
     Computer,
+    Trash,
 }
 
 enum Asking {
@@ -48,6 +50,7 @@ struct State {
     directory: String,
     entries: Vec<Entry>,
     versions: Vec<Version>,
+    trash_items: Vec<crate::trash::Item>,
     place: Place,
     /// Há uma pasta partilhada com o computador.
     sharing: bool,
@@ -109,6 +112,7 @@ impl State {
             Place::Files => self.entries.len(),
             Place::Versions => self.versions.len(),
             Place::Computer => self.items.len(),
+            Place::Trash => self.trash_items.len(),
         }
     }
 
@@ -118,6 +122,7 @@ impl State {
             Place::Files => BUTTONS.to_vec(),
             Place::Versions => VERSION_BUTTONS.to_vec(),
             Place::Computer => COMPUTER_BUTTONS.to_vec(),
+            Place::Trash => TRASH_BUTTONS.to_vec(),
         };
         if let Some(path) = self.program() {
             buttons.push(if pinned::is_pinned(&path) { UNPIN } else { PIN });
@@ -199,6 +204,7 @@ impl State {
             }
         }
         self.versions.reverse();
+        self.trash_items = crate::trash::list().unwrap_or_default();
         match before {
             Some(name) if self.place == Place::Files => self.select_name(&name),
             _ => self.selected = self.selected.filter(|index| *index < self.count()),
@@ -364,6 +370,27 @@ impl State {
             "Versões" => self.show(Place::Versions),
             "Ficheiros" => self.show(Place::Files),
             "Computador" => self.show(Place::Computer),
+            "Lixeira" => self.show(Place::Trash),
+            "Restaurar" => match self.selected.and_then(|index| self.trash_items.get(index)) {
+                Some(item) => {
+                    let id = item.id;
+                    let result = crate::trash::restore(id);
+                    self.reload();
+                    match result {
+                        Ok(path) => self.say(&alloc::format!("Restaurado para {path}")),
+                        Err(reason) => self.message = Some((reason.to_string(), true)),
+                    }
+                }
+                None => self.say("Escolhe primeiro o que queres restaurar."),
+            },
+            "Esvaziar" => {
+                let result = crate::trash::empty();
+                self.reload();
+                match result {
+                    Ok(count) => self.say(&alloc::format!("Lixeira esvaziada ({count} itens)")),
+                    Err(reason) => self.message = Some((reason.to_string(), true)),
+                }
+            },
             "Trazer" => self.bring(),
             "Mandar" => self.send(),
             "Guardar agora" => self.asking = Some((Asking::SaveVersion, Field::new("Nome da versão", ""))),
@@ -444,8 +471,8 @@ impl State {
             Key::Home => self.selected = step(None, 1, self.count()),
             Key::End => self.selected = step(None, -1, self.count()),
             Key::Escape if self.place != Place::Files => self.show(Place::Files),
-            Key::Enter if self.place != Place::Versions => self.open(),
-            Key::Backspace | Key::Left if self.place != Place::Versions => self.go_up(),
+            Key::Enter if matches!(self.place, Place::Files | Place::Computer) => self.open(),
+            Key::Backspace | Key::Left if matches!(self.place, Place::Files | Place::Computer) => self.go_up(),
             Key::Delete if self.place == Place::Files => self.button("Apagar"),
             // Uma letra salta para o próximo nome que comece por ela.
             Key::Char(letter) if self.place == Place::Files => {
@@ -466,6 +493,7 @@ impl State {
             Place::Files => alloc::format!("Ficheiros · {}", self.directory),
             Place::Versions => "Ficheiros · versões".to_string(),
             Place::Computer => alloc::format!("Ficheiros · no computador{}", self.far),
+            Place::Trash => "Ficheiros · lixeira".to_string(),
         };
         window.set_title(&title);
         let bounds = window.canvas.bounds();
@@ -494,6 +522,7 @@ impl State {
                         let kind = if *is_directory { Kind::Directory } else { Kind::File };
                         draw_entry(canvas, &mut glyphs, name, kind, *size, *modified, y);
                     }
+                    Place::Trash => draw_trash_item(canvas, &mut glyphs, &self.trash_items[index], y),
                 }
             }
             let area = Rect::new(0, TOOLBAR, bounds.w, bounds.h - TOOLBAR - STATUS);
@@ -504,7 +533,11 @@ impl State {
                 _ => Peek::new(&path, area),
             });
             if self.count() == 0 {
-                canvas.centered(&mut glyphs, area, "Não há nada nesta pasta.", Style::new(16, theme::DIM));
+                let empty = match self.place {
+                    Place::Trash => "A lixeira está vazia.",
+                    _ => "Não há nada nesta pasta.",
+                };
+                canvas.centered(&mut glyphs, area, empty, Style::new(16, theme::DIM));
             }
             match &self.peek {
                 Some(peek) => peek.draw(canvas, &mut glyphs, area),
@@ -524,6 +557,8 @@ impl State {
                     let what = match (self.place, self.count()) {
                         (Place::Versions, 1) => "versão guardada",
                         (Place::Versions, _) => "versões guardadas",
+                        (Place::Trash, 1) => "item na lixeira",
+                        (Place::Trash, _) => "itens na lixeira",
                         (_, 1) => "coisa aqui",
                         _ => "coisas aqui",
                     };
@@ -556,16 +591,31 @@ fn draw_version(canvas: &mut Canvas, glyphs: &mut Glyphs, version: &Version, y: 
     canvas.text(glyphs, x + 20, y + 6, &version.label, Style::new(16, theme::TEXT));
 }
 
+fn draw_trash_item(canvas: &mut Canvas, glyphs: &mut Glyphs, item: &crate::trash::Item, y: i32) {
+    let (text, dim) = (Style::new(16, theme::TEXT), Style::new(16, theme::DIM));
+    let kind = if item.is_dir { Kind::Directory } else { Kind::File };
+    draw_kind(canvas, kind, 18, y + 6);
+    let width = canvas.bounds().w;
+    let max_origin_chars = ((width - 24 - 160) / 8).max(4) as usize;
+    let origin: String = alloc::format!("de {}", item.original).chars().take(max_origin_chars).collect();
+    let origin_x = width - dim.width(&origin) - 24;
+    let room = ((origin_x - 20 - 48) / 8).max(4) as usize;
+    let name: String = item.name.chars().take(room).collect();
+    canvas.text(glyphs, 48, y + 6, &name, text);
+    canvas.text(glyphs, origin_x, y + 6, &origin, dim);
+}
+
 /// Pode vir com a pasta por onde começar.
 pub extern "C" fn run(argument: usize) {
     let directory = super::take_path(argument).unwrap_or_else(|| "/".to_string());
     // Cabem os botões todos, também o que aparece com um programa escolhido.
-    let width = if share::is_open() { 850 } else { 730 };
+    let width = if share::is_open() { 940 } else { 820 };
     let Some(mut window) = Window::open("Ficheiros", width, 460) else { return };
     let mut state = State {
         directory,
         entries: Vec::new(),
         versions: Vec::new(),
+        trash_items: Vec::new(),
         place: Place::Files,
         sharing: share::is_open(),
         items: Vec::new(),
@@ -611,7 +661,7 @@ pub extern "C" fn run(argument: usize) {
                 let index = state.top + ((y - TOOLBAR - 4).max(0) / ROW) as usize;
                 state.selected = (index < state.count()).then_some(index);
                 state.message = None;
-                if clicks.is_double(x, y) && state.place != Place::Versions {
+                if clicks.is_double(x, y) && matches!(state.place, Place::Files | Place::Computer) {
                     state.open();
                 }
             }

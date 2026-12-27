@@ -664,7 +664,7 @@ def pinned(vm: Desktop) -> None:
     vm.save("meu.vibe", 'let a = [1]\nwindow("Meu", 300, 200)\nwhile frame(16) {\nif button("Rebenta") { print(a[5]) }\n}')
     x, y = open_app(vm, 0, "Ficheiros")
     vm.type("m")
-    vm.click(x + 10 + sum(len(name) * 8 + 32 for name in ("↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões")) + 20, y + 20)
+    vm.click(x + 10 + sum(len(name) * 8 + 32 for name in ("↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões", "Lixeira")) + 20, y + 20)
     eventually("os Ficheiros põem-no na barra", lambda: "barra = /meu.vibe" in vm.run("cat definicoes.txt"))
     close(vm, "Ficheiros")
     vm.run("mv meu.vibe exemplos/teu.vibe")
@@ -758,7 +758,7 @@ def peek(vm: Desktop) -> None:
     x, y = opening(vm, "Ficheiros", lambda: vm.run("open exemplos"))
     vm.keys("n", "spc")
     # A nave tem 16 × 13 pontos, e cada um fica com 8 de lado.
-    left, top = x + (730 - 16 * 8) // 2, y + 40 + (392 - 13 * 8) // 2
+    left, top = x + (820 - 16 * 8) // 2, y + 40 + (392 - 13 * 8) // 2
     eventually("espreitar uma imagem", lambda: vm.picture().at(left + 7 * 8 + 4, top + 4) == 0xECF0FF)
     PROGRAM = 0xB7A5FF
     middle = (x + 10, y + 60, 700, 350)

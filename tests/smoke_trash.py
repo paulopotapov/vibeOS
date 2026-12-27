@@ -1,8 +1,61 @@
 """Testa a lixeira em /.lixeira (apagar, listar, restaurar, colisao e esvaziar)."""
 
 import sys
+import tempfile
+import time
 
-from vm import VM, check
+from vm import Desktop, VM, check
+
+
+def eventually(what: str, test, timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while not (result := test()):
+        if time.monotonic() > deadline:
+            check(what, False)
+        time.sleep(0.05)
+    check(what, result)
+
+
+def button_x(x: int, *before: str) -> int:
+    return x + 10 + sum(len(name) * 8 + 32 for name in before) + 20
+
+
+def desktop(qemu: str, image: str) -> None:
+    with tempfile.TemporaryDirectory() as folder, Desktop(qemu, image, folder) as vm:
+        vm.boot()
+        check("cria /visual.txt", vm.run("write /visual.txt ola lixeira") == "")
+        check("move /visual.txt para lixeira", "OK movido para a lixeira (#1)" in vm.run("lixeira apagar /visual.txt"))
+
+        vm.run("open /")
+        eventually("abre Ficheiros", lambda: "Ficheiros" in vm.run("tasks"), timeout=10)
+        time.sleep(0.3)
+        x, y = vm.window()
+
+        toolbar = (x + 400, y + 6, 400, 32)
+        before_toolbar = vm.picture().part(toolbar)
+        vm.click(button_x(x, "↑", "Nova pasta", "Novo ficheiro", "Mudar nome", "Apagar", "Versões"), y + 20)
+        eventually("vista da Lixeira atualiza a barra", lambda: vm.picture().part(toolbar) != before_toolbar)
+
+        # Seleciona a primeira linha e restaura pela janela.
+        vm.click(x + 120, y + 60)
+        vm.click(button_x(x, "Ficheiros"), y + 20)
+        eventually(
+            "botao Restaurar recupera /visual.txt",
+            lambda: vm.run("cat /visual.txt") == "ola lixeira\n",
+        )
+        check("lixeira fica vazia apos restaurar pela janela", vm.run("lixeira").strip() == "Lixeira vazia.")
+
+        # Apaga novamente e esvazia pela janela.
+        check("reapaga /visual.txt", "OK movido para a lixeira (#2)" in vm.run("lixeira apagar /visual.txt"))
+        time.sleep(0.2)
+        vm.click(button_x(x, "Ficheiros", "Restaurar"), y + 20)
+        eventually("botao Esvaziar limpa a lixeira", lambda: vm.run("lixeira").strip() == "Lixeira vazia.")
+
+        # Volta para Ficheiros e fecha a janela.
+        vm.click(button_x(x), y + 20)
+        eventually("volta para Ficheiros", lambda: vm.picture().part(toolbar) == before_toolbar)
+        vm.click(x + 18, y - 16)
+        eventually("fecha Ficheiros", lambda: "Ficheiros" not in vm.run("tasks"))
 
 
 def main(qemu: str, image: str) -> None:
@@ -56,6 +109,8 @@ def main(qemu: str, image: str) -> None:
         emptied = vm.run("lixeira esvaziar")
         check("esvazia lixeira com contagem", "OK lixeira esvaziada (1 itens)" in emptied, emptied)
         check("lixeira vazia apos esvaziar", vm.run("lixeira").strip() == "Lixeira vazia.")
+
+    desktop(qemu, image)
 
 
 if __name__ == "__main__":
