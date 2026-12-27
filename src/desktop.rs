@@ -105,6 +105,8 @@ struct WindowState {
     bare: bool,
     /// A mesa onde está.
     table: usize,
+    /// Escondida sem fechar; restaura-se com Alt+Tab, Ctrl+Tab ou pela doca.
+    minimized: bool,
     /// Como se vê o rato por cima dela, em `SHAPES`. Nada se não quer saber por onde ele anda.
     pointer: Option<usize>,
 }
@@ -150,12 +152,12 @@ impl WindowState {
         Rect { h: if self.bare { 0 } else { TITLE_HEIGHT }, ..self.frame() }
     }
 
-    /// Botão de fechar e botão de ocupar o ecrã.
-    fn buttons(&self) -> [Rect; 2] {
+    /// Botão de fechar, de ocupar o ecrã e de minimizar.
+    fn buttons(&self) -> [Rect; 3] {
         if self.bare {
-            return [Rect::default(); 2];
+            return [Rect::default(); 3];
         }
-        [18, 40].map(|x| Rect::new(self.area.x + x - 9, self.area.y - TITLE_HEIGHT / 2 - 9, 18, 18))
+        [18, 40, 62].map(|x| Rect::new(self.area.x + x - 9, self.area.y - TITLE_HEIGHT / 2 - 9, 18, 18))
     }
 
     fn grip(&self) -> Rect {
@@ -365,11 +367,11 @@ pub fn wake_window(id: WindowId) {
     scheduler::wake(window_address(id));
 }
 
-/// Põe esta janela à frente das outras da mesa dela.
+/// Põe esta janela à frente das outras da mesa dela, restaurando-a se estava minimizada.
 pub fn bring_forward(id: WindowId) {
     with(|desktop| {
         if let Some(index) = desktop.position(id).filter(|index| desktop.windows[*index].table == desktop.table) {
-            desktop.raise(index);
+            desktop.restore(index);
         }
     });
     signal();
@@ -380,7 +382,7 @@ pub fn bring_behind(id: WindowId, writer: Option<WindowId>) {
     with(|desktop| {
         for id in [Some(id), writer].into_iter().flatten() {
             if let Some(index) = desktop.position(id).filter(|index| desktop.windows[*index].table == desktop.table) {
-                desktop.raise(index);
+                desktop.restore(index);
             }
         }
     });
@@ -696,7 +698,7 @@ impl Desktop {
     }
 
     fn damage_window(&mut self, index: usize) {
-        if self.windows[index].table == self.table {
+        if self.windows[index].table == self.table && !self.windows[index].minimized {
             self.damage(self.windows[index].frame().grow(SHADOW));
         }
     }
@@ -706,9 +708,9 @@ impl Desktop {
         self.windows.iter().take_while(|window| window.table != self.table).count()
     }
 
-    /// A janela da frente.
+    /// A janela da frente visível.
     fn front(&mut self) -> Option<&mut WindowState> {
-        self.windows.last_mut().filter(|window| window.table == self.table)
+        self.windows.last_mut().filter(|window| window.table == self.table && !window.minimized)
     }
 
     /// Passa para outra mesa, com a janela da frente atrás se `carry`.
@@ -823,6 +825,49 @@ impl Desktop {
         }
     }
 
+    /// Esconde a janela sem a fechar, passando-a para o fundo da mesa atual.
+    fn minimize(&mut self, index: usize) {
+        if self.windows[index].minimized || self.windows[index].bare {
+            return;
+        }
+        let id = self.windows[index].id;
+        let grabbed = matches!(
+            self.grab,
+            Grab::Move { window, .. } | Grab::Resize { window, .. } | Grab::Content { window } if window == id
+        );
+        if grabbed {
+            self.grab = Grab::Nothing;
+            if self.landing.take().is_some() {
+                self.damage(self.free_area());
+            }
+        }
+        self.damage_window(index);
+        self.windows[index].minimized = true;
+        let first = self.first();
+        if index > first {
+            let window = self.windows.remove(index);
+            self.windows.insert(first, window);
+        }
+        if let Some(last) = self.windows.len().checked_sub(1) {
+            self.damage_window(last);
+        }
+        self.damage_names();
+        self.follow();
+    }
+
+    /// Mostra a janela se estava minimizada e põe-na à frente.
+    fn restore(&mut self, index: usize) {
+        let was_minimized = core::mem::replace(&mut self.windows[index].minimized, false);
+        if index + 1 < self.windows.len() {
+            self.raise(index);
+            self.follow();
+        } else if was_minimized {
+            self.damage_window(index);
+            self.damage_names();
+            self.follow();
+        }
+    }
+
     /// A janela da frente, se for das que não têm barra.
     fn bare(&mut self) -> Option<&mut WindowState> {
         self.front().filter(|window| window.bare)
@@ -856,7 +901,7 @@ impl Desktop {
             }
             Input::Wheel(steps) => {
                 let (x, y) = self.pointer;
-                if let Some(window) = self.windows.iter_mut().rev().find(|window| window.table == self.table && window.frame().contains(x, y)) {
+                if let Some(window) = self.windows.iter_mut().rev().find(|window| window.table == self.table && !window.minimized && window.frame().contains(x, y)) {
                     window.send(Event::Wheel(steps));
                 }
             }
@@ -890,19 +935,29 @@ impl Desktop {
             }
             return;
         }
-        let (up, left, right, below) = (103, 105, 106, 108);
+        let (up, left, right, below, m) = (103, 105, 106, 108, 50);
         if down && self.keyboard.alt && self.keyboard.ctrl && matches!(code, 105 | 106) {
             let table = if code == left { self.table.wrapping_sub(1) } else { self.table + 1 };
             return self.go_to_table(table, self.keyboard.shift);
         }
-        let last = self.windows.iter().rposition(|window| !window.bare && window.table == self.table);
-        if let (true, true, Some(last)) = (down, self.keyboard.alt, last) {
-            let side = [(up, Side::Everything), (left, Side::Left), (right, Side::Right)].into_iter().find(|(key, _)| *key == code);
+        let last = self.windows.iter().rposition(|window| !window.bare && window.table == self.table && !window.minimized);
+        if let (true, true, false, Some(last)) = (down, self.keyboard.alt, self.keyboard.ctrl, last) {
+            if code == up {
+                let full = self.side(Side::Everything);
+                if self.windows[last].small.is_some() && self.windows[last].area == full {
+                    return self.stand(last);
+                }
+                return self.lean(last, Side::Everything, self.windows[last].area);
+            }
+            let side = [(left, Side::Left), (right, Side::Right)].into_iter().find(|(key, _)| *key == code);
             if let Some((_, side)) = side {
                 return self.lean(last, side, self.windows[last].area);
             }
             if code == below {
                 return self.stand(last);
+            }
+            if code == m {
+                return self.minimize(last);
             }
         }
         if let Some(index) = self.held.iter().position(|(other, ..)| !down && *other == code) {
@@ -913,11 +968,11 @@ impl Desktop {
         }
         let keys = self.keyboard.press(code, down);
         let shift = self.keyboard.shift;
-        if down && self.keyboard.alt && code == keyboard::TAB {
+        if down && (self.keyboard.alt || self.keyboard.ctrl) && code == keyboard::TAB {
             if let Some(window) = self.bare() {
                 window.send(Event::Close);
             } else if self.first() < self.windows.len() {
-                self.raise(self.first());
+                self.restore(self.first());
             }
             return;
         }
@@ -933,7 +988,7 @@ impl Desktop {
             return;
         }
         let is_new = self.held.iter().all(|(other, ..)| *other != code);
-        if let Some(window) = self.windows.last_mut().filter(|window| window.table == self.table) {
+        if let Some(window) = self.windows.last_mut().filter(|window| window.table == self.table && !window.minimized) {
             if let (Some(key), true) = (keys[0], is_new) {
                 self.held.push((code, window.id, key));
             }
@@ -1036,7 +1091,7 @@ impl Desktop {
         if !free.contains(x, y) {
             return;
         }
-        let Some(index) = self.windows.iter().rposition(|window| window.table == self.table && window.frame().contains(x, y)) else {
+        let Some(index) = self.windows.iter().rposition(|window| window.table == self.table && !window.minimized && window.frame().contains(x, y)) else {
             let items = alloc::vec![
                 ("Procurar", Action::Order(Order::Search)),
                 ("Ficheiros", Action::Order(Order::Named("Ficheiros"))),
@@ -1069,7 +1124,7 @@ impl Desktop {
         if self.menu.is_some() || !matches!(self.grab, Grab::Nothing) || self.dock().contains(x, y) {
             return None;
         }
-        let index = self.windows.iter().rposition(|window| window.table == self.table && (window.frame().contains(x, y) || window.grip().contains(x, y)))?;
+        let index = self.windows.iter().rposition(|window| window.table == self.table && !window.minimized && (window.frame().contains(x, y) || window.grip().contains(x, y)))?;
         let window = &self.windows[index];
         (window.area.contains(x, y) && !window.grip().contains(x, y)).then_some(index)
     }
@@ -1207,21 +1262,30 @@ impl Desktop {
         if self.dock().contains(x, y) {
             let index = self.pointed_icon()?;
             let icon = self.dock_icon(index);
-            let Some(pin) = index.checked_sub(APPS.len()) else { return Some(Order::App(index)) };
+            let Some(pin) = index.checked_sub(APPS.len()) else {
+                let name = APPS[index].name;
+                if let Some(window) = self.windows.iter().rposition(|window| window.table == self.table && window.minimized && window.title.starts_with(name)) {
+                    self.restore(window);
+                    return None;
+                }
+                return Some(Order::App(index));
+            };
             self.grab = Grab::Pin { index: pin, dx: x - icon.x, dy: y - icon.y, lifted: false };
             return None;
         }
-        let hit = |window: &WindowState| window.table == self.table && (window.frame().contains(x, y) || window.grip().contains(x, y));
+        let hit = |window: &WindowState| window.table == self.table && !window.minimized && (window.frame().contains(x, y) || window.grip().contains(x, y));
         let index = self.windows.iter().rposition(hit)?;
         self.raise(index);
         let index = self.windows.len() - 1;
         let window = &mut self.windows[index];
         let (id, area) = (window.id, window.area);
-        let [close, zoom] = window.buttons();
+        let [close, zoom, minimize] = window.buttons();
         if close.contains(x, y) {
             self.ask_to_close(index);
         } else if zoom.contains(x, y) {
             self.zoom(index);
+        } else if minimize.contains(x, y) {
+            self.minimize(index);
         } else if window.title_bar().contains(x, y) {
             let now = clock::milliseconds();
             if self.last_click.1 == id && now - self.last_click.0 < 400 {
@@ -1268,7 +1332,14 @@ impl Desktop {
             }
         }
         match core::mem::replace(&mut self.grab, Grab::Nothing) {
-            Grab::Pin { index, lifted: false, .. } => Some(Order::Pin(self.pins[index].path.clone())),
+            Grab::Pin { index, lifted: false, .. } => {
+                let tasks = &self.pins[index].tasks;
+                if let Some(window) = self.windows.iter().rposition(|window| window.table == self.table && window.minimized && tasks.contains(&window.owner)) {
+                    self.restore(window);
+                    return None;
+                }
+                Some(Order::Pin(self.pins[index].path.clone()))
+            }
             Grab::Pin { index, dx, dy, .. } => {
                 self.damage(floating(self.pointer, dx, dy));
                 self.damage(self.dock_and_label());
@@ -1327,7 +1398,9 @@ impl Desktop {
     fn compose(&self, front: &mut Canvas, wallpaper: &Canvas, glyphs: &mut Glyphs) {
         front.copy(wallpaper, 0, 0);
         for (index, window) in self.windows.iter().enumerate().skip(self.first()) {
-            draw_window(front, glyphs, window, index + 1 == self.windows.len());
+            if !window.minimized {
+                draw_window(front, glyphs, window, index + 1 == self.windows.len());
+            }
         }
         if let Some(side) = self.landing {
             let area = self.side(side);
@@ -1413,7 +1486,7 @@ impl Desktop {
                 front.circle(x + w / 2, BAR / 2, 2, theme::TEXT);
             }
         }
-        if let Some(window) = self.windows.last().filter(|window| window.table == self.table) {
+        if let Some(window) = self.windows.last().filter(|window| window.table == self.table && !window.minimized) {
             let title: String = window.title.chars().take(54).collect();
             front.text(glyphs, x + 18, 6, &title, Style::new(16, theme::DIM));
         }
@@ -1438,12 +1511,23 @@ impl Desktop {
             let x = self.dock_icon(APPS.len()).x - DOCK_GAP;
             front.fill(Rect::new(x, dock.y + DOCK_GAP + 4, 1, ICON - 8), 0x555b72);
         }
-        let apps = APPS.iter().map(|app| (app.name, self.windows.iter().any(|window| window.title.starts_with(app.name))));
-        let pins = self.pins.iter().map(|pin| (pin.name.as_str(), pin.is_running()));
-        for (index, (name, is_open)) in apps.chain(pins).enumerate() {
+        let apps = APPS.iter().map(|app| {
+            let mut matching = self.windows.iter().filter(|window| window.title.starts_with(app.name));
+            let any = matching.clone().next().is_some();
+            let minimized = any && matching.all(|window| window.minimized);
+            (app.name, any, minimized)
+        });
+        let pins = self.pins.iter().map(|pin| {
+            let mut matching = self.windows.iter().filter(|window| pin.tasks.contains(&window.owner));
+            let has_window = matching.clone().next().is_some();
+            let minimized = has_window && matching.all(|window| window.minimized);
+            (pin.name.as_str(), pin.is_running(), minimized)
+        });
+        for (index, (name, is_open, is_minimized)) in apps.chain(pins).enumerate() {
             let icon = self.dock_icon(index);
             if is_open {
-                front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, theme::TEXT);
+                let dot = if is_minimized { theme::WARNING } else { theme::TEXT };
+                front.circle(icon.x + ICON / 2, icon.bottom() + 6, 2, dot);
             }
             if self.pointed_icon() == Some(index) && lifted.is_none() && !self.posing && self.menu.is_none() {
                 front.rounded(icon, 12, 0xffffff, 35);
@@ -1496,12 +1580,13 @@ fn draw_window(front: &mut Canvas, glyphs: &mut Glyphs, window: &WindowState, ac
     }
     let color = if active { theme::TITLE } else { theme::TITLE_BACK };
     front.rounded(Rect { h: TITLE_HEIGHT + 12, ..frame }, 10, color, 255);
-    let [close, zoom] = window.buttons();
+    let [close, zoom, minimize] = window.buttons();
     let button = |color| if active { color } else { 0x4a4f63 };
     front.circle(close.x + 9, close.y + 9, 6, button(if window.closing { 0x8a2f2f } else { theme::BAD }));
     front.circle(zoom.x + 9, zoom.y + 9, 6, button(theme::GOOD));
+    front.circle(minimize.x + 9, minimize.y + 9, 6, button(theme::WARNING));
     let ink = Style::new(16, if active { theme::TEXT } else { theme::DIM });
-    let room = Rect::new(frame.x + 56, frame.y, frame.w - 64, TITLE_HEIGHT);
+    let room = Rect::new(frame.x + 78, frame.y, frame.w - 86, TITLE_HEIGHT);
     let letters = (room.w / 8).max(0) as usize;
     let title: String = window.title.chars().take(letters).collect();
     front.centered(glyphs, room, &title, ink);
@@ -1617,13 +1702,14 @@ impl Window {
                 small: None,
                 bare,
                 table: desktop.table,
+                minimized: false,
                 pointer: None,
             });
             if let (true, Some((early, _)), Some(window)) = (bare, desktop.early.take(), desktop.windows.last_mut()) {
                 early.into_iter().for_each(|event| window.send(event));
             }
             let last = desktop.windows.len() - 1;
-            let is_kept = |(writer, end): (WindowId, u64)| last > 0 && writer == desktop.windows[last - 1].id && clock::milliseconds() < end;
+            let is_kept = |(writer, end): (WindowId, u64)| last > 0 && writer == desktop.windows[last - 1].id && !desktop.windows[last - 1].minimized && clock::milliseconds() < end;
             if !bare && desktop.writer.is_some_and(is_kept) {
                 desktop.windows.swap(last - 1, last);
                 desktop.damage_window(last - 1);
@@ -1760,7 +1846,7 @@ impl Window {
             } else {
                 window.canvas.copy_part(&self.canvas, 0, 0, part);
                 let area = part.moved(window.area.x, window.area.y).meet(&window.area);
-                if window.table == desktop.table {
+                if window.table == desktop.table && !window.minimized {
                     desktop.damage(area);
                 }
             }
